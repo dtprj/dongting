@@ -18,6 +18,7 @@ package com.github.dtprj.dongting.fiber;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
+import com.github.dtprj.dongting.servutil.DtPriorityQueue;
 
 import java.util.concurrent.TimeUnit;
 
@@ -29,7 +30,7 @@ public class Fiber extends WaitSource {
     protected boolean daemon;
 
     long scheduleTimeout;
-    long scheduleNanoTime;
+    DtPriorityQueue.Node<Fiber> scheduleNode; // created lazily on first schedule
 
     boolean started;
     boolean ready;
@@ -235,7 +236,6 @@ public class Fiber extends WaitSource {
 
     void cleanSchedule() {
         scheduleTimeout = 0;
-        scheduleNanoTime = 0;
     }
 
     public static Fiber currentFiber() {

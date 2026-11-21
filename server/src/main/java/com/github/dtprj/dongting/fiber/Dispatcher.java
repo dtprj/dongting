@@ -29,11 +29,11 @@ import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
+import com.github.dtprj.dongting.servutil.DtPriorityQueue;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
-import java.util.PriorityQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
@@ -56,7 +56,7 @@ public class Dispatcher extends AbstractLifeCircle {
     private final ArrayList<FiberGroup> groups = new ArrayList<>();
     private final ArrayList<FiberGroup> finishedGroups = new ArrayList<>();
     final IndexedQueue<FiberGroup> readyGroups = new IndexedQueue<>(8);
-    final PriorityQueue<Fiber> scheduleQueue = new PriorityQueue<>(this::compareFiberByScheduleTime);
+    final DtPriorityQueue<Fiber> scheduleQueue = new DtPriorityQueue<>();
 
     public final DispatcherThread thread;
 
@@ -215,17 +215,15 @@ public class Dispatcher extends AbstractLifeCircle {
 
     private void processScheduleFibers() {
         long now = ts.nanoTime;
-        PriorityQueue<Fiber> scheduleQueue = this.scheduleQueue;
-        while (true) {
-            Fiber f = scheduleQueue.peek();
-            if (f == null || f.scheduleNanoTime - now > 0) {
-                break;
-            }
-            scheduleQueue.poll();
+        DtPriorityQueue<Fiber> scheduleQueue = this.scheduleQueue;
+        while (!scheduleQueue.isEmpty() && scheduleQueue.peekPriority() - now <= 0) {
+            //noinspection DataFlowIssue
+            Fiber f = scheduleQueue.poll().element;
             if (f.group.finished) {
                 if (!f.daemon) {
                     BugLog.log("group finished, but suspend fiber is not daemon: {}", f.name);
                 }
+                f.cleanSchedule();
                 continue;
             }
             if (f.source != null) {
@@ -500,8 +498,12 @@ public class Dispatcher extends AbstractLifeCircle {
 
     private void addToScheduleQueue(long nanoTime, Fiber fiber) {
         if (nanoTime > 0) {
-            fiber.scheduleNanoTime = ts.nanoTime + nanoTime;
-            scheduleQueue.add(fiber);
+            DtPriorityQueue.Node<Fiber> node = fiber.scheduleNode;
+            if (node == null) {
+                node = new DtPriorityQueue.Node<>(fiber);
+                fiber.scheduleNode = node;
+            }
+            scheduleQueue.add(node, ts.nanoTime + nanoTime);
         }
     }
 
@@ -548,7 +550,9 @@ public class Dispatcher extends AbstractLifeCircle {
     }
 
     void removeFromScheduleQueue(Fiber f) {
-        scheduleQueue.remove(f);
+        if (!scheduleQueue.remove(f.scheduleNode)) {
+            BugLog.log("fiber schedule node not in queue: {}", f.name);
+        }
     }
 
     void interrupt(Fiber fiber) {
@@ -579,7 +583,7 @@ public class Dispatcher extends AbstractLifeCircle {
             fiber.interrupted = false;
             fiber.inputEx = new FiberInterruptException("fiber is interrupted during wait " + str);
             if (fiber.scheduleTimeout > 0) {
-                scheduleQueue.remove(fiber);
+                removeFromScheduleQueue(fiber);
                 fiber.cleanSchedule();
             }
             fiber.group.tryMakeFiberReady(fiber, false);
@@ -593,12 +597,11 @@ public class Dispatcher extends AbstractLifeCircle {
             if (!poll || readyGroups.size() > 0) {
                 shareQueue.drainTo(localData);
             } else {
-                Fiber f = scheduleQueue.peek();
                 long t;
-                if (f != null) {
-                    t = Math.min(f.scheduleNanoTime - oldNanos, pollTimeout);
-                } else {
+                if (scheduleQueue.isEmpty()) {
                     t = pollTimeout;
+                } else {
+                    t = Math.min(scheduleQueue.peekPriority() - oldNanos, pollTimeout);
                 }
                 if (t > 0) {
                     PerfCallback c = perfCallback;
@@ -661,11 +664,6 @@ public class Dispatcher extends AbstractLifeCircle {
         } else {
             return shareQueue.offer(r);
         }
-    }
-
-    private int compareFiberByScheduleTime(Fiber f1, Fiber f2) {
-        long diff = f1.scheduleNanoTime - f2.scheduleNanoTime;
-        return diff < 0 ? -1 : diff > 0 ? 1 : 0;
     }
 
     private boolean isShouldStopPlain() {
