@@ -174,13 +174,19 @@ public final class DtPriorityQueue<E> {
         node.index = index;
     }
 
-    public static final class Node<E> {
+    public static class Node<E> {
         // maintained by DtPriorityQueue only
         int index = -1;
         public final E element;
 
         public Node(E element) {
             this.element = element;
+        }
+
+        // the subclass itself is the element, avoids one extra object per node
+        @SuppressWarnings("unchecked")
+        protected Node() {
+            this.element = (E) this;
         }
     }
 }

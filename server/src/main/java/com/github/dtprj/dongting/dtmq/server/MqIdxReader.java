@@ -40,9 +40,9 @@ import java.util.zip.CRC32C;
 /** Static memory scans serve queues with cached idx blocks; this frame handles missing blocks.
  * Returns false when a stale state collected mid-scan requires a full rescan. */
 final class MqIdxReader extends FiberFrame<Boolean> {
-    private final MqPullFrame pull;
+    private final MqPull pull;
     private final MqIdxQueue queue;
-    private final MqPullFrame.QueueResult result;
+    private final MqPull.QueueResult result;
     // snapshot of queue.nextSeq: the scan window stays fixed while appends continue
     private final long endSeq;
 
@@ -65,7 +65,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
     private MqIdxFile readingFile;
     private FiberFuture<Void> pending;
 
-    MqIdxReader(MqPullFrame pull, MqIdxQueue queue, MqPullFrame.QueueResult result) {
+    MqIdxReader(MqPull pull, MqIdxQueue queue, MqPull.QueueResult result) {
         this.pull = pull;
         this.queue = queue;
         this.result = result;
@@ -73,7 +73,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
     }
 
     /** Phase 1: scans cached idx blocks; never suspends. */
-    static void scanMemory(MqPullFrame pull, MqIdxQueue queue, MqPullFrame.QueueResult result) {
+    static void scanMemory(MqPull pull, MqIdxQueue queue, MqPull.QueueResult result) {
         MqIdxManager mgr = pull.mq.manager;
         RaftStatusImpl rs = pull.mq.raftStatus;
         long endSeq = queue.nextSeq;
@@ -83,7 +83,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         if (seq == 0 || (block != null && pos < rs.firstValidPos)) {
             seq = findStartInMemory(pull, queue, endSeq);
             if (seq < 0) {
-                result.stopReason = MqPullFrame.QueueResult.BLOCK_MISS;
+                result.stopReason = MqPull.QueueResult.BLOCK_MISS;
                 return;
             }
             result.fromSeq = seq;
@@ -99,14 +99,14 @@ final class MqIdxReader extends FiberFrame<Boolean> {
                 return;
             }
         } else if (block == null) {
-            result.stopReason = MqPullFrame.QueueResult.BLOCK_MISS;
+            result.stopReason = MqPull.QueueResult.BLOCK_MISS;
             return;
         }
         scanLoop(pull, queue, result, block, seq, endSeq, false);
     }
 
     // pos is monotonic in seq, so watermark checks only apply to a scan's first item
-    private static void scanLoop(MqPullFrame pull, MqIdxQueue queue, MqPullFrame.QueueResult result,
+    private static void scanLoop(MqPull pull, MqIdxQueue queue, MqPull.QueueResult result,
                                  MqIdxBlock block, long seq, long endSeq, boolean collectDisk) {
         MqIdxManager mgr = pull.mq.manager;
         RaftStatusImpl rs = pull.mq.raftStatus;
@@ -122,7 +122,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
             if ((seq & MqIdxBlock.BLOCK_MASK) == 0) {
                 block = queue.getBlock(seq);
                 if (block == null) {
-                    result.stopReason = MqPullFrame.QueueResult.BLOCK_MISS;
+                    result.stopReason = MqPull.QueueResult.BLOCK_MISS;
                     return;
                 }
             }
@@ -130,19 +130,19 @@ final class MqIdxReader extends FiberFrame<Boolean> {
     }
 
     /** Phase 2a: continue a TAIL_MISS queue after all phase 1 scans, adding disk items inline. */
-    static void continueScan(MqPullFrame pull, MqIdxQueue queue, MqPullFrame.QueueResult result) {
+    static void continueScan(MqPull pull, MqIdxQueue queue, MqPull.QueueResult result) {
         long seq = result.fromSeq + result.queueCount;
         MqIdxBlock block = queue.getBlock(seq);
         if (block == null) {
             // defensive: phase 1 read this seq without suspension; hand the queue to the idx reader
-            result.stopReason = MqPullFrame.QueueResult.BLOCK_MISS;
+            result.stopReason = MqPull.QueueResult.BLOCK_MISS;
             return;
         }
         scanLoop(pull, queue, result, block, seq, queue.nextSeq, true);
     }
 
     /** Same predicate as the seek below: the first seq with pos >= seekFloor. */
-    private static long findStartInMemory(MqPullFrame pull, MqIdxQueue queue, long endSeq) {
+    private static long findStartInMemory(MqPull pull, MqIdxQueue queue, long endSeq) {
         MqIdxManager mgr = pull.mq.manager;
         long minPos = pull.mq.raftLog.seekFloor();
         long low = queue.firstAvailableSeq();
@@ -165,7 +165,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         return low;
     }
 
-    private static boolean consumeItem(MqPullFrame pull, MqPullFrame.QueueResult result, long endSeq,
+    private static boolean consumeItem(MqPull pull, MqPull.QueueResult result, long endSeq,
                                        long seq, long pos, int size, RaftTask task, boolean collectDisk) {
         if (size < LogHeader.ITEM_HEADER_SIZE) {
             throw new ChecksumException("invalid mq item size: queue=" + result.queueId + ", seq=" + seq);
@@ -174,7 +174,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
             return false;
         }
         if (task == null && !collectDisk) {
-            result.stopReason = MqPullFrame.QueueResult.TAIL_MISS;
+            result.stopReason = MqPull.QueueResult.TAIL_MISS;
             return false;
         }
         pull.add(pos, size, task);
@@ -277,7 +277,6 @@ final class MqIdxReader extends FiberFrame<Boolean> {
     }
 
     private FrameCallResult loadItem(FrameCall<Void> next) {
-        pull.checkCancelled();
         if (loadCachedItem()) {
             return Fiber.resume(null, next);
         }

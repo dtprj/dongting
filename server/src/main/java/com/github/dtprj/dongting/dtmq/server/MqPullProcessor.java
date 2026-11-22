@@ -19,11 +19,10 @@ import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
-import com.github.dtprj.dongting.fiber.Fiber;
 import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FiberGroup;
-import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.WorkerThread;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
@@ -33,6 +32,14 @@ import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
 
+import java.util.Arrays;
+import java.util.concurrent.RejectedExecutionException;
+
+/**
+ * MqPullReq owns no resources, so its request frame does not need cleaning.
+ *
+ * @author huangli
+ */
 final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     MqPullProcessor(RaftServer raftServer) {
         super(raftServer, true, false);
@@ -48,20 +55,65 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
         return body.groupId;
     }
 
-    /**
-     * Run in io thread. If it returns true, the lease is not valid yet and the request ownership
-     * is transferred: this processor waits for group ready, re-checks the lease, and starts
-     * the pull fiber in the raft thread.
-     */
+    /** Run in io thread. Returns true when the request is handled here and ownership is transferred. */
     @Override
     protected boolean preProcess(ReqInfoEx<MqPullReq> reqInfo) {
+        String error = checkRequest(reqInfo.reqFrame.getBody());
+        if (error != null) {
+            reqInfo.reqContext.writeRespInBizThreads(new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR, error));
+            return true;
+        }
         return !leaseCheck(reqInfo);
+    }
+
+    private static String checkRequest(MqPullReq req) {
+        long[] queueIds = req.queueIds;
+        long[] fromSeqs = req.fromSeqs;
+        if (queueIds.length == 0 || queueIds.length != fromSeqs.length) {
+            return "queueIds and fromSeqs must have the same nonzero length";
+        }
+        if (req.limit <= 0) {
+            return "limit : " + req.limit + " (expected: > 0)";
+        }
+        if (req.bytesLimit <= 0) {
+            return "bytesLimit : " + req.bytesLimit + " (expected: > 0)";
+        }
+        if (req.waitMillis < 0 || req.waitMillis > Long.MAX_VALUE / 1_000_000) {
+            return "invalid waitMillis: " + req.waitMillis;
+        }
+        int len = queueIds.length;
+        if (len <= 16) {
+            for (int i = 1; i < len; i++) {
+                for (int j = 0; j < i; j++) {
+                    if (queueIds[j] == queueIds[i]) {
+                        return "duplicate queueId: " + queueIds[i];
+                    }
+                }
+            }
+        } else {
+            long[] ids = queueIds.clone();
+            Arrays.sort(ids);
+            for (int i = 1; i < len; i++) {
+                if (ids[i] == ids[i - 1]) {
+                    return "duplicate queueId: " + ids[i];
+                }
+            }
+        }
+        for (int i = 0; i < len; i++) {
+            if (queueIds[i] <= 0) {
+                return "queueId must be positive: " + queueIds[i];
+            }
+            if (fromSeqs[i] < 0) {
+                return "negative fromSeq: " + fromSeqs[i];
+            }
+        }
+        return null;
     }
 
     // run in raft thread
     @Override
     protected FiberFrame<Void> processInFiberGroup(ReqInfoEx<MqPullReq> reqInfo) {
-        startPullFiber(reqInfo, true);
+        startPull(reqInfo, true);
         return FiberFrame.voidCompletedFrame();
     }
 
@@ -79,67 +131,49 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
             group.addGroupReadyListener(reqInfo.reqContext.getTimeout()).whenComplete((v, ex) -> {
                 if (ex == null) {
                     // follower also completes the ready future, so re-check lease here.
-                    // the callback may run in io thread, so dispatch via fireFiber
+                    // the callback may run in io thread, so dispatch to the raft group
                     if (leaseCheck(reqInfo)) {
-                        startPullFiber(reqInfo, false);
+                        startPull(reqInfo, false);
                     }
                 } else {
-                    reqInfo.reqFrame.clean();
                     writeErrorResp(reqInfo, ex);
                 }
             });
         } catch (Exception e) {
-            reqInfo.reqFrame.clean();
             writeErrorResp(reqInfo, e);
         }
         return false;
     }
 
-    // if the caller is not in the raft thread, the fiber is dispatched to the raft thread via fireFiber
-    private void startPullFiber(ReqInfoEx<MqPullReq> reqInfo, boolean inRaftThread) {
-        DtMQ mq = MqServerUtil.getStateMachine(reqInfo);
-        if (mq == null) {
-            reqInfo.reqFrame.clean();
+    private void startPull(ReqInfoEx<MqPullReq> reqInfo, boolean inRaftThread) {
+        FiberGroup fg = reqInfo.raftGroup.fiberGroup;
+        if (!inRaftThread) {
+            try {
+                fg.getExecutor().execute(() -> startPull(reqInfo, true));
+            } catch (RejectedExecutionException e) {
+                reqInfo.reqContext.writeRespInBizThreads(createStoppedResp(reqInfo.raftGroup.getGroupId()));
+            }
             return;
         }
-        FiberGroup fg = reqInfo.raftGroup.fiberGroup;
-        Fiber pullFiber = new Fiber("mqPull", fg, new PullFrame(reqInfo, mq));
-        if (inRaftThread) {
-            pullFiber.start();
-        } else if (!fg.fireFiber(pullFiber)) {
-            reqInfo.reqFrame.clean();
-            reqInfo.reqContext.writeRespInBizThreads(createStoppedResp(reqInfo.raftGroup.getGroupId()));
+        DtMQ mq = MqServerUtil.getStateMachine(reqInfo);
+        DtChannel channel = reqInfo.reqContext.getDtChannel();
+        if (mq == null || (channel != null && !channel.getChannel().isOpen())) {
+            return;
+        }
+        MqPullRespPacket resp;
+        try {
+            resp = mq.pull(reqInfo);
+        } catch (Throwable e) {
+            completePull(reqInfo, null, e);
+            return;
+        }
+        if (resp != null) {
+            completePull(reqInfo, resp, null);
         }
     }
 
-    private final class PullFrame extends FiberFrame<Void> {
-        private final ReqInfo<MqPullReq> reqInfo;
-        private final DtMQ mq;
-
-        private PullFrame(ReqInfo<MqPullReq> reqInfo, DtMQ mq) {
-            this.reqInfo = reqInfo;
-            this.mq = mq;
-        }
-
-        @Override
-        public FrameCallResult execute(Void input) {
-            if (!reqInfo.reqContext.getDtChannel().getChannel().isOpen()) {
-                return Fiber.frameReturn();
-            }
-            MqPullFrame pull;
-            MqPullReq req = reqInfo.reqFrame.getBody();
-            try {
-                pull = mq.pull(req.queueIds, req.fromSeqs, req.limit, req.bytesLimit,
-                        req.waitMillis, reqInfo.reqContext.getTimeout(), reqInfo.reqContext.getDtChannel());
-            } catch (IllegalArgumentException e) {
-                reqInfo.reqContext.writeRespInBizThreads(
-                        new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR, e.getMessage()));
-                return Fiber.frameReturn();
-            }
-            return Fiber.call(pull, this::afterPull);
-        }
-
-        private FrameCallResult afterPull(MqPullRespPacket resp) {
+    static void completePull(ReqInfo<MqPullReq> reqInfo, MqPullRespPacket resp, Throwable ex) {
+        if (ex == null) {
             resp.respCode = CmdCodes.SUCCESS;
             try {
                 reqInfo.reqContext.writeRespInBizThreads(resp);
@@ -147,26 +181,17 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
                 resp.clean();
                 throw e;
             }
-            return Fiber.frameReturn();
-        }
-
-        @Override
-        protected FrameCallResult handle(Throwable ex) {
-            if (reqInfo.reqContext.getDtChannel().getChannel().isOpen()) {
-                if (ex instanceof RaftCancelException) {
-                    reqInfo.reqContext.writeRespInBizThreads(
-                            new EmptyBodyRespPacket(CmdCodes.STOPPING, "mq pull cancelled"));
-                } else {
-                    writeErrorResp(reqInfo, ex);
-                }
+        } else {
+            DtChannel channel = reqInfo.reqContext.getDtChannel();
+            if (channel != null && !channel.getChannel().isOpen()) {
+                return;
             }
-            return Fiber.frameReturn();
-        }
-
-        @Override
-        protected FrameCallResult doFinally() {
-            reqInfo.reqFrame.clean();
-            return Fiber.frameReturn();
+            if (ex instanceof RaftCancelException) {
+                reqInfo.reqContext.writeRespInBizThreads(
+                        new EmptyBodyRespPacket(CmdCodes.STOPPING, "mq pull cancelled"));
+            } else {
+                writeErrorResp(reqInfo, ex);
+            }
         }
     }
 }

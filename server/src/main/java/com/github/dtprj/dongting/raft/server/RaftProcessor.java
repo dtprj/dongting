@@ -139,7 +139,7 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
 
     protected abstract WritePacket doProcess(ReqInfo<T> reqInfo);
 
-    protected void writeErrorResp(ReqInfo<?> reqInfo, Throwable ex) {
+    protected static void writeErrorResp(ReqInfo<?> reqInfo, Throwable ex) {
         Throwable root = DtUtil.rootCause(ex);
         if (root instanceof RaftTimeoutException) {
             ReadPacket<?> reqFrame = reqInfo.reqFrame;

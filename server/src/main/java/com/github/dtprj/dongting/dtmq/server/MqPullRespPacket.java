@@ -44,7 +44,7 @@ public final class MqPullRespPacket extends PreEncodedWritePacket {
         this.totalPreEncodedSize = bodySize;
     }
 
-    static int headerSize(long[] queueIds, long[] fromSeqs, MqPullFrame.QueueResult[] results, int bytes) {
+    static int headerSize(long[] queueIds, long[] fromSeqs, MqPull.QueueResult[] results, int bytes) {
         int size = PbUtil.sizeOfInt32Field(MqPullResp.IDX_RESULTS_SIZE, queueIds.length);
         for (int i = 0; i < queueIds.length; i++) {
             int n = resultSize(queueIds[i], fromSeqs[i], results == null ? null : results[i]);
@@ -53,7 +53,7 @@ public final class MqPullRespPacket extends PreEncodedWritePacket {
         return size + (bytes == 0 ? 0 : PbUtil.sizeOfLenFieldPrefix(MqPullResp.IDX_RECORDS, bytes));
     }
 
-    private static int resultSize(long queueId, long requestedSeq, MqPullFrame.QueueResult r) {
+    private static int resultSize(long queueId, long requestedSeq, MqPull.QueueResult r) {
         return PbUtil.sizeOfFix64Field(MqPullRespDetail.IDX_QUEUE_ID, queueId)
                 + PbUtil.sizeOfFix64Field(MqPullRespDetail.IDX_FROM_SEQ, r == null ? requestedSeq : r.fromSeq)
                 + PbUtil.sizeOfInt32Field(MqPullRespDetail.IDX_COUNT, r == null ? 0 : r.queueCount)
@@ -61,10 +61,10 @@ public final class MqPullRespPacket extends PreEncodedWritePacket {
     }
 
     static void writeHeader(ByteBuffer dest, long[] queueIds, long[] fromSeqs,
-                            MqPullFrame.QueueResult[] results, int bytes) {
+                            MqPull.QueueResult[] results, int bytes) {
         PbUtil.writeInt32Field(dest, MqPullResp.IDX_RESULTS_SIZE, queueIds.length);
         for (int i = 0; i < queueIds.length; i++) {
-            MqPullFrame.QueueResult r = results == null ? null : results[i];
+            MqPull.QueueResult r = results == null ? null : results[i];
             PbUtil.writeLenFieldPrefix(dest, MqPullResp.IDX_RESULTS, resultSize(queueIds[i], fromSeqs[i], r));
             PbUtil.writeFix64Field(dest, MqPullRespDetail.IDX_QUEUE_ID, queueIds[i]);
             PbUtil.writeFix64Field(dest, MqPullRespDetail.IDX_FROM_SEQ, r == null ? fromSeqs[i] : r.fromSeq);

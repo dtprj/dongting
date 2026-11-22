@@ -18,11 +18,14 @@ package com.github.dtprj.dongting.dtmq.server;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.common.DtBugException;
-import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.LongObjMap;
+import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
 import com.github.dtprj.dongting.fiber.Fiber;
+import com.github.dtprj.dongting.fiber.FiberCondition;
+import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FiberFuture;
+import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.fiber.SimpleFrame;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -36,15 +39,19 @@ import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftInput;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
+import com.github.dtprj.dongting.raft.server.ReqInfo;
 import com.github.dtprj.dongting.raft.sm.Snapshot;
 import com.github.dtprj.dongting.raft.sm.SnapshotInfo;
 import com.github.dtprj.dongting.raft.sm.StateMachine;
 import com.github.dtprj.dongting.raft.store.LogHeader;
 import com.github.dtprj.dongting.raft.store.RaftLog;
+import com.github.dtprj.dongting.servutil.DtPriorityQueue;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author huangli
@@ -65,8 +72,11 @@ public class DtMQ implements StateMachine {
 
     MqIdxManager manager;
     RaftLog raftLog;
-    final HashSet<MqPullFrame> activePulls = new HashSet<>();
-    final LongObjMap<HashSet<MqPullFrame>> waitingPulls = new LongObjMap<>();
+    final HashSet<MqPull> activePulls = new HashSet<>();
+    final LongObjMap<HashSet<MqPull>> waitingPulls = new LongObjMap<>();
+    final DtPriorityQueue<MqPull> waitingPullsByWatchDeadline = new DtPriorityQueue<>();
+    final ArrayDeque<MqPull> readyPulls = new ArrayDeque<>();
+    final FiberCondition pullCondition;
 
     boolean installing;
 
@@ -80,6 +90,7 @@ public class DtMQ implements StateMachine {
         this.groupConfig = groupConfig;
         this.serverConfig = serverConfig;
         this.raftStatus = (RaftStatusImpl) groupConfig.raftStatus;
+        this.pullCondition = groupConfig.fiberGroup.newCondition("mqPull");
         // mq deletes raft logs by time, so snapshots are kept while the logs exist
         groupConfig.maxKeepSnapshots = 0;
         groupConfig.installOldestSnapshot = true;
@@ -110,30 +121,72 @@ public class DtMQ implements StateMachine {
     public void onChannelDisconnected(DtChannel channel) {
     }
 
-    /** Raft thread only; limits are shared by all queues, and waitMillis=0 disables long polling.
-     * bytesLimit is soft: a record may cross it; collection stops once the total reaches it.
-     * The frame retains queueIds/fromSeqs until completion; callers must not modify them.
-     * The caller owns the linearizability point: validate lease read before calling; the frame never re-checks. */
-    public MqPullFrame pull(long[] queueIds, long[] fromSeqs, int limit, int bytesLimit,
-                            long waitMillis, DtTime deadline, DtChannel channel) {
-        return new MqPullFrame(this, queueIds, fromSeqs,
-                Math.min(limit, serverConfig.maxPullLimit),
-                Math.min(bytesLimit, serverConfig.maxPullBytesLimit), waitMillis, deadline, channel);
+    /** Raft thread only; arguments must be validated by the caller.
+     * Returns a synchronous response, or null if the request completes asynchronously in raft thread. */
+    public MqPullRespPacket pull(ReqInfo<MqPullReq> reqInfo) {
+        return new MqPull(this, reqInfo).start();
     }
 
-    /** Raft thread only; individual requests can also be cancelled through MqPullFrame.cancel(). */
+    /** Raft thread only; individual requests can also be cancelled through MqPull.cancel(). */
     public void cancelPendingPulls() {
-        for (MqPullFrame pull : activePulls) {
+        MqPull[] pulls = activePulls.toArray(new MqPull[0]);
+        for (MqPull pull : pulls) {
             pull.cancel();
         }
+        pullCondition.signalAll();
     }
 
     private void afterAppend(long queueId) {
-        HashSet<MqPullFrame> pulls = waitingPulls.get(queueId);
+        HashSet<MqPull> pulls = waitingPulls.get(queueId);
         if (pulls != null) {
-            for (MqPullFrame pull : pulls) {
+            for (MqPull pull : pulls) {
                 pull.signal();
             }
+        }
+    }
+
+    private final class PullWatchFrame extends FiberFrame<Void> {
+        PullWatchFrame() {
+            super("mqPullWatch");
+        }
+
+        @Override
+        public FrameCallResult execute(Void input) {
+            if (isGroupShouldStopPlain()) {
+                cancelPendingPulls();
+                return Fiber.frameReturn();
+            }
+            long now = groupConfig.ts.nanoTime;
+            while (!waitingPullsByWatchDeadline.isEmpty() && waitingPullsByWatchDeadline.peekPriority() - now <= 0) {
+                //noinspection DataFlowIssue
+                MqPull pull = waitingPullsByWatchDeadline.poll().element;
+                if (!pull.done && pull.watching && !pull.inFiber && !pull.ready) {
+                    pull.ready = true;
+                    readyPulls.addLast(pull);
+                }
+            }
+            for (int i = 0; i < 64; i++) {
+                MqPull pull = readyPulls.pollFirst();
+                if (pull == null) {
+                    break;
+                }
+                pull.ready = false;
+                if (!pull.done && pull.watching && !pull.inFiber) {
+                    pull.resume();
+                }
+            }
+            if (!readyPulls.isEmpty()) {
+                return Fiber.yield(this);
+            }
+            if (waitingPullsByWatchDeadline.isEmpty()) {
+                return pullCondition.await(groupConfig.fiberGroup.shouldStopCondition, this);
+            }
+            long rest = waitingPullsByWatchDeadline.peekPriority() - groupConfig.ts.nanoTime;
+            if (rest <= 0) {
+                return Fiber.yield(this);
+            }
+            return pullCondition.await(rest, TimeUnit.NANOSECONDS,
+                    groupConfig.fiberGroup.shouldStopCondition, this);
         }
     }
 
@@ -229,6 +282,8 @@ public class DtMQ implements StateMachine {
         mqIdxDir = new File(groupConfig.dataDir, MQ_IDX_DIR);
         manager = new MqIdxManager(groupConfig, mqIdxDir);
         manager.start();
+        new Fiber("mqPullWatch" + groupConfig.groupId, groupConfig.fiberGroup,
+                new PullWatchFrame()).setDaemon(true).start();
         String fiberName = "mqMarkDelete" + groupConfig.groupId;
         Fiber f = new Fiber(fiberName, groupConfig.fiberGroup,
                 new SimpleFrame<>(fiberName, frame -> {

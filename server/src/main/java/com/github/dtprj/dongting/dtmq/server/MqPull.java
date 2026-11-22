@@ -17,13 +17,14 @@ package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.LongObjMap;
+import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
 import com.github.dtprj.dongting.fiber.Fiber;
-import com.github.dtprj.dongting.fiber.FiberCondition;
 import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.log.BugLog;
+import com.github.dtprj.dongting.log.DtLog;
+import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftTimeoutException;
@@ -32,6 +33,8 @@ import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftServerConfig;
+import com.github.dtprj.dongting.raft.server.ReqInfo;
+import com.github.dtprj.dongting.servutil.DtPriorityQueue;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -41,10 +44,10 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
-/**
- * Returns a pre-encoded response; the caller sends it or calls clean().
- */
-public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
+/** Only the I/O slow path runs in a request fiber. */
+public final class MqPull extends DtPriorityQueue.Node<MqPull> {
+    private static final DtLog log = DtLogs.getLogger(MqPull.class);
+
     /**
      * Truncated queues return only a retry cursor. The next cursor is fromSeq + queueCount.
      */
@@ -85,15 +88,22 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
     final int limit;
     final int bytesLimit;
     private final boolean longPolling;
-    private final long longPollingWaitEnd;
     private final DtTime deadline;
+    final long watchTimeoutNanos;
+    private final ReqInfo<MqPullReq> reqInfo;
+
+    // a pending pull continues in a fiber if set, otherwise it waits for new data
+    private boolean needFiber;
+    boolean done;
+    boolean watching;
+    boolean ready;
+    boolean inFiber;
 
     // created lazily, one entry per scanned queue; null entry means idle and encodes from fromSeqs
     QueueResult[] results;
     private long[] scannedNextSeqs;
 
     private boolean cancelled;
-    private FiberCondition changed;
 
     // flat item arrays shared by all queues; msgPositions is allocated lazily, disk items only
     private long[] msgPositions;
@@ -102,83 +112,224 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
     private int count;
     private int bytes;
     private RefBuffer buffer;
+    private int responseBodySize;
+    private List<ByteBuffer> responseSegments;
 
-    MqPullFrame(DtMQ mq, long[] queueIds, long[] fromSeqs, int limit, int bytesLimit,
-                long waitMillis, DtTime deadline, DtChannel channel) {
-        if (queueIds.length == 0 || queueIds.length != fromSeqs.length) {
-            throw new IllegalArgumentException("queueIds and fromSeqs must have the same nonzero length");
-        }
-        DtUtil.checkPositive(limit, "limit");
-        DtUtil.checkPositive(bytesLimit, "bytesLimit");
-        if (waitMillis < 0 || waitMillis > Long.MAX_VALUE / 1_000_000) {
-            throw new IllegalArgumentException("invalid waitMillis: " + waitMillis);
-        }
+    MqPull(DtMQ mq, ReqInfo<MqPullReq> reqInfo) {
+        MqPullReq req = reqInfo.reqFrame.getBody();
         this.mq = mq;
-        this.channel = channel;
-        this.limit = limit;
-        this.bytesLimit = bytesLimit;
-        this.deadline = Objects.requireNonNull(deadline);
-        if (waitMillis > 0) {
+        this.reqInfo = reqInfo;
+        this.channel = reqInfo.reqContext.getDtChannel();
+        this.limit = Math.min(req.limit, mq.serverConfig.maxPullLimit);
+        this.bytesLimit = Math.min(req.bytesLimit, mq.serverConfig.maxPullBytesLimit);
+        this.deadline = Objects.requireNonNull(reqInfo.reqContext.getTimeout());
+        if (req.waitMillis > 0) {
             this.longPolling = true;
-            this.longPollingWaitEnd = deadline.createTimeNanos + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+            long waitEnd = deadline.createTimeNanos + TimeUnit.MILLISECONDS.toNanos(req.waitMillis);
+            this.watchTimeoutNanos = waitEnd - deadline.deadlineNanos <= 0 ? waitEnd : deadline.deadlineNanos;
         } else {
             this.longPolling = false;
-            this.longPollingWaitEnd = 0;
+            this.watchTimeoutNanos = 0;
         }
-        this.queueIds = queueIds;
-        this.fromSeqs = fromSeqs;
-        int len = queueIds.length;
-        // zero-allocation pairwise check for small requests; a single sort copy for large ones
-        if (len <= 16) {
-            for (int i = 1; i < len; i++) {
-                for (int j = 0; j < i; j++) {
-                    if (queueIds[j] == queueIds[i]) {
-                        throw new IllegalArgumentException("duplicate queueId: " + queueIds[i]);
-                    }
-                }
+        this.queueIds = req.queueIds;
+        this.fromSeqs = req.fromSeqs;
+    }
+
+    MqPullRespPacket start() {
+        try {
+            checkCancelled();
+            MqPullRespPacket resp = runSync();
+            if (resp != null) {
+                done = true;
+                return resp;
             }
-        } else {
-            long[] ids = queueIds.clone();
-            Arrays.sort(ids);
-            for (int i = 1; i < len; i++) {
-                if (ids[i] == ids[i - 1]) {
-                    throw new IllegalArgumentException("duplicate queueId: " + ids[i]);
-                }
+            mq.activePulls.add(this);
+            if (needFiber) {
+                startFiber();
+            } else {
+                watch();
             }
-        }
-        for (int i = 0; i < len; i++) {
-            if (queueIds[i] <= 0) {
-                throw new IllegalArgumentException("queueId must be positive: " + queueIds[i]);
-            }
-            if (fromSeqs[i] < 0) {
-                throw new IllegalArgumentException("negative fromSeq: " + fromSeqs[i]);
-            }
+            return null;
+        } catch (Throwable e) {
+            done = true;
+            mq.activePulls.remove(this);
+            unwatch();
+            releaseBuffers();
+            throw e;
         }
     }
 
-    /**
-     * Raft thread only; does not interrupt in-flight I/O or release its buffers prematurely.
-     */
+    void resume() {
+        try {
+            checkCancelled();
+            MqPullRespPacket resp = runSync();
+            if (resp != null) {
+                complete(resp, null);
+            } else if (needFiber) {
+                startFiber();
+            }
+        } catch (Throwable e) {
+            complete(null, e);
+        }
+    }
+
+    private MqPullRespPacket runSync() {
+        needFiber = false;
+        releaseBuffers();
+        scanMemory();
+        return readQueueSync();
+    }
+
+    private void startFiber() {
+        inFiber = true;
+        new Fiber("mqPull", mq.groupConfig.fiberGroup, new SlowFrame()).start();
+    }
+
+    private void complete(MqPullRespPacket resp, Throwable ex) {
+        if (done) {
+            return;
+        }
+        done = true;
+        mq.activePulls.remove(this);
+        unwatch();
+        if (ex != null) {
+            releaseBuffers();
+        }
+        try {
+            MqPullProcessor.completePull(reqInfo, resp, ex);
+        } catch (Throwable e) {
+            log.error("mq pull completion error", e);
+        }
+    }
+
+    /** Raft thread only; does not interrupt in-flight I/O or release its buffers prematurely. */
     public void cancel() {
+        if (done) {
+            return;
+        }
         cancelled = true;
-        if (changed != null) {
-            changed.signalAll();
+        if (!inFiber) {
+            complete(null, new RaftCancelException("mq pull cancelled"));
         }
     }
 
     void signal() {
-        if (changed != null) {
-            changed.signalAll();
+        if (done || inFiber || ready) {
+            return;
         }
+        ready = true;
+        mq.readyPulls.addLast(this);
+        mq.pullCondition.signalAll();
     }
 
-    @Override
-    public FrameCallResult execute(Void input) {
-        if (getFiber().isDaemon()) {
-            throw new RaftException("mq pull should not run in daemon fiber");
+    private final class SlowFrame extends FiberFrame<Void> {
+        @Override
+        public FrameCallResult execute(Void input) {
+            if (getFiber().isDaemon()) {
+                throw new RaftException("mq pull should not run in daemon fiber");
+            }
+            checkCancelled();
+            // continue from the memory scan done in runSync()
+            return readQueue(0);
         }
-        mq.activePulls.add(this);
-        return scan(null);
+
+        private FrameCallResult rescan(Void unused) {
+            releaseBuffers();
+            scanMemory();
+            return readQueue(0);
+        }
+
+        private FrameCallResult restartScan() {
+            return Fiber.resume(null, this::rescan);
+        }
+
+        private FrameCallResult readQueue(int idx) {
+            QueueResult[] results = MqPull.this.results;
+            while (results != null && idx < results.length && hasCapacity()) {
+                QueueResult r = results[idx];
+                if (r != null && r.stopReason == QueueResult.BLOCK_MISS) {
+                    // same invariant as the phase 2a guard
+                    if (r.queueCount != 0) {
+                        BugLog.log("mq pull block miss after collected records: queue={}, fromSeq={}, queueCount={}",
+                                r.queueId, r.fromSeq, r.queueCount);
+                    } else {
+                        snapshotNextSeqs();
+                        r.start = count;
+                        int next = idx + 1;
+                        // a false return means stale state mid-collect: the whole scan restarts
+                        return Fiber.call(new MqIdxReader(MqPull.this, mq.manager.queues.get(r.queueId), r),
+                                v -> Boolean.TRUE.equals(v) ? readQueue(next) : restartScan());
+                    }
+                }
+                idx++;
+            }
+            if (!resetPositionsValid()) {
+                return restartScan();
+            }
+            if (count > 0 || hasTruncated()) {
+                return prepareResponse();
+            }
+            if (!longPolling || watchTimeoutNanos - mq.groupConfig.ts.nanoTime <= 0) {
+                return prepareResponse();
+            }
+            if (scannedNextSeqs != null && subscribedQueueChanged()) {
+                return restartScan();
+            }
+            watch();
+            return Fiber.frameReturn();
+        }
+
+        private boolean subscribedQueueChanged() {
+            LongObjMap<MqIdxQueue> queues = mq.manager.queues;
+            for (int i = 0; i < queueIds.length; i++) {
+                MqIdxQueue queue = queues.get(queueIds[i]);
+                long nextSeq = queue == null ? 0 : queue.nextSeq;
+                if (nextSeq != scannedNextSeqs[i]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private FrameCallResult prepareResponse() {
+            int[] offsets = encodeResponse();
+            if (offsets == null) {
+                complete(finishResponse(), null);
+                return Fiber.frameReturn();
+            }
+            int readCount = 0;
+            for (int i = 0; i < count; i++) {
+                // Every disk offset follows the header; zero denotes an in-memory record.
+                if (offsets[i] != 0) {
+                    msgPositions[readCount] = msgPositions[i];
+                    msgSizes[readCount] = msgSizes[i];
+                    offsets[readCount++] = offsets[i];
+                }
+            }
+            return Fiber.call(mq.raftLog.read(msgPositions, msgSizes, offsets, readCount, buffer.getBuffer(),
+                    MqPull.this::isCancelled), this::afterRead);
+        }
+
+        private FrameCallResult afterRead(Boolean success) {
+            checkCancelled();
+            if (!success || !resetPositionsValid()) {
+                return restartScan();
+            }
+            complete(finishResponse(), null);
+            return Fiber.frameReturn();
+        }
+
+        @Override
+        protected FrameCallResult handle(Throwable ex) {
+            complete(null, ex);
+            return Fiber.frameReturn();
+        }
+
+        @Override
+        protected FrameCallResult doFinally() {
+            inFiber = false;
+            return Fiber.frameReturn();
+        }
     }
 
     private boolean isCancelled() {
@@ -203,9 +354,7 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
         }
     }
 
-    private FrameCallResult scan(Void unused) {
-        releaseBuffers();
-        checkCancelled();
+    private void scanMemory() {
         count = 0;
         bytes = 0;
         scannedNextSeqs = null;
@@ -248,73 +397,60 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
                 }
             }
         }
-        return readQueue(0);
     }
 
-    private FrameCallResult readQueue(int idx) {
-        checkCancelled();
+    // nextSeq snapshot taken before a scan can suspend; a later append is detected by the re-check
+    private void snapshotNextSeqs() {
+        if (scannedNextSeqs != null || !longPolling || count != 0) {
+            return;
+        }
+        long[] snapshot = new long[queueIds.length];
+        LongObjMap<MqIdxQueue> queues = mq.manager.queues;
+        for (int i = 0; i < queueIds.length; i++) {
+            MqIdxQueue queue = queues.get(queueIds[i]);
+            snapshot[i] = queue == null ? 0 : queue.nextSeq;
+        }
+        scannedNextSeqs = snapshot;
+    }
+
+    private MqPullRespPacket readQueueSync() {
         QueueResult[] results = this.results;
-        while (results != null && idx < results.length && hasCapacity()) {
-            QueueResult r = results[idx];
+        for (int i = 0; results != null && i < results.length && hasCapacity(); i++) {
+            QueueResult r = results[i];
             if (r != null && r.stopReason == QueueResult.BLOCK_MISS) {
-                // same invariant as the phase 2a guard
                 if (r.queueCount != 0) {
                     BugLog.log("mq pull block miss after collected records: queue={}, fromSeq={}, queueCount={}",
                             r.queueId, r.fromSeq, r.queueCount);
                 } else {
-                    if (longPolling && count == 0 && scannedNextSeqs == null) {
-                        scannedNextSeqs = new long[queueIds.length];
-                        LongObjMap<MqIdxQueue> queues = mq.manager.queues;
-                        for (int i = 0; i < queueIds.length; i++) {
-                            MqIdxQueue queue = queues.get(queueIds[i]);
-                            scannedNextSeqs[i] = queue == null ? 0 : queue.nextSeq;
-                        }
-                    }
-                    r.start = count;
-                    int next = idx + 1;
-                    // a false return means stale state mid-collect: the whole scan restarts
-                    return Fiber.call(new MqIdxReader(this, mq.manager.queues.get(r.queueId), r),
-                            v -> Boolean.TRUE.equals(v) ? readQueue(next)
-                                    : Fiber.resume(null, this::scan));
+                    snapshotNextSeqs();
+                    needFiber = true;
+                    return null;
                 }
             }
-            idx++;
         }
-        if (!resetPositionsValid()) {
-            return Fiber.resume(null, this::scan);
+        if (count == 0 && !hasTruncated()) {
+            if (longPolling && watchTimeoutNanos - mq.groupConfig.ts.nanoTime > 0) {
+                return null;
+            }
         }
-        if (count > 0) {
-            return prepareResponse();
+        if (msgPositions != null) {
+            for (int i = 0; i < count; i++) {
+                if (cached[i] == null) {
+                    needFiber = true;
+                    return null;
+                }
+            }
         }
+        encodeResponse();
+        return finishResponse();
+    }
+
+    private boolean hasTruncated() {
         if (results != null) {
             for (QueueResult r : results) {
                 if (r != null && r.truncated) {
-                    return prepareResponse();
+                    return true;
                 }
-            }
-        }
-        long rest = longPollingWaitEnd - mq.groupConfig.ts.nanoTime;
-        if (!longPolling || rest <= 0) {
-            return prepareResponse();
-        }
-        if (scannedNextSeqs != null && subscribedQueueChanged()) {
-            return Fiber.resume(null, this::scan);
-        }
-        watch();
-        rest = Math.min(rest, deadline.rest(TimeUnit.NANOSECONDS));
-        if (rest <= 0) {
-            throw new RaftTimeoutException("mq pull timeout");
-        }
-        return changed.await(rest, TimeUnit.NANOSECONDS, mq.groupConfig.fiberGroup.shouldStopCondition, this::scan);
-    }
-
-    private boolean subscribedQueueChanged() {
-        LongObjMap<MqIdxQueue> queues = mq.manager.queues;
-        for (int i = 0; i < queueIds.length; i++) {
-            MqIdxQueue queue = queues.get(queueIds[i]);
-            long nextSeq = queue == null ? 0 : queue.nextSeq;
-            if (nextSeq != scannedNextSeqs[i]) {
-                return true;
             }
         }
         return false;
@@ -368,14 +504,14 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
         this.bytes += size;
     }
 
-    private FrameCallResult prepareResponse() {
+    private int[] encodeResponse() {
         int count = this.count;
         int bytes = this.bytes;
         QueueResult[] results = this.results;
-        int headerSize = MqPullRespPacket.headerSize(queueIds, fromSeqs, results, bytes);
-        int bodySize = headerSize + bytes;
         int[] msgSizes = this.msgSizes;
         RefBuffer[] cached = this.cached;
+        int headerSize = MqPullRespPacket.headerSize(queueIds, fromSeqs, results, bytes);
+        int bodySize = headerSize + bytes;
         // zero-copy bytes are excluded from the borrowed response buffer size
         int zeroCopyBytes = 0;
         for (int i = 0; i < count; i++) {
@@ -434,22 +570,9 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
         } else {
             addSegment(dest, segmentStart, segs);
         }
-        if (offsets == null) {
-            return afterRead(true, bodySize, segs);
-        }
-        long[] msgPositions = this.msgPositions;
-        int readCount = 0;
-        for (int i = 0; i < count; i++) {
-            // Every disk offset follows the header; zero denotes an in-memory record.
-            if (offsets[i] != 0) {
-                msgPositions[readCount] = msgPositions[i];
-                msgSizes[readCount] = msgSizes[i];
-                offsets[readCount++] = offsets[i];
-            }
-        }
-        List<ByteBuffer> segments = segs;
-        return Fiber.call(mq.raftLog.read(msgPositions, msgSizes, offsets, readCount, dest, this::isCancelled),
-                v -> afterRead(v, bodySize, segments));
+        responseBodySize = bodySize;
+        responseSegments = segs;
+        return offsets;
     }
 
     private void addSegment(ByteBuffer dest, int start, ArrayList<ByteBuffer> segs) {
@@ -479,48 +602,51 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
         return true;
     }
 
-    private FrameCallResult afterRead(boolean success, int bodySize, List<ByteBuffer> segments) {
-        checkCancelled();
-        if (!success || !resetPositionsValid()) {
-            return Fiber.resume(null, this::scan);
-        }
-        MqPullRespPacket result = new MqPullRespPacket(buffer, cached, segments, bodySize);
+    private MqPullRespPacket finishResponse() {
+        MqPullRespPacket result = new MqPullRespPacket(buffer, cached, responseSegments, responseBodySize);
         buffer = null;
         cached = null;
-        return justReturn(result);
+        responseSegments = null;
+        return result;
     }
 
     private void watch() {
-        if (changed != null) {
-            return;
-        }
-        // registration stays until doFinally; signals missed before it are covered by the nextSeq re-check
-        changed = mq.groupConfig.fiberGroup.newCondition("mqPull");
-        for (long id : queueIds) {
-            HashSet<MqPullFrame> set = mq.waitingPulls.get(id);
-            if (set == null) {
-                set = new HashSet<>();
-                mq.waitingPulls.put(id, set);
+        if (!watching) {
+            watching = true;
+            for (long id : queueIds) {
+                HashSet<MqPull> set = mq.waitingPulls.get(id);
+                if (set == null) {
+                    set = new HashSet<>();
+                    mq.waitingPulls.put(id, set);
+                }
+                set.add(this);
             }
-            set.add(this);
+        }
+        if (!mq.waitingPullsByWatchDeadline.contains(this)) {
+            mq.waitingPullsByWatchDeadline.add(this, watchTimeoutNanos);
+            if (mq.waitingPullsByWatchDeadline.peek() == this) {
+                mq.pullCondition.signalAll();
+            }
         }
     }
 
     private void unwatch() {
-        if (changed == null) {
+        if (!watching) {
             return;
         }
+        watching = false;
+        mq.waitingPullsByWatchDeadline.remove(this);
         for (long id : queueIds) {
-            HashSet<MqPullFrame> set = mq.waitingPulls.get(id);
+            HashSet<MqPull> set = mq.waitingPulls.get(id);
             set.remove(this);
             if (set.isEmpty()) {
                 mq.waitingPulls.remove(id);
             }
         }
-        changed = null;
     }
 
     private void releaseBuffers() {
+        responseSegments = null;
         if (buffer != null) {
             buffer.release();
             buffer = null;
@@ -536,13 +662,5 @@ public final class MqPullFrame extends FiberFrame<MqPullRespPacket> {
                 }
             }
         }
-    }
-
-    @Override
-    protected FrameCallResult doFinally() {
-        unwatch();
-        mq.activePulls.remove(this);
-        releaseBuffers();
-        return Fiber.frameReturn();
     }
 }

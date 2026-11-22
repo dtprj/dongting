@@ -17,21 +17,26 @@ package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.codec.EncodeContext;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
 import com.github.dtprj.dongting.dtmq.proto.DtMq;
 import com.github.dtprj.dongting.fiber.BaseFiberTest;
 import com.github.dtprj.dongting.fiber.Fiber;
 import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FiberFuture;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
-import com.github.dtprj.dongting.fiber.FutureFrame;
+import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.DtChannel;
+import com.github.dtprj.dongting.net.ReadPacket;
+import com.github.dtprj.dongting.net.ReqContext;
+import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.GroupComponents;
 import com.github.dtprj.dongting.raft.impl.InitFiberFrame;
-import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.impl.TailCache;
+import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
 import com.github.dtprj.dongting.raft.server.RaftServerConfig;
@@ -51,11 +56,11 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.zip.CRC32C;
 
@@ -213,26 +218,47 @@ class MqPullTest extends BaseFiberTest {
     }
 
     private static final class Pull {
-        final MqPullFrame frame;
-        final CompletableFuture<MqPullRespPacket> result = new CompletableFuture<>();
-
-        Pull(MqPullFrame frame) {
-            this.frame = frame;
-            FutureFrame.startWaitFiber("testPull", fiberGroup, frame).registerCallback((buf, ex) -> {
-                if (ex == null) {
-                    result.complete(buf);
-                } else {
-                    result.completeExceptionally(ex);
-                }
-            });
-        }
+        final CompletableFuture<WritePacket> result = new CompletableFuture<>();
+        DtMq.MqPullResp decoded;
+        MqPull pull;
     }
 
     private Pull pull(long[] ids, long[] seqs, int limit, int bytesLimit, long waitMillis) throws Exception {
-        AtomicReference<Pull> result = new AtomicReference<>();
-        doInFiber(() -> result.set(new Pull(mq.pull(ids, seqs, limit, bytesLimit, waitMillis,
-                new DtTime(tick(30_000), TimeUnit.MILLISECONDS), null))));
-        return result.get();
+        Pull p = new Pull();
+        DtTime deadline = new DtTime(tick(30_000), TimeUnit.MILLISECONDS);
+        ReqContext reqContext = new ReqContext() {
+            @Override
+            public DtTime getTimeout() {
+                return deadline;
+            }
+
+            @Override
+            public DtChannel getDtChannel() {
+                return null;
+            }
+
+            @Override
+            public void writeRespInBizThreads(WritePacket resp) {
+                p.result.complete(resp);
+            }
+        };
+        ReadPacket<MqPullReq> reqFrame = new ReadPacket<>();
+        reqFrame.setBody(new MqPullReq(1, ids, seqs, limit, bytesLimit, waitMillis));
+        ReqInfoEx<MqPullReq> reqInfo = new ReqInfoEx<>(reqFrame, reqContext, null);
+        doInFiber(() -> {
+            Set<MqPull> before = new HashSet<>(mq.activePulls);
+            MqPullRespPacket resp = mq.pull(reqInfo);
+            if (resp != null) {
+                p.result.complete(resp);
+            } else {
+                for (MqPull pull : mq.activePulls) {
+                    if (!before.contains(pull)) {
+                        p.pull = pull;
+                    }
+                }
+            }
+        });
+        return p;
     }
 
     private Pull waitingPull(long... ids) throws Exception {
@@ -244,7 +270,8 @@ class MqPullTest extends BaseFiberTest {
     private void waitForWatch(Pull p, long... ids) {
         WaitUtil.waitUtil(true, () -> {
             for (long id : ids) {
-                if (mq.waitingPulls.get(id) == null || !mq.waitingPulls.get(id).contains(p.frame)) {
+                HashSet<MqPull> set = mq.waitingPulls.get(id);
+                if (set == null || !set.contains(p.pull)) {
                     return false;
                 }
             }
@@ -254,7 +281,7 @@ class MqPullTest extends BaseFiberTest {
     }
 
     private void assertRecords(Pull p, RaftTask... expected) throws Exception {
-        MqPullRespPacket resp = p.result.get(tick(3000), TimeUnit.MILLISECONDS);
+        MqPullRespPacket resp = (MqPullRespPacket) p.result.get(tick(3000), TimeUnit.MILLISECONDS);
         try {
             ByteBuffer encoded = ByteBuffer.allocate(resp.actualSize());
             ByteBuffer dest = ByteBuffer.allocate(64);
@@ -275,18 +302,8 @@ class MqPullTest extends BaseFiberTest {
             assertEquals(resp.actualSize(), encoded.position());
             assertEquals(resp.actualBodySize(), resp.getTotalPreEncodedBufferSize());
             encoded.flip().position(resp.actualSize() - resp.actualBodySize());
-            DtMq.MqPullResp decoded = DtMq.MqPullResp.parseFrom(encoded.slice());
-            assertEquals(p.frame.queueIds.length, decoded.getResultsSize());
-            assertEquals(p.frame.queueIds.length, decoded.getResultsCount());
-            for (int i = 0; i < decoded.getResultsCount(); i++) {
-                MqPullFrame.QueueResult r = p.frame.results == null ? null : p.frame.results[i];
-                DtMq.MqPullRespDetail d = decoded.getResults(i);
-                assertEquals(p.frame.queueIds[i], d.getQueueId());
-                assertEquals(r == null ? p.frame.fromSeqs[i] : r.fromSeq, d.getFromSeq());
-                assertEquals(r == null ? 0 : r.queueCount, d.getCount());
-                assertEquals(r != null && r.truncated, d.getTruncated());
-            }
-            ByteBuffer actual = decoded.getRecords().asReadOnlyByteBuffer();
+            p.decoded = DtMq.MqPullResp.parseFrom(encoded.slice());
+            ByteBuffer actual = p.decoded.getRecords().asReadOnlyByteBuffer();
             for (RaftTask task : expected) {
                 ByteBuffer record = task.reqData.buffer.getBuffer().duplicate();
                 record.clear().limit(task.reqData.totalLen);
@@ -302,35 +319,23 @@ class MqPullTest extends BaseFiberTest {
     }
 
     private void assertQueue(Pull p, int index, long from, int count, boolean truncated) {
-        MqPullFrame.QueueResult r = p.frame.results == null ? null : p.frame.results[index];
-        if (r == null) {
-            assertEquals(p.frame.fromSeqs[index], from);
-            assertEquals(0, count);
-            assertFalse(truncated);
-            return;
-        }
-        assertEquals(from, r.fromSeq);
-        assertEquals(count, r.queueCount);
-        assertEquals(truncated, r.truncated);
+        DtMq.MqPullRespDetail r = p.decoded.getResults(index);
+        assertEquals(from, r.getFromSeq());
+        assertEquals(count, r.getCount());
+        assertEquals(truncated, r.getTruncated());
     }
 
-    private void assertFailure(Pull p, Class<? extends Throwable> type) {
-        assertThrows(type, () -> {
-            try {
-                MqPullRespPacket unexpected = p.result.get(tick(3000), TimeUnit.MILLISECONDS);
-                if (unexpected != null) {
-                    unexpected.clean();
-                }
-            } catch (ExecutionException e) {
-                throw e.getCause();
-            }
-        });
+    private void assertStopped(Pull p) throws Exception {
+        WritePacket resp = p.result.get(tick(3000), TimeUnit.MILLISECONDS);
+        assertEquals(CmdCodes.STOPPING, resp.respCode);
+        resp.clean();
     }
 
     private void assertClean() throws Exception {
         doInFiber(() -> {
             assertTrue(mq.activePulls.isEmpty());
             assertEquals(0, mq.waitingPulls.size());
+            assertTrue(mq.waitingPullsByWatchDeadline.isEmpty());
         });
     }
 
@@ -345,9 +350,6 @@ class MqPullTest extends BaseFiberTest {
         long[] seqs = {0, 0, 0};
         Pull all = pull(ids, seqs, Integer.MAX_VALUE, Integer.MAX_VALUE, 0);
         assertRecords(all, b, d, a, c);
-        assertEquals(1024, all.frame.limit);
-        assertEquals(256 * 1024, all.frame.bytesLimit);
-        assertEquals(3, all.frame.queueIds.length);
         assertQueue(all, 0, 0, 2, false);
         assertQueue(all, 1, 0, 2, false);
         assertQueue(all, 2, 0, 0, false);
@@ -450,7 +452,7 @@ class MqPullTest extends BaseFiberTest {
         RaftTask task = item(1, RaftServerConfig.GATHERING_WRITE_THRESHOLD);
         append(task);
         Pull cached = pull(new long[]{1}, new long[]{0}, 1, 65536, 0);
-        MqPullRespPacket resp = cached.result.get(tick(3000), TimeUnit.MILLISECONDS);
+        MqPullRespPacket resp = (MqPullRespPacket) cached.result.get(tick(3000), TimeUnit.MILLISECONDS);
         doInFiber(() -> {
             rs.tailCache.cleanAll();
             task.reqData.release();
@@ -477,7 +479,7 @@ class MqPullTest extends BaseFiberTest {
             assertFalse(task.reqData.buffer.isReleased());
         };
         Pull cancelled = pull(new long[]{1}, new long[]{0}, 10, 65536, 0);
-        assertFailure(cancelled, RaftCancelException.class);
+        assertStopped(cancelled);
         assertEquals(1, logReadCount);
         assertTrue(task.reqData.buffer.isReleased());
         assertClean();
@@ -599,8 +601,8 @@ class MqPullTest extends BaseFiberTest {
     void testCancellationAndLifecycleCleanup() throws Exception {
         Pull first = waitingPull(1, 2);
         Pull second = waitingPull(2, 3);
-        doInFiber(first.frame::cancel);
-        assertFailure(first, RaftCancelException.class);
+        doInFiber(first.pull::cancel);
+        assertStopped(first);
         waitForWatch(second, 2, 3);
         doInFiber(() -> {
             assertNull(mq.waitingPulls.get(1));
@@ -608,17 +610,17 @@ class MqPullTest extends BaseFiberTest {
             assertEquals(1, mq.waitingPulls.get(2).size());
             mq.cancelPendingPulls();
         });
-        assertFailure(second, RaftCancelException.class);
+        assertStopped(second);
         assertClean();
 
         Pull install = waitingPull(1, 2);
         await(() -> mq.startInstall(false));
-        assertFailure(install, RaftCancelException.class);
+        assertStopped(install);
         assertClean();
         await(() -> mq.installSnapshot(0, 0, 0, true, null));
         Pull stop = waitingPull(2, 3);
         await(mq::stop);
-        assertFailure(stop, RaftCancelException.class);
+        assertStopped(stop);
         assertClean();
     }
 }
