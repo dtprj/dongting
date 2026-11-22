@@ -43,7 +43,7 @@ public final class SimpleFrame<O> extends FiberFrame<O> {
     @Override
     public FrameCallResult execute(Void input) throws Throwable {
         if (execute != null) {
-            execute.execute(this);
+            return execute.execute(this);
         }
         return Fiber.frameReturn();
     }
@@ -51,8 +51,7 @@ public final class SimpleFrame<O> extends FiberFrame<O> {
     @Override
     protected FrameCallResult handle(Throwable ex) throws Throwable {
         if (handle != null) {
-            handle.execute(ex);
-            return Fiber.frameReturn();
+            return handle.execute(ex);
         }
         throw ex;
     }
@@ -60,7 +59,7 @@ public final class SimpleFrame<O> extends FiberFrame<O> {
     @Override
     protected FrameCallResult doFinally() throws Throwable {
         if (doFinally != null) {
-            doFinally.execute(null);
+            return doFinally.execute(null);
         }
         return Fiber.frameReturn();
     }

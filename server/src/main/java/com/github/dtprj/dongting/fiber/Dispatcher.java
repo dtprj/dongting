@@ -484,10 +484,10 @@ public class Dispatcher extends AbstractLifeCircle {
             FiberFrame currentFrame = fiber.stackTop;
             currentFrame.resumePoint = resumePoint;
             fiber.ready = false;
+            return FrameCallResult.SUSPEND;
         } else {
-            awaitOn0(fiber, g.shouldStopCondition, nanos, resumePoint);
+            return awaitOn0(fiber, g.shouldStopCondition, nanos, resumePoint);
         }
-        return FrameCallResult.SUSPEND;
     }
 
     static void yield(FrameCall<Void> resumePoint) {

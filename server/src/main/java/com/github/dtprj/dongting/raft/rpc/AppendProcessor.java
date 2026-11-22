@@ -281,7 +281,8 @@ abstract class AbstractAppendFrame<C> extends FiberFrame<Void> {
         return process();
     }
 
-    protected FrameCallResult writeAppendResp(int code, int suggestTerm, long suggestIndex, String msg) {
+    // callbacks cannot propagate FrameCallResult and may run in another fiber's frame, so use the void variant
+    protected void writeAppendResp0(int code, int suggestTerm, long suggestIndex, String msg) {
         AppendResp resp = new AppendResp();
         resp.term = gc.raftStatus.currentTerm;
         if (code == AppendProcessor.APPEND_SUCCESS) {
@@ -296,11 +297,15 @@ abstract class AbstractAppendFrame<C> extends FiberFrame<Void> {
         p.respCode = CmdCodes.SUCCESS;
         p.msg = msg;
         reqInfo.reqContext.writeRespInBizThreads(p);
-        return Fiber.frameReturn();
+    }
+
+    protected void writeAppendResp0(int code, String msg) {
+        writeAppendResp0(code, 0, 0, msg);
     }
 
     protected FrameCallResult writeAppendResp(int code, String msg) {
-        return writeAppendResp(code, 0, 0, msg);
+        writeAppendResp0(code, msg);
+        return Fiber.frameReturn();
     }
 }
 
@@ -319,8 +324,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         gc.raftStatus.logForceFinishCondition.signalAll();
 
         log.error("append error", ex);
-        writeAppendResp(AppendProcessor.APPEND_SERVER_ERROR, ex.toString());
-        return Fiber.frameReturn();
+        return writeAppendResp(AppendProcessor.APPEND_SERVER_ERROR, ex.toString());
     }
 
     @Override
@@ -343,8 +347,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         AppendReq req = reqInfo.reqFrame.getBody();
         RaftStatusImpl raftStatus = gc.raftStatus;
         if (raftStatus.installSnapshot) {
-            writeAppendResp(AppendProcessor.APPEND_INSTALL_SNAPSHOT, null);
-            return Fiber.frameReturn();
+            return writeAppendResp(AppendProcessor.APPEND_INSTALL_SNAPSHOT, null);
         }
         if (raftStatus.leadershipChanged) {
             if (RaftUtil.writeNotFinished(raftStatus)) {
@@ -355,8 +358,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         }
         if (req.logs == null || req.logs.isEmpty()) {
             updateLeaderCommit(req, raftStatus);
-            writeAppendResp(AppendProcessor.APPEND_SUCCESS, null);
-            return Fiber.frameReturn();
+            return writeAppendResp(AppendProcessor.APPEND_SUCCESS, null);
         } else if (req.prevLogIndex != raftStatus.lastLogIndex || req.prevLogTerm != raftStatus.lastLogTerm) {
             log.info("log not match. prevLogIndex={}, localLastLogIndex={}, prevLogTerm={}, localLastLogTerm={}, count={}, leaderId={}, groupId={}",
                     req.prevLogIndex, raftStatus.lastLogIndex, req.prevLogTerm,
@@ -376,8 +378,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         if (req.prevLogIndex < raftStatus.commitIndex) {
             BugLog.log("leader append request prevLogIndex less than local commit index. leaderId={}, prevLogIndex={}, commitIndex={}, groupId={}",
                     req.leaderId, req.prevLogIndex, raftStatus.commitIndex, raftStatus.groupId);
-            writeAppendResp(AppendProcessor.APPEND_PREV_LOG_INDEX_LESS_THAN_LOCAL_COMMIT, null);
-            return Fiber.frameReturn();
+            return writeAppendResp(AppendProcessor.APPEND_PREV_LOG_INDEX_LESS_THAN_LOCAL_COMMIT, null);
         }
 
         updateLeaderCommit(req, raftStatus);
@@ -386,9 +387,8 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         if (expectLogIndex != req.prevLogIndex) {
             log.error("bad request: log index not match. prevLogIndex={}, expectIndex={}, leaderId={}, groupId={}",
                     req.prevLogIndex, expectLogIndex, req.leaderId, raftStatus.groupId);
-            writeAppendResp(AppendProcessor.APPEND_REQ_ERROR, "log index not match, prevLogIndex="
+            return writeAppendResp(AppendProcessor.APPEND_REQ_ERROR, "log index not match, prevLogIndex="
                     + req.prevLogIndex + ", expectIndex=" + expectLogIndex);
-            return Fiber.frameReturn();
         }
 
         // Here, we refreshed the ts. Next, the time t set on RaftTask is greater than the time when the raft
@@ -403,8 +403,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
             if (rd.index != ++expectLogIndex) {
                 log.error("bad request: log index not continuous at pos {}, expected={}, actual={}, leaderId={}",
                         i, expectLogIndex, rd.index, req.leaderId);
-                writeAppendResp(AppendProcessor.APPEND_REQ_ERROR, "log index " + i + " not continuous");
-                return Fiber.frameReturn();
+                return writeAppendResp(AppendProcessor.APPEND_REQ_ERROR, "log index " + i + " not continuous");
             }
 
             li.init(raftStatus.ts.nanoTime);
@@ -441,7 +440,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         gc.commitManager.registerRespWriter(lastPersistIndex -> {
             if (raftStatus.currentTerm == term) {
                 if (lastPersistIndex >= index) {
-                    writeAppendResp(AppendProcessor.APPEND_SUCCESS, null);
+                    writeAppendResp0(AppendProcessor.APPEND_SUCCESS, null);
                     return true;
                 } else {
                     return false;
@@ -458,8 +457,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         if (oldTerm != raftStatus.currentTerm) {
             log.info("term changed when find replicate pos, ignore result. oldTerm={}, newTerm={}, groupId={}",
                     oldTerm, raftStatus.currentTerm, raftStatus.groupId);
-            writeAppendResp(AppendProcessor.APPEND_SERVER_ERROR, "term changed");
-            return Fiber.frameReturn();
+            return writeAppendResp(AppendProcessor.APPEND_SERVER_ERROR, "term changed");
         }
         if (reqInfo.reqContext.getTimeout().isTimeout(raftStatus.ts)) {
             // not generate response
@@ -468,8 +466,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         AppendReq req = reqInfo.reqFrame.getBody();
         if (pos == null) {
             log.info("follower has no suggest index, will install snapshot. groupId={}", raftStatus.groupId);
-            writeAppendResp(AppendProcessor.APPEND_LOG_NOT_MATCH, null);
-            return Fiber.frameReturn();
+            return writeAppendResp(AppendProcessor.APPEND_LOG_NOT_MATCH, null);
         } else if (pos.getLeft() == req.prevLogTerm && pos.getRight() == req.prevLogIndex) {
             if (RaftUtil.writeNotFinished(raftStatus)) {
                 // resume to this::execute to re-run all check
@@ -485,7 +482,7 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
             }
         } else {
             log.info("follower suggest term={}, index={}, groupId={}", pos.getLeft(), pos.getRight(), raftStatus.groupId);
-            writeAppendResp(AppendProcessor.APPEND_LOG_NOT_MATCH, pos.getLeft(), pos.getRight(), null);
+            writeAppendResp0(AppendProcessor.APPEND_LOG_NOT_MATCH, pos.getLeft(), pos.getRight(), null);
             return Fiber.frameReturn();
         }
     }
@@ -619,7 +616,7 @@ class InstallFiberFrame extends AbstractAppendFrame<InstallSnapshotReq> {
         if (done) {
             return f.await(v -> finishInstall(req, raftStatus));
         } else {
-            f.registerCallback((v, ex) -> writeRespAndRelease(ex));
+            f.registerCallback((v, ex) -> writeRespAndRelease0(ex));
             return Fiber.frameReturn();
         }
     }
@@ -672,17 +669,22 @@ class InstallFiberFrame extends AbstractAppendFrame<InstallSnapshotReq> {
         return writeRespAndRelease(null);
     }
 
-    private FrameCallResult writeRespAndRelease(Throwable ex) {
+    private void writeRespAndRelease0(Throwable ex) {
         if (!released) {
             reqInfo.reqFrame.clean();
             released = true;
             needRelease = false;
         }
         if (ex == null) {
-            return writeAppendResp(AppendProcessor.APPEND_SUCCESS, null);
+            writeAppendResp0(AppendProcessor.APPEND_SUCCESS, null);
         } else {
-            return writeAppendResp(AppendProcessor.APPEND_SERVER_ERROR, ex.toString());
+            writeAppendResp0(AppendProcessor.APPEND_SERVER_ERROR, ex.toString());
         }
+    }
+
+    private FrameCallResult writeRespAndRelease(Throwable ex) {
+        writeRespAndRelease0(ex);
+        return Fiber.frameReturn();
     }
 }
 
