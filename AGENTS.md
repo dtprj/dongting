@@ -55,9 +55,6 @@ For encapsulation purposes, some classes have a single implementation:
 
 **Rule**: When you have a parent class instance but need child class methods, cast directly to the child class—this is safe and intentional.
 
-### ByteBuffer.array() Usage
-- If the ByteBuffer is external (not allocated/wrapped within the current class), always include `arrayOffset()` in index calculations — it may have been sliced.
-
 ### Error Handling
 - Use `BugLog` for unexpected errors (safer than assert): `BugLog.log(exception)`
 - Events that are expected to happen must never be logged to BugLog. If a BugLog entry appears, either eliminate the bug or change it to log.error
@@ -73,6 +70,10 @@ For encapsulation purposes, some classes have a single implementation:
 - Rare timing cases do not need unit test coverage; write a temporary test during development (class name starting with TempTest) and delete it before committing.
 
 ## Coding Conventions
+
+### some tips
+- If the ByteBuffer is external (not allocated/wrapped within the current class), always include `arrayOffset()` in index calculations — it may have been sliced.
+- System.nanoTime() may not return positive values, so the difference should be used for comparison
 
 ### Comments
 - Do not add comments unless necessary; leave a single line only at key points
