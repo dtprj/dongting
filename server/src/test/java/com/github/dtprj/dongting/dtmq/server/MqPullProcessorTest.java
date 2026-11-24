@@ -15,8 +15,9 @@
  */
 package com.github.dtprj.dongting.dtmq.server;
 
-import com.github.dtprj.dongting.codec.BytesDecoderCallback;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.dtmq.MqPullResp;
+import com.github.dtprj.dongting.dtmq.codec.MqPullRespCallback;
 import com.github.dtprj.dongting.dtmq.proto.DtMq;
 import com.github.dtprj.dongting.net.ByteBufferWritePacket;
 import com.github.dtprj.dongting.net.CmdCodes;
@@ -81,25 +82,30 @@ class MqPullProcessorTest extends ServerTestBase {
             int bodySize = RaftServerConfig.GATHERING_WRITE_THRESHOLD;
             append(server, 11, bodySize);
             append(server, 11, 32);
-            DtMq.MqPullResp first = response(send(client, peer, request(11, 0, 0)));
-            assertEquals(11, first.getQueueId());
-            assertEquals(1, first.getCount());
-            assertEquals(0, first.getFromSeq());
-            assertEquals(LogHeader.computeTotalLen(0, bodySize), first.getRecords().size());
+            MqPullResp first = response(send(client, peer, request(11, 0, 0)));
+            assertEquals(11, first.queueId);
+            assertEquals(1, first.count);
+            assertEquals(0, first.fromSeq);
+            assertEquals(1, first.records.size());
+            assertEquals(0, first.records.get(0).seq);
+            assertEquals(0, first.records.get(0).header.length);
+            assertEquals(bodySize, first.records.get(0).body.length);
 
-            long cursor = first.getFromSeq() + first.getCount();
-            DtMq.MqPullResp second = response(send(client, peer,
+            long cursor = first.fromSeq + first.count;
+            MqPullResp second = response(send(client, peer,
                     request(11, cursor, 0).toBuilder().setBytesLimit(1).build()));
-            assertEquals(1, second.getCount());
-            assertEquals(1, second.getFromSeq());
-            assertEquals(LogHeader.computeTotalLen(0, 32), second.getRecords().size());
+            assertEquals(1, second.count);
+            assertEquals(1, second.fromSeq);
+            assertEquals(1, second.records.size());
+            assertEquals(1, second.records.get(0).seq);
+            assertEquals(32, second.records.get(0).body.length);
 
-            CompletableFuture<ReadPacket<byte[]>> waiting = send(client, peer, request(22, 0, tick(20_000)));
+            CompletableFuture<ReadPacket<MqPullResp>> waiting = send(client, peer, request(22, 0, tick(20_000)));
             WaitUtil.waitUtil(() -> mq.waitingPulls.get(22) != null, server.gc.fiberGroup.getExecutor());
             assertFalse(waiting.isDone());
             append(server, 22, 32);
-            assertEquals(1, response(waiting).getCount());
-            assertEquals(0, response(send(client, peer, request(22, 1, tick(10)))).getCount());
+            assertEquals(1, response(waiting).count);
+            assertEquals(0, response(send(client, peer, request(22, 1, tick(10)))).count);
 
             assertError(send(client, peer, request(11, 0, 0).toBuilder().setLimit(0).build()), CmdCodes.CLIENT_ERROR);
             assertError(send(client, peer, request(11, 0, 0).toBuilder().setGroupId(-1).build()), CmdCodes.CLIENT_ERROR);
@@ -124,20 +130,20 @@ class MqPullProcessorTest extends ServerTestBase {
                 .setLimit(Integer.MAX_VALUE).setBytesLimit(Integer.MAX_VALUE).setWaitMillis(waitMillis).build();
     }
 
-    private CompletableFuture<ReadPacket<byte[]>> send(NioClient client, Peer peer, DtMq.MqPullReq req) {
+    private CompletableFuture<ReadPacket<MqPullResp>> send(NioClient client, Peer peer, DtMq.MqPullReq req) {
         ByteBufferWritePacket packet = new ByteBufferWritePacket(ByteBuffer.wrap(req.toByteArray()));
         packet.command = Commands.DTMQ_PULL;
-        CompletableFuture<ReadPacket<byte[]>> result = new CompletableFuture<>();
-        client.sendRequest(peer, packet, ctx -> new BytesDecoderCallback(),
+        CompletableFuture<ReadPacket<MqPullResp>> result = new CompletableFuture<>();
+        client.sendRequest(peer, packet, ctx -> ctx.toDecoderCallback(new MqPullRespCallback()),
                 new DtTime(tick(30_000), TimeUnit.MILLISECONDS), RpcCallback.fromFuture(result));
         return result;
     }
 
-    private DtMq.MqPullResp response(CompletableFuture<ReadPacket<byte[]>> future) throws Exception {
-        return DtMq.MqPullResp.parseFrom(future.get(tick(3000), TimeUnit.MILLISECONDS).getBody());
+    private MqPullResp response(CompletableFuture<ReadPacket<MqPullResp>> future) throws Exception {
+        return future.get(tick(3000), TimeUnit.MILLISECONDS).getBody();
     }
 
-    private void assertError(CompletableFuture<ReadPacket<byte[]>> future, int code) {
+    private void assertError(CompletableFuture<ReadPacket<MqPullResp>> future, int code) {
         ExecutionException ex = assertThrows(ExecutionException.class,
                 () -> future.get(tick(3000), TimeUnit.MILLISECONDS));
         assertEquals(code, assertInstanceOf(NetCodeException.class, ex.getCause()).getCode());

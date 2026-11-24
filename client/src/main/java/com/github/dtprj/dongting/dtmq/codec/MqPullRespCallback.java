@@ -50,6 +50,7 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     private static final int STATE_BODY = 5;
     private static final int STATE_BODY_CRC = 6;
 
+    private boolean emptyBody;
     private int recordState = STATE_HEAD;
     private byte[] fixedBuf;
     private int fixedPos;
@@ -65,6 +66,11 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     private int skip;
     // total length of the records field, used to bound the record lengths declared in its content
     private int recordsFieldLen;
+
+    @Override
+    public void begin(int len) {
+        emptyBody = len == 0;
+    }
 
     @Override
     public void readFix64(DecodeContext context, int index, long value) {
@@ -128,6 +134,11 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
 
     @Override
     public MqPullResp getResult(DecodeContext context) {
+        if (emptyBody) {
+            // error responses carry no body; the net layer checks respCode
+            records = Collections.emptyList();
+            return this;
+        }
         checkMetadata();
         if (recordState != STATE_HEAD || fixedPos != 0) {
             throw new PbException("truncated record");

@@ -101,12 +101,16 @@ class MqPullRespTest {
             assertEquals(truncated, resp.truncated);
             assertTrue(resp.records.isEmpty());
         }
+        // error responses carry no body
+        MqPullResp err = decode(new byte[0], 1);
+        assertEquals(0, err.count);
+        assertTrue(err.records.isEmpty());
     }
 
     @Test
     void testInvalidMetadata() {
-        assertInvalid(new byte[0]);
-        assertInvalid(response(0, 0, 0, false));
+        // a non-empty body: proto3 omits default values, so (0, 0, 0, false) encodes as an empty body
+        assertInvalid(response(0, 5, 0, false));
         assertInvalid(response(-1, 0, 0, false));
         assertInvalid(response(11, -1, 0, false));
         assertInvalid(response(11, 0, -1, false));
