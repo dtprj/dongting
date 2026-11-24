@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.dtmq.server;
 
+import com.github.dtprj.dongting.codec.PbParser;
 import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
 import com.github.dtprj.dongting.dtmq.proto.DtMq;
 import com.github.dtprj.dongting.util.CodecTestUtil;
@@ -22,49 +23,64 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MqPullReqTest {
-    private static final long[] QUEUE_IDS = {11, 22, 33};
-    private static final long[] FROM_SEQS = {0, 100, Long.MAX_VALUE};
-
     @Test
     void testFullBuffer() throws Exception {
         MqPullReq req = buildReq();
         ByteBuffer buf = CodecTestUtil.fullBufferEncode(req);
         DtMq.MqPullReq pb = DtMq.MqPullReq.parseFrom(buf);
-        assertEquals(7, pb.getGroupId());
-        assertEquals(3, pb.getQueuesSize());
-        assertEquals(1000, pb.getLimit());
-        assertEquals(2048, pb.getBytesLimit());
-        assertEquals(3000, pb.getWaitMillis());
-        for (int i = 0; i < QUEUE_IDS.length; i++) {
-            assertEquals(QUEUE_IDS[i], pb.getQueues(i).getQueueId());
-            assertEquals(FROM_SEQS[i], pb.getQueues(i).getFromSeq());
-        }
-
-        MqPullReq decoded = CodecTestUtil.fullBufferDecode(buf, new MqPullReqCallback());
-        assertEquals(req.groupId, decoded.groupId);
-        assertArrayEquals(req.queueIds, decoded.queueIds);
-        assertArrayEquals(req.fromSeqs, decoded.fromSeqs);
-        assertEquals(req.limit, decoded.limit);
-        assertEquals(req.bytesLimit, decoded.bytesLimit);
-        assertEquals(req.waitMillis, decoded.waitMillis);
+        assertEquals(req.groupId, pb.getGroupId());
+        assertEquals(req.queueId, pb.getQueueId());
+        assertEquals(req.fromSeq, pb.getFromSeq());
+        assertEquals(req.limit, pb.getLimit());
+        assertEquals(req.bytesLimit, pb.getBytesLimit());
+        assertEquals(req.waitMillis, pb.getWaitMillis());
+        assertReq(req, CodecTestUtil.fullBufferDecode(
+                ByteBuffer.wrap(pb.toByteArray()), new MqPullReqCallback()));
     }
 
     @Test
     void testSmallBuffer() {
-        MqPullReq decoded = (MqPullReq) CodecTestUtil.smallBufferEncodeAndParse(
-                buildReq(), new MqPullReqCallback());
-        assertArrayEquals(QUEUE_IDS, decoded.queueIds);
-        assertArrayEquals(FROM_SEQS, decoded.fromSeqs);
-        assertEquals(1000, decoded.limit);
-        assertEquals(2048, decoded.bytesLimit);
-        assertEquals(3000, decoded.waitMillis);
+        MqPullReq req = buildReq();
+        assertReq(req, (MqPullReq) CodecTestUtil.smallBufferEncodeAndParse(req, new MqPullReqCallback()));
+    }
+
+    @Test
+    void testFragmentedProtobufDecode() {
+        for (long fromSeq : new long[]{0, Long.MAX_VALUE}) {
+            MqPullReq req = new MqPullReq(7, Long.MAX_VALUE, fromSeq, 1000, 2048, 0);
+            byte[] data = DtMq.MqPullReq.newBuilder()
+                    .setGroupId(req.groupId)
+                    .setQueueId(req.queueId)
+                    .setFromSeq(req.fromSeq)
+                    .setLimit(req.limit)
+                    .setBytesLimit(req.bytesLimit)
+                    .setWaitMillis(req.waitMillis)
+                    .build().toByteArray();
+            PbParser parser = new PbParser();
+            parser.prepareNext(CodecTestUtil.decodeContext(), new MqPullReqCallback(), data.length);
+            MqPullReq decoded = null;
+            for (int i = 0; i < data.length; i++) {
+                decoded = (MqPullReq) parser.parse(ByteBuffer.wrap(data, i, 1).slice());
+            }
+            assertTrue(parser.isFinished());
+            assertReq(req, decoded);
+        }
+    }
+
+    private static void assertReq(MqPullReq expected, MqPullReq actual) {
+        assertEquals(expected.groupId, actual.groupId);
+        assertEquals(expected.queueId, actual.queueId);
+        assertEquals(expected.fromSeq, actual.fromSeq);
+        assertEquals(expected.limit, actual.limit);
+        assertEquals(expected.bytesLimit, actual.bytesLimit);
+        assertEquals(expected.waitMillis, actual.waitMillis);
     }
 
     private static MqPullReq buildReq() {
-        return new MqPullReq(7, QUEUE_IDS, FROM_SEQS, 1000, 2048, 3000);
+        return new MqPullReq(7, 11, 100, 1000, 2048, 3000);
     }
 }

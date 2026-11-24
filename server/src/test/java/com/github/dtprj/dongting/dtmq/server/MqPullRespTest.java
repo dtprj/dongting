@@ -18,10 +18,10 @@ package com.github.dtprj.dongting.dtmq.server;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.Decoder;
 import com.github.dtprj.dongting.codec.DecoderCallback;
+import com.github.dtprj.dongting.codec.ParseUtil;
 import com.github.dtprj.dongting.codec.PbException;
 import com.github.dtprj.dongting.dtmq.DtMsg;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
-import com.github.dtprj.dongting.dtmq.MqPullRespDetail;
 import com.github.dtprj.dongting.dtmq.codec.MqPullRespCallback;
 import com.github.dtprj.dongting.dtmq.proto.DtMq;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
@@ -47,14 +47,9 @@ class MqPullRespTest {
     void testDecode() {
         long ts1 = 0x123456789ABL;
         long ts2 = 0x23456789ABCL;
-        long ts3 = 0x3456789ABCDL;
         byte[] r1 = record(11, ts1, HEADER, new byte[]{1, 2, 3});
         byte[] r2 = record(11, ts2, new byte[0], new byte[]{4, 5});
-        byte[] r3 = record(22, ts3, new byte[]{6}, new byte[]{7, 8});
-        byte[] data = response(new DtMq.MqPullRespDetail[]{
-                detail(11, 100, 2, false),
-                detail(22, 7, 1, false),
-                detail(33, 5, 0, true)}, r1, r2, r3);
+        byte[] data = response(11, 100, 2, false, r1, r2);
 
         assertDecoded(decode(data, data.length));
         assertDecoded(decode(data, 1));
@@ -67,71 +62,109 @@ class MqPullRespTest {
     }
 
     @Test
+    void testHeaderEncoding() throws Exception {
+        byte[] record = record(11, 123, HEADER, new byte[]{1, 2, 3});
+        assertHeaderEncoding(11, 100, 1, false, record);
+        assertHeaderEncoding(11, 0, 0, false, new byte[0]);
+        assertHeaderEncoding(Long.MAX_VALUE, Long.MAX_VALUE, 0, true, new byte[0]);
+    }
+
+    private static void assertHeaderEncoding(long queueId, long fromSeq, int count,
+                                             boolean truncated, byte[] records) throws Exception {
+        int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, records.length);
+        ByteBuffer buf = ByteBuffer.allocate(headerSize + records.length);
+        MqPullRespPacket.writeHeader(buf, queueId, fromSeq, count, truncated, records.length);
+        assertEquals(headerSize, buf.position());
+        buf.put(records);
+        DtMq.MqPullResp pb = DtMq.MqPullResp.parseFrom(buf.array());
+        assertEquals(queueId, pb.getQueueId());
+        assertEquals(fromSeq, pb.getFromSeq());
+        assertEquals(count, pb.getCount());
+        assertEquals(truncated, pb.getTruncated());
+        assertArrayEquals(records, pb.getRecords().toByteArray());
+        assertArrayEquals(response(queueId, fromSeq, count, truncated, records), buf.array());
+    }
+
+    @Test
     void testRejectEmptyBody() {
         byte[] record = record(11, 1, HEADER, null);
-        byte[] data = response(new DtMq.MqPullRespDetail[]{
-                detail(11, 0, 1, false)}, record);
-        assertThrows(PbException.class, () -> decode(data, 2));
+        assertInvalid(response(11, 0, 1, false, record));
     }
 
     @Test
     void testDecodeEmpty() {
-        MqPullResp resp = decode(new byte[0], 1);
-        assertTrue(resp.results.isEmpty());
-        assertTrue(resp.records.isEmpty());
+        for (boolean truncated : new boolean[]{false, true}) {
+            MqPullResp resp = decode(response(11, 100, 0, truncated), 1);
+            assertEquals(11, resp.queueId);
+            assertEquals(100, resp.fromSeq);
+            assertEquals(0, resp.count);
+            assertEquals(truncated, resp.truncated);
+            assertTrue(resp.records.isEmpty());
+        }
+    }
 
-        byte[] data = DtMq.MqPullResp.newBuilder()
-                .setResultsSize(1)
-                .addResults(detail(11, 0, 0, false))
-                .build().toByteArray();
-        resp = decode(data, 1);
-        assertEquals(1, resp.results.size());
-        assertTrue(resp.records.isEmpty());
+    @Test
+    void testInvalidMetadata() {
+        assertInvalid(new byte[0]);
+        assertInvalid(response(0, 0, 0, false));
+        assertInvalid(response(-1, 0, 0, false));
+        assertInvalid(response(11, -1, 0, false));
+        assertInvalid(response(11, 0, -1, false));
+        assertInvalid(response(11, 0, ParseUtil.MAX_COLLECTION_SIZE + 1, false));
+        byte[] record = record(11, 1, HEADER, new byte[]{1});
+        assertInvalid(response(11, Long.MAX_VALUE, 1, false, record));
+        assertInvalid(response(11, 0, 1, true, record));
+        assertInvalid(response(11, 0, 0, true, record));
+    }
+
+    @Test
+    void testRecordCountAndQueueIdMismatch() {
+        byte[] record = record(11, 1, HEADER, new byte[]{1});
+        assertInvalid(response(11, 0, 0, false, record));
+        assertInvalid(response(11, 0, 2, false, record));
+        assertInvalid(response(11, 0, 1, false, record, record));
+        assertInvalid(response(22, 0, 1, false, record));
+    }
+
+    @Test
+    void testMetadataAfterRecordsAndDuplicateRecords() {
+        byte[] record = record(11, 1, HEADER, new byte[]{1});
+        byte[] data = response(11, 0, 1, false, record);
+        byte[] metadata = DtMq.MqPullResp.newBuilder().setFromSeq(100).build().toByteArray();
+        assertInvalid(concat(data, metadata));
+        byte[] records = DtMq.MqPullResp.newBuilder().setRecords(ByteString.copyFrom(record)).build().toByteArray();
+        assertInvalid(concat(data, records));
+        assertInvalid(concat(records, response(11, 0, 1, false)));
+    }
+
+    private static void assertInvalid(byte[] data) {
+        assertThrows(PbException.class, () -> decode(data, Math.max(1, data.length)));
+        assertThrows(PbException.class, () -> decode(data, 1));
     }
 
     @Test
     void testDecodeTruncatedRecords() {
         byte[] record = record(11, 123, new byte[]{1, 2, 3}, new byte[]{4, 5});
         for (int len = 0; len < record.length; len++) {
-            byte[] data = response(new DtMq.MqPullRespDetail[]{
-                    detail(11, 0, 1, false)}, Arrays.copyOf(record, len));
+            byte[] data = response(11, 0, 1, false, Arrays.copyOf(record, len));
             assertThrows(PbException.class, () -> decode(data, 7), "truncated at " + len);
         }
-        // results present, records field missing
-        byte[] data = DtMq.MqPullResp.newBuilder()
-                .addResults(detail(11, 0, 1, false))
-                .build().toByteArray();
-        assertThrows(PbException.class, () -> decode(data, 7));
+        assertInvalid(response(11, 0, 1, false));
     }
 
     @Test
     void testRecordLenExceedsRecordsField() {
         byte[] record = record(11, 1, HEADER, new byte[]{1, 2, 3});
         ByteBuffer.wrap(record).putInt(0, Integer.MAX_VALUE);
-        byte[] data = response(new DtMq.MqPullRespDetail[]{
-                detail(11, 0, 1, false)}, record);
-        assertThrows(PbException.class, () -> decode(data, 7));
+        assertInvalid(response(11, 0, 1, false, record));
     }
 
     private static void assertDecoded(MqPullResp resp) {
-        assertEquals(3, resp.results.size());
-        MqPullRespDetail d0 = resp.results.get(0);
-        assertEquals(11, d0.queueId);
-        assertEquals(100, d0.fromSeq);
-        assertEquals(2, d0.count);
-        assertFalse(d0.truncated);
-        MqPullRespDetail d1 = resp.results.get(1);
-        assertEquals(22, d1.queueId);
-        assertEquals(7, d1.fromSeq);
-        assertEquals(1, d1.count);
-        assertFalse(d1.truncated);
-        MqPullRespDetail d2 = resp.results.get(2);
-        assertEquals(33, d2.queueId);
-        assertEquals(5, d2.fromSeq);
-        assertEquals(0, d2.count);
-        assertTrue(d2.truncated);
-
-        assertEquals(3, resp.records.size());
+        assertEquals(11, resp.queueId);
+        assertEquals(100, resp.fromSeq);
+        assertEquals(2, resp.count);
+        assertFalse(resp.truncated);
+        assertEquals(2, resp.records.size());
         DtMsg m0 = resp.records.get(0);
         assertEquals(11, m0.queueId);
         assertEquals(100, m0.seq);
@@ -144,12 +177,6 @@ class MqPullRespTest {
         assertEquals(0x23456789ABCL, m1.timestamp);
         assertArrayEquals(new byte[0], m1.header);
         assertArrayEquals(new byte[]{4, 5}, m1.body);
-        DtMsg m2 = resp.records.get(2);
-        assertEquals(22, m2.queueId);
-        assertEquals(7, m2.seq);
-        assertEquals(0x3456789ABCDL, m2.timestamp);
-        assertArrayEquals(new byte[]{6}, m2.header);
-        assertArrayEquals(new byte[]{7, 8}, m2.body);
     }
 
     private static MqPullResp decode(byte[] data, int chunkSize) {
@@ -182,23 +209,16 @@ class MqPullRespTest {
         return result;
     }
 
-    private static byte[] response(DtMq.MqPullRespDetail[] results, byte[]... records) {
+    private static byte[] response(long queueId, long fromSeq, int count, boolean truncated, byte[]... records) {
         DtMq.MqPullResp.Builder builder = DtMq.MqPullResp.newBuilder()
-                .setResultsSize(results.length)
-                .addAllResults(Arrays.asList(results));
+                .setQueueId(queueId)
+                .setFromSeq(fromSeq)
+                .setCount(count)
+                .setTruncated(truncated);
         if (records.length > 0) {
             builder.setRecords(ByteString.copyFrom(concat(records)));
         }
         return builder.build().toByteArray();
-    }
-
-    private static DtMq.MqPullRespDetail detail(long queueId, long fromSeq, int count, boolean truncated) {
-        return DtMq.MqPullRespDetail.newBuilder()
-                .setQueueId(queueId)
-                .setFromSeq(fromSeq)
-                .setCount(count)
-                .setTruncated(truncated)
-                .build();
     }
 
     private static byte[] record(long queueId, long timestamp, byte[] header, byte[] body) {

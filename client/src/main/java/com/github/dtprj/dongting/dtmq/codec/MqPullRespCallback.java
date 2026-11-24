@@ -22,7 +22,6 @@ import com.github.dtprj.dongting.codec.PbException;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.dtmq.DtMsg;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
-import com.github.dtprj.dongting.dtmq.MqPullRespDetail;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -51,13 +50,6 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     private static final int STATE_BODY = 5;
     private static final int STATE_BODY_CRC = 6;
 
-    private final ResultCallback resultCallback = new ResultCallback();
-
-    // current result group and number of records already decoded in it
-    private int resultIndex;
-    private int seqOffset;
-    private int declaredResultsSize = -1;
-
     private int recordState = STATE_HEAD;
     private byte[] fixedBuf;
     private int fixedPos;
@@ -65,7 +57,7 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     private int bizHeaderLen;
     private int bodyLen;
     private long timestamp;
-    private long queueId;
+    private long recordQueueId;
     private byte[] header;
     private int headerPos;
     private byte[] body;
@@ -75,55 +67,75 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     private int recordsFieldLen;
 
     @Override
+    public void readFix64(DecodeContext context, int index, long value) {
+        if (index == IDX_QUEUE_ID || index == IDX_FROM_SEQ) {
+            checkBeforeRecords();
+            if (index == IDX_QUEUE_ID) {
+                queueId = value;
+            } else {
+                fromSeq = value;
+            }
+        }
+    }
+
+    @Override
     public void readVarNumber(DecodeContext context, int index, long value) {
-        if (index == IDX_RESULTS_SIZE && results == null) {
-            declaredResultsSize = (int) value;
-            results = ParseUtil.createArrayList((int) value);
+        if (index == IDX_COUNT || index == IDX_TRUNCATED) {
+            checkBeforeRecords();
+            if (index == IDX_COUNT) {
+                if (value < 0 || value > ParseUtil.MAX_COLLECTION_SIZE) {
+                    throw new PbException("invalid count: " + value);
+                }
+                count = (int) value;
+            } else {
+                truncated = value != 0;
+            }
+        }
+    }
+
+    private void checkBeforeRecords() {
+        if (records != null) {
+            throw new PbException("metadata must be encoded before records");
+        }
+    }
+
+    private void checkMetadata() {
+        if (queueId <= 0) {
+            throw new PbException("invalid queueId: " + queueId);
+        }
+        if (fromSeq < 0 || count > Long.MAX_VALUE - fromSeq) {
+            throw new PbException("invalid fromSeq: " + fromSeq);
+        }
+        if (truncated && count != 0) {
+            throw new PbException("truncated response must not contain records");
         }
     }
 
     @Override
     public void readBytes(DecodeContext context, int index, ByteBuffer buf, int fieldLen, int currentPos) {
-        if (index == IDX_RESULTS) {
-            ParseUtil.checkSizeBefore(results, "results");
-            MqPullRespDetail result = ParseUtil.parseNested(context, buf, fieldLen, currentPos, resultCallback);
-            if (result != null) {
-                results.add(result);
+        if (index == IDX_RECORDS) {
+            if (currentPos == 0) {
+                if (records != null) {
+                    throw new PbException("duplicate records field");
+                }
+                checkMetadata();
+                records = fieldLen == 0 ? Collections.emptyList() : ParseUtil.createArrayList(count);
+                recordsFieldLen = fieldLen;
             }
-        } else if (index == IDX_RECORDS) {
-            if (results == null) {
-                throw new PbException("results must be encoded before records");
-            }
-            recordsFieldLen = fieldLen;
             parseRecords(buf);
         }
     }
 
     @Override
     public MqPullResp getResult(DecodeContext context) {
-        if (results != null) {
-            ParseUtil.checkCountMatch(declaredResultsSize, results.size(), "results");
-            int size = results.size();
-            while (resultIndex < size) {
-                if (seqOffset < results.get(resultIndex).count) {
-                    break;
-                }
-                resultIndex++;
-                seqOffset = 0;
-            }
-            if (resultIndex != size) {
-                throw new PbException("records not complete: result=" + resultIndex + ", seqOffset=" + seqOffset);
-            }
-        }
+        checkMetadata();
         if (recordState != STATE_HEAD || fixedPos != 0) {
             throw new PbException("truncated record");
-        }
-        if (results == null) {
-            results = Collections.emptyList();
         }
         if (records == null) {
             records = Collections.emptyList();
         }
+        ParseUtil.checkCountMatch(count, records.size(), "records");
         return this;
     }
 
@@ -174,7 +186,7 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
             int need = fixedHeaderLen + CRC_LEN;
             if (src.remaining() >= need) {
                 timestamp = src.getLong(start + OFFSET_TIMESTAMP) & 0xFFFF_FFFF_FFFFL;
-                queueId = src.getLong(start + OFFSET_BIZ_KEY);
+                recordQueueId = src.getLong(start + OFFSET_BIZ_KEY);
                 initPayload();
                 src.position(start + fixedHeaderLen + CRC_LEN);
                 nextPayloadState();
@@ -211,6 +223,9 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     }
 
     private void beginRecord(int totalLen, int bizHeaderLen, int bodyLen) {
+        if (records.size() >= count) {
+            throw new PbException("record count exceeds declared count: " + count);
+        }
         if (totalLen <= 0 || totalLen > recordsFieldLen || bizHeaderLen < 0 || bodyLen <= 0) {
             throw new PbException("bad record header: totalLen=" + totalLen + ", recordsFieldLen="
                     + recordsFieldLen + ", bizHeaderLen=" + bizHeaderLen + ", bodyLen=" + bodyLen);
@@ -234,7 +249,7 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
             return false;
         }
         timestamp = DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_TIMESTAMP) & 0xFFFF_FFFF_FFFFL;
-        queueId = DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_BIZ_KEY);
+        recordQueueId = DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_BIZ_KEY);
         initPayload();
         recordState = STATE_FIXED_CRC;
         skip = CRC_LEN;
@@ -242,6 +257,9 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     }
 
     private void initPayload() {
+        if (recordQueueId != queueId) {
+            throw new PbException("record queueId mismatch: " + recordQueueId + ", " + queueId);
+        }
         header = bizHeaderLen == 0 ? EMPTY_BYTES : new byte[bizHeaderLen];
         headerPos = 0;
         body = new byte[bodyLen];
@@ -298,27 +316,7 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     }
 
     private void finishRecord() {
-        while (resultIndex < results.size()
-                && seqOffset >= results.get(resultIndex).count) {
-            resultIndex++;
-            seqOffset = 0;
-        }
-        if (resultIndex >= results.size()) {
-            throw new PbException("record count exceeds results");
-        }
-        MqPullRespDetail result = results.get(resultIndex);
-        if (result.queueId != queueId) {
-            throw new PbException("record queueId mismatch: " + queueId + ", " + result.queueId);
-        }
-        if (records == null) {
-            int msgCount = 0;
-            for (MqPullRespDetail r : results) {
-                msgCount += r.count;
-            }
-            records = ParseUtil.createArrayList(msgCount);
-        }
-        records.add(new DtMsg(queueId, header, body, timestamp, result.fromSeq + seqOffset));
-        seqOffset++;
+        records.add(new DtMsg(queueId, header, body, timestamp, fromSeq + records.size()));
 
         recordState = STATE_HEAD;
         fixedPos = 0;
@@ -329,52 +327,5 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
         body = null;
         headerPos = 0;
         bodyPos = 0;
-    }
-
-    private static final class ResultCallback implements PbCallback<MqPullRespDetail> {
-        private long queueId;
-        private long fromSeq;
-        private int count;
-        private boolean truncated;
-
-        @Override
-        public void begin(int len) {
-            queueId = 0;
-            fromSeq = 0;
-            count = 0;
-            truncated = false;
-        }
-
-        @Override
-        public void readFix64(DecodeContext context, int index, long value) {
-            if (index == MqPullRespDetail.IDX_QUEUE_ID) {
-                queueId = value;
-            } else if (index == MqPullRespDetail.IDX_FROM_SEQ) {
-                fromSeq = value;
-            }
-        }
-
-        @Override
-        public void readVarNumber(DecodeContext context, int index, long value) {
-            if (index == MqPullRespDetail.IDX_COUNT) {
-                if (value < 0 || value > Integer.MAX_VALUE) {
-                    throw new PbException("invalid count: " + value);
-                }
-                count = (int) value;
-            } else if (index == MqPullRespDetail.IDX_TRUNCATED) {
-                truncated = value != 0;
-            }
-        }
-
-        @Override
-        public MqPullRespDetail getResult(DecodeContext context) {
-            if (queueId <= 0) {
-                throw new PbException("invalid queueId: " + queueId);
-            }
-            if (fromSeq < 0) {
-                throw new PbException("invalid fromSeq: " + fromSeq);
-            }
-            return new MqPullRespDetail(queueId, fromSeq, count, truncated);
-        }
     }
 }

@@ -210,18 +210,14 @@ class MqSendProcessorTest extends ServerTestBase {
 
     private void assertPull(NioClient client, Peer peer, long queueId,
                             DtMq.MqSendReq... messages) throws Exception {
-        DtMq.MqPullReq req = DtMq.MqPullReq.newBuilder().setGroupId(1).setQueuesSize(1)
-                .addQueues(DtMq.MqPullReqDetail.newBuilder().setQueueId(queueId))
+        DtMq.MqPullReq req = DtMq.MqPullReq.newBuilder().setGroupId(1).setQueueId(queueId)
                 .setLimit(Integer.MAX_VALUE).setBytesLimit(Integer.MAX_VALUE).build();
         DtMq.MqPullResp resp = DtMq.MqPullResp.parseFrom(rpc(client, peer, Commands.DTMQ_PULL, req)
                 .get(tick(5000), TimeUnit.MILLISECONDS).getBody());
-        assertEquals(1, resp.getResultsSize());
-        assertEquals(1, resp.getResultsCount());
-        DtMq.MqPullRespDetail result = resp.getResults(0);
-        assertEquals(queueId, result.getQueueId());
-        assertEquals(0, result.getFromSeq());
-        assertEquals(messages.length, result.getCount());
-        assertFalse(result.getTruncated());
+        assertEquals(queueId, resp.getQueueId());
+        assertEquals(0, resp.getFromSeq());
+        assertEquals(messages.length, resp.getCount());
+        assertFalse(resp.getTruncated());
         ByteBuffer records = resp.getRecords().asReadOnlyByteBuffer();
         for (DtMq.MqSendReq mqSendReq : messages) {
             int start = records.position();

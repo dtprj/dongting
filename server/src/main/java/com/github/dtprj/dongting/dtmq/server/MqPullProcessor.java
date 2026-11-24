@@ -32,7 +32,6 @@ import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
 
-import java.util.Arrays;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
@@ -67,10 +66,11 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     }
 
     private static String checkRequest(MqPullReq req) {
-        long[] queueIds = req.queueIds;
-        long[] fromSeqs = req.fromSeqs;
-        if (queueIds.length == 0 || queueIds.length != fromSeqs.length) {
-            return "queueIds and fromSeqs must have the same nonzero length";
+        if (req.queueId <= 0) {
+            return "queueId must be positive: " + req.queueId;
+        }
+        if (req.fromSeq < 0) {
+            return "negative fromSeq: " + req.fromSeq;
         }
         if (req.limit <= 0) {
             return "limit : " + req.limit + " (expected: > 0)";
@@ -80,32 +80,6 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
         }
         if (req.waitMillis < 0 || req.waitMillis > Long.MAX_VALUE / 1_000_000) {
             return "invalid waitMillis: " + req.waitMillis;
-        }
-        int len = queueIds.length;
-        if (len <= 16) {
-            for (int i = 1; i < len; i++) {
-                for (int j = 0; j < i; j++) {
-                    if (queueIds[j] == queueIds[i]) {
-                        return "duplicate queueId: " + queueIds[i];
-                    }
-                }
-            }
-        } else {
-            long[] ids = queueIds.clone();
-            Arrays.sort(ids);
-            for (int i = 1; i < len; i++) {
-                if (ids[i] == ids[i - 1]) {
-                    return "duplicate queueId: " + ids[i];
-                }
-            }
-        }
-        for (int i = 0; i < len; i++) {
-            if (queueIds[i] <= 0) {
-                return "queueId must be positive: " + queueIds[i];
-            }
-            if (fromSeqs[i] < 0) {
-                return "negative fromSeq: " + fromSeqs[i];
-            }
         }
         return null;
     }

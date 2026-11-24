@@ -82,29 +82,29 @@ class MqPullProcessorTest extends ServerTestBase {
             append(server, 11, bodySize);
             append(server, 11, 32);
             DtMq.MqPullResp first = response(send(client, peer, request(11, 0, 0)));
-            assertEquals(1, first.getResults(0).getCount());
-            assertEquals(0, first.getResults(0).getFromSeq());
+            assertEquals(11, first.getQueueId());
+            assertEquals(1, first.getCount());
+            assertEquals(0, first.getFromSeq());
             assertEquals(LogHeader.computeTotalLen(0, bodySize), first.getRecords().size());
 
-            long cursor = first.getResults(0).getFromSeq() + first.getResults(0).getCount();
+            long cursor = first.getFromSeq() + first.getCount();
             DtMq.MqPullResp second = response(send(client, peer,
                     request(11, cursor, 0).toBuilder().setBytesLimit(1).build()));
-            assertEquals(1, second.getResults(0).getCount());
-            assertEquals(1, second.getResults(0).getFromSeq());
+            assertEquals(1, second.getCount());
+            assertEquals(1, second.getFromSeq());
             assertEquals(LogHeader.computeTotalLen(0, 32), second.getRecords().size());
 
             CompletableFuture<ReadPacket<byte[]>> waiting = send(client, peer, request(22, 0, tick(20_000)));
             WaitUtil.waitUtil(() -> mq.waitingPulls.get(22) != null, server.gc.fiberGroup.getExecutor());
             assertFalse(waiting.isDone());
             append(server, 22, 32);
-            assertEquals(1, response(waiting).getResults(0).getCount());
-            assertEquals(0, response(send(client, peer, request(22, 1, tick(10)))).getResults(0).getCount());
+            assertEquals(1, response(waiting).getCount());
+            assertEquals(0, response(send(client, peer, request(22, 1, tick(10)))).getCount());
 
             assertError(send(client, peer, request(11, 0, 0).toBuilder().setLimit(0).build()), CmdCodes.CLIENT_ERROR);
             assertError(send(client, peer, request(11, 0, 0).toBuilder().setGroupId(-1).build()), CmdCodes.CLIENT_ERROR);
             assertError(send(client, peer, request(0, 0, 0)), CmdCodes.CLIENT_ERROR);
-            assertError(send(client, peer, request(11, 0, 0).toBuilder().addQueues(
-                    DtMq.MqPullReqDetail.newBuilder().setQueueId(11)).setQueuesSize(2).build()), CmdCodes.CLIENT_ERROR);
+            assertError(send(client, peer, request(11, -1, 0)), CmdCodes.CLIENT_ERROR);
 
             send(client, peer, request(22, 1, tick(20_000)));
             WaitUtil.waitUtil(() -> mq.waitingPulls.get(22) != null, server.gc.fiberGroup.getExecutor());
@@ -120,8 +120,7 @@ class MqPullProcessorTest extends ServerTestBase {
     }
 
     private DtMq.MqPullReq request(long queueId, long seq, long waitMillis) {
-        return DtMq.MqPullReq.newBuilder().setGroupId(1).setQueuesSize(1)
-                .addQueues(DtMq.MqPullReqDetail.newBuilder().setQueueId(queueId).setFromSeq(seq))
+        return DtMq.MqPullReq.newBuilder().setGroupId(1).setQueueId(queueId).setFromSeq(seq)
                 .setLimit(Integer.MAX_VALUE).setBytesLimit(Integer.MAX_VALUE).setWaitMillis(waitMillis).build();
     }
 

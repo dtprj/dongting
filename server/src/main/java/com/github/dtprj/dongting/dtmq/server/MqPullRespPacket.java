@@ -19,7 +19,6 @@ import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.EncodeContext;
 import com.github.dtprj.dongting.codec.PbUtil;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
-import com.github.dtprj.dongting.dtmq.MqPullRespDetail;
 import com.github.dtprj.dongting.raft.rpc.PreEncodedWritePacket;
 
 import java.nio.ByteBuffer;
@@ -44,33 +43,19 @@ public final class MqPullRespPacket extends PreEncodedWritePacket {
         this.totalPreEncodedSize = bodySize;
     }
 
-    static int headerSize(long[] queueIds, long[] fromSeqs, MqPull.QueueResult[] results, int bytes) {
-        int size = PbUtil.sizeOfInt32Field(MqPullResp.IDX_RESULTS_SIZE, queueIds.length);
-        for (int i = 0; i < queueIds.length; i++) {
-            int n = resultSize(queueIds[i], fromSeqs[i], results == null ? null : results[i]);
-            size += PbUtil.sizeOfLenField(MqPullResp.IDX_RESULTS, n);
-        }
-        return size + (bytes == 0 ? 0 : PbUtil.sizeOfLenFieldPrefix(MqPullResp.IDX_RECORDS, bytes));
+    static int headerSize(long queueId, long fromSeq, int count, boolean truncated, int bytes) {
+        return PbUtil.sizeOfFix64Field(MqPullResp.IDX_QUEUE_ID, queueId)
+                + PbUtil.sizeOfFix64Field(MqPullResp.IDX_FROM_SEQ, fromSeq)
+                + PbUtil.sizeOfInt32Field(MqPullResp.IDX_COUNT, count)
+                + PbUtil.sizeOfInt32Field(MqPullResp.IDX_TRUNCATED, truncated ? 1 : 0)
+                + (bytes == 0 ? 0 : PbUtil.sizeOfLenFieldPrefix(MqPullResp.IDX_RECORDS, bytes));
     }
 
-    private static int resultSize(long queueId, long requestedSeq, MqPull.QueueResult r) {
-        return PbUtil.sizeOfFix64Field(MqPullRespDetail.IDX_QUEUE_ID, queueId)
-                + PbUtil.sizeOfFix64Field(MqPullRespDetail.IDX_FROM_SEQ, r == null ? requestedSeq : r.fromSeq)
-                + PbUtil.sizeOfInt32Field(MqPullRespDetail.IDX_COUNT, r == null ? 0 : r.queueCount)
-                + PbUtil.sizeOfInt32Field(MqPullRespDetail.IDX_TRUNCATED, r != null && r.truncated ? 1 : 0);
-    }
-
-    static void writeHeader(ByteBuffer dest, long[] queueIds, long[] fromSeqs,
-                            MqPull.QueueResult[] results, int bytes) {
-        PbUtil.writeInt32Field(dest, MqPullResp.IDX_RESULTS_SIZE, queueIds.length);
-        for (int i = 0; i < queueIds.length; i++) {
-            MqPull.QueueResult r = results == null ? null : results[i];
-            PbUtil.writeLenFieldPrefix(dest, MqPullResp.IDX_RESULTS, resultSize(queueIds[i], fromSeqs[i], r));
-            PbUtil.writeFix64Field(dest, MqPullRespDetail.IDX_QUEUE_ID, queueIds[i]);
-            PbUtil.writeFix64Field(dest, MqPullRespDetail.IDX_FROM_SEQ, r == null ? fromSeqs[i] : r.fromSeq);
-            PbUtil.writeInt32Field(dest, MqPullRespDetail.IDX_COUNT, r == null ? 0 : r.queueCount);
-            PbUtil.writeInt32Field(dest, MqPullRespDetail.IDX_TRUNCATED, r != null && r.truncated ? 1 : 0);
-        }
+    static void writeHeader(ByteBuffer dest, long queueId, long fromSeq, int count, boolean truncated, int bytes) {
+        PbUtil.writeFix64Field(dest, MqPullResp.IDX_QUEUE_ID, queueId);
+        PbUtil.writeFix64Field(dest, MqPullResp.IDX_FROM_SEQ, fromSeq);
+        PbUtil.writeInt32Field(dest, MqPullResp.IDX_COUNT, count);
+        PbUtil.writeInt32Field(dest, MqPullResp.IDX_TRUNCATED, truncated ? 1 : 0);
         if (bytes > 0) {
             PbUtil.writeLenFieldPrefix(dest, MqPullResp.IDX_RECORDS, bytes);
         }

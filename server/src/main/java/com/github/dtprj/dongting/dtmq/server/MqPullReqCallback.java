@@ -16,45 +16,26 @@
 package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.codec.DecodeContext;
-import com.github.dtprj.dongting.codec.ParseUtil;
 import com.github.dtprj.dongting.codec.PbCallback;
-import com.github.dtprj.dongting.codec.PbException;
 import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
-
-import java.nio.ByteBuffer;
 
 /**
  * @author huangli
  */
 public final class MqPullReqCallback extends MqPullReq implements PbCallback<MqPullReq> {
-    private int queueCount;
-    private boolean parsingNested;
-
     @Override
     public void readVarNumber(DecodeContext context, int index, long value) {
-        if (parsingNested) {
-            return;
-        }
         switch (index) {
-            case MqPullReq.IDX_GROUP_ID:
+            case IDX_GROUP_ID:
                 groupId = (int) value;
                 break;
-            case MqPullReq.IDX_QUEUES_SIZE:
-                if (queueIds == null) {
-                    if (value <= 0 || value > ParseUtil.MAX_COLLECTION_SIZE) {
-                        throw new PbException("invalid queues size: " + value);
-                    }
-                    queueIds = new long[(int) value];
-                    fromSeqs = new long[queueIds.length];
-                }
-                break;
-            case MqPullReq.IDX_LIMIT:
+            case IDX_LIMIT:
                 limit = (int) value;
                 break;
-            case MqPullReq.IDX_BYTES_LIMIT:
+            case IDX_BYTES_LIMIT:
                 bytesLimit = (int) value;
                 break;
-            case MqPullReq.IDX_WAIT_MILLIS:
+            case IDX_WAIT_MILLIS:
                 waitMillis = value;
                 break;
         }
@@ -62,45 +43,15 @@ public final class MqPullReqCallback extends MqPullReq implements PbCallback<MqP
 
     @Override
     public void readFix64(DecodeContext context, int index, long value) {
-        if (!parsingNested) {
-            return;
-        }
-        if (index == MqPullReq.IDX_DETAIL_QUEUE_ID) {
-            queueIds[queueCount] = value;
-        } else if (index == MqPullReq.IDX_DETAIL_FROM_SEQ) {
-            fromSeqs[queueCount] = value;
-        }
-    }
-
-    @Override
-    public void readBytes(DecodeContext context, int index, ByteBuffer buf, int fieldLen, int currentPos) {
-        if (parsingNested && currentPos == 0) {
-            // An untouched first chunk makes PbParser skip the whole unknown nested field.
-            return;
-        }
-        if (index != MqPullReq.IDX_QUEUES) {
-            return;
-        }
-        if (currentPos == 0) {
-            ParseUtil.checkSizeBefore(queueIds, "queues");
-            ParseUtil.checkIndexInArray(queueCount, queueIds.length, "queues");
-            parsingNested = true;
-        }
-        if (ParseUtil.parseNested(context, buf, fieldLen, currentPos, this) != null) {
-            queueCount++;
-            parsingNested = false;
+        if (index == IDX_QUEUE_ID) {
+            queueId = value;
+        } else if (index == IDX_FROM_SEQ) {
+            fromSeq = value;
         }
     }
 
     @Override
     public MqPullReq getResult(DecodeContext context) {
-        if (parsingNested) {
-            return this;
-        }
-        if (queueIds == null) {
-            throw new PbException("queues size field missing");
-        }
-        ParseUtil.checkCountMatch(queueIds.length, queueCount, "queues");
         return this;
     }
 }

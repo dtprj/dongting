@@ -17,12 +17,10 @@ package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.LongObjMap;
 import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
 import com.github.dtprj.dongting.fiber.Fiber;
 import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
-import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.DtChannel;
@@ -48,42 +46,13 @@ import java.util.concurrent.TimeUnit;
 public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private static final DtLog log = DtLogs.getLogger(MqPull.class);
 
-    /**
-     * Truncated queues return only a retry cursor. The next cursor is fromSeq + queueCount.
-     */
-    public static final class QueueResult {
-        public final long queueId;
-        final long requestedSeq;
-        public long fromSeq;
-        public int queueCount;
-        public boolean truncated;
-        // pos of the item at fromSeq, or Long.MAX_VALUE if the seek lands on endSeq
-        long resetPos;
-        static final byte NONE = 0, BLOCK_MISS = 1, TAIL_MISS = 2;
-        // why the memory scan stopped: BLOCK_MISS goes to the idx reader, TAIL_MISS to phase 2a
-        byte stopReason;
-        // the queue's items occupy [start, start + queueCount) in the flat arrays; phase 2a/2b re-anchor it
-        int start;
-
-        private QueueResult(long queueId, long requestedSeq) {
-            this.queueId = queueId;
-            this.requestedSeq = requestedSeq;
-            reset();
-        }
-
-        private void reset() {
-            fromSeq = requestedSeq;
-            queueCount = 0;
-            truncated = false;
-            resetPos = Long.MAX_VALUE;
-            stopReason = NONE;
-            start = 0;
-        }
-    }
-
     final DtMQ mq;
-    final long[] queueIds;
-    final long[] fromSeqs;
+    final long queueId;
+    final long requestedSeq;
+    long fromSeq;
+    boolean truncated;
+    // pos of the item at fromSeq, or Long.MAX_VALUE if the seek lands on endSeq
+    long resetPos;
     private final DtChannel channel;
     final int limit;
     final int bytesLimit;
@@ -99,20 +68,19 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     boolean ready;
     boolean inFiber;
 
-    // created lazily, one entry per scanned queue; null entry means idle and encodes from fromSeqs
-    QueueResult[] results;
-    private long[] scannedNextSeqs;
+    private boolean needsIdxRead;
+    private long scannedNextSeq;
 
     private boolean cancelled;
 
-    // flat item arrays shared by all queues; msgPositions is allocated lazily, disk items only
+    // msgPositions is allocated lazily, disk items only
     private long[] msgPositions;
     private int[] msgSizes;
     private RefBuffer[] cached;
     // Copies stay unretained during the sync scan: same raft thread, no suspension, so the tail cache cannot
     // evict. Zero-copy refs are retained at add, other refs are pinned before a slow fiber.
     private boolean cachePinned;
-    private int count;
+    int count;
     private int bytes;
     private RefBuffer buffer;
     private int responseBodySize;
@@ -134,8 +102,8 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             this.longPolling = false;
             this.watchTimeoutNanos = 0;
         }
-        this.queueIds = req.queueIds;
-        this.fromSeqs = req.fromSeqs;
+        this.queueId = req.queueId;
+        this.requestedSeq = req.fromSeq;
     }
 
     MqPullRespPacket start() {
@@ -263,65 +231,39 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             }
             checkCancelled();
             // continue from the memory scan done in runSync()
-            return readQueue(0);
+            return readQueue();
         }
 
         private FrameCallResult rescan(Void unused) {
             releaseBuffers();
             scanMemory();
-            return readQueue(0);
+            return readQueue();
         }
 
         private FrameCallResult restartScan() {
             return Fiber.resume(null, this::rescan);
         }
 
-        private FrameCallResult readQueue(int idx) {
-            QueueResult[] results = MqPull.this.results;
-            while (results != null && idx < results.length && hasCapacity()) {
-                QueueResult r = results[idx];
-                if (r != null && r.stopReason == QueueResult.BLOCK_MISS) {
-                    // same invariant as the phase 2a guard
-                    if (r.queueCount != 0) {
-                        BugLog.log("mq pull block miss after collected records: queue={}, fromSeq={}, queueCount={}",
-                                r.queueId, r.fromSeq, r.queueCount);
-                    } else {
-                        snapshotNextSeqs();
-                        r.start = count;
-                        int next = idx + 1;
-                        // a false return means stale state mid-collect: the whole scan restarts
-                        return Fiber.call(new MqIdxReader(MqPull.this, mq.manager.queues.get(r.queueId), r),
-                                v -> Boolean.TRUE.equals(v) ? readQueue(next) : restartScan());
-                    }
-                }
-                idx++;
+        private FrameCallResult readQueue() {
+            if (needsIdxRead) {
+                return Fiber.call(new MqIdxReader(MqPull.this, mq.manager.queues.get(queueId)), this::afterIdxRead);
             }
-            if (!resetPositionsValid()) {
+            return afterIdxRead(true);
+        }
+
+        private FrameCallResult afterIdxRead(Boolean success) {
+            if (!success || !resetPositionValid()) {
                 return restartScan();
             }
-            if (count > 0 || hasTruncated()) {
+            if (count > 0 || truncated || !longPolling || watchTimeoutNanos - mq.groupConfig.ts.nanoTime <= 0) {
                 return prepareResponse();
             }
-            if (!longPolling || watchTimeoutNanos - mq.groupConfig.ts.nanoTime <= 0) {
-                return prepareResponse();
-            }
-            if (scannedNextSeqs != null && subscribedQueueChanged()) {
+            MqIdxQueue queue = mq.manager.queues.get(queueId);
+            if ((queue == null ? 0 : queue.nextSeq) != scannedNextSeq) {
                 return restartScan();
             }
             watch();
             return Fiber.frameReturn();
-        }
-
-        private boolean subscribedQueueChanged() {
-            LongObjMap<MqIdxQueue> queues = mq.manager.queues;
-            for (int i = 0; i < queueIds.length; i++) {
-                MqIdxQueue queue = queues.get(queueIds[i]);
-                long nextSeq = queue == null ? 0 : queue.nextSeq;
-                if (nextSeq != scannedNextSeqs[i]) {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private FrameCallResult prepareResponse() {
@@ -345,7 +287,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
         private FrameCallResult afterRead(Boolean success) {
             checkCancelled();
-            if (!success || !resetPositionsValid()) {
+            if (!success || !resetPositionValid()) {
                 return restartScan();
             }
             complete(finishResponse(), null);
@@ -388,80 +330,22 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     }
 
     private void scanMemory() {
+        fromSeq = requestedSeq;
         count = 0;
         bytes = 0;
-        scannedNextSeqs = null;
-        QueueResult[] results = this.results;
-        if (results != null) {
-            for (QueueResult r : results) {
-                if (r != null) {
-                    r.reset();
-                }
-            }
-        }
-        LongObjMap<MqIdxQueue> queues = mq.manager.queues;
-        for (int i = 0; i < queueIds.length && hasCapacity(); i++) {
-            MqIdxQueue queue = queues.get(queueIds[i]);
-            if (queue == null || fromSeqs[i] >= queue.nextSeq) {
-                continue;
-            }
-            if (results == null) {
-                results = new QueueResult[queueIds.length];
-                this.results = results;
-            }
-            QueueResult r = results[i];
-            if (r == null) {
-                r = results[i] = new QueueResult(queueIds[i], fromSeqs[i]);
-            }
-            r.start = count;
-            MqIdxReader.scanMemory(this, queue, r);
-        }
-        // phase 2a: fill the remaining budget with TAIL_MISS queues before any idx reader
-        for (int i = 0; results != null && i < results.length && hasCapacity(); i++) {
-            QueueResult r = results[i];
-            if (r != null && r.stopReason == QueueResult.TAIL_MISS) {
-                // hits form a seq suffix: phase 2a/2b only run for queues that collected nothing
-                if (r.queueCount != 0) {
-                    BugLog.log("mq pull tail miss after collected records: queue={}, fromSeq={}, queueCount={}",
-                            r.queueId, r.fromSeq, r.queueCount);
-                } else {
-                    r.start = count;
-                    MqIdxReader.continueScan(this, queues.get(r.queueId), r);
-                }
-            }
-        }
-    }
-
-    // nextSeq snapshot taken before a scan can suspend; a later append is detected by the re-check
-    private void snapshotNextSeqs() {
-        if (scannedNextSeqs != null || !longPolling || count != 0) {
-            return;
-        }
-        long[] snapshot = new long[queueIds.length];
-        LongObjMap<MqIdxQueue> queues = mq.manager.queues;
-        for (int i = 0; i < queueIds.length; i++) {
-            MqIdxQueue queue = queues.get(queueIds[i]);
-            snapshot[i] = queue == null ? 0 : queue.nextSeq;
-        }
-        scannedNextSeqs = snapshot;
+        truncated = false;
+        resetPos = Long.MAX_VALUE;
+        MqIdxQueue queue = mq.manager.queues.get(queueId);
+        scannedNextSeq = queue == null ? 0 : queue.nextSeq;
+        needsIdxRead = queue != null && requestedSeq < scannedNextSeq && MqIdxReader.scanMemory(this, queue);
     }
 
     private MqPullRespPacket readQueueSync() {
-        QueueResult[] results = this.results;
-        for (int i = 0; results != null && i < results.length && hasCapacity(); i++) {
-            QueueResult r = results[i];
-            if (r != null && r.stopReason == QueueResult.BLOCK_MISS) {
-                if (r.queueCount != 0) {
-                    BugLog.log("mq pull block miss after collected records: queue={}, fromSeq={}, queueCount={}",
-                            r.queueId, r.fromSeq, r.queueCount);
-                } else {
-                    snapshotNextSeqs();
-                    needFiber = true;
-                    return null;
-                }
-            }
+        if (needsIdxRead) {
+            needFiber = true;
+            return null;
         }
-        if (count == 0 && !hasTruncated()) {
+        if (count == 0 && !truncated) {
             if (longPolling && watchTimeoutNanos - mq.groupConfig.ts.nanoTime > 0) {
                 return null;
             }
@@ -476,17 +360,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
         encodeResponse();
         return finishResponse();
-    }
-
-    private boolean hasTruncated() {
-        if (results != null) {
-            for (QueueResult r : results) {
-                if (r != null && r.truncated) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     // soft byte limit: any single item may cross it; collection stops once the total reaches it
@@ -542,10 +415,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private int[] encodeResponse() {
         int count = this.count;
         int bytes = this.bytes;
-        QueueResult[] results = this.results;
         int[] msgSizes = this.msgSizes;
         RefBuffer[] cached = this.cached;
-        int headerSize = MqPullRespPacket.headerSize(queueIds, fromSeqs, results, bytes);
+        int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, bytes);
         int bodySize = headerSize + bytes;
         // zero-copy bytes are excluded from the borrowed response buffer size
         int zeroCopyBytes = 0;
@@ -559,46 +431,39 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         this.buffer = buffer;
         ByteBuffer dest = buffer.getBuffer();
         dest.limit(bufferSize);
-        MqPullRespPacket.writeHeader(dest, queueIds, fromSeqs, results, bytes);
+        MqPullRespPacket.writeHeader(dest, queueId, fromSeq, count, truncated, bytes);
         ArrayList<ByteBuffer> segs = null;
         int[] offsets = null;
         int segmentStart = 0;
-        for (int q = 0; count > 0 && q < results.length; q++) {
-            QueueResult r = results[q];
-            if (r == null) {
-                continue;
-            }
-            // tail-cache hits form a seq suffix: one contiguous range per queue, emitted in request order
-            for (int i = r.start, end = i + r.queueCount; i < end; i++) {
-                int size = msgSizes[i];
-                RefBuffer ref = cached[i];
-                if (ref == null) {
-                    if (offsets == null) {
-                        offsets = new int[count];
+        for (int i = 0; i < count; i++) {
+            int size = msgSizes[i];
+            RefBuffer ref = cached[i];
+            if (ref == null) {
+                if (offsets == null) {
+                    offsets = new int[count];
+                }
+                offsets[i] = dest.position();
+                dest.position(dest.position() + size);
+            } else {
+                ByteBuffer src = ref.getBuffer();
+                if (zeroCopy(ref, size)) {
+                    if (segs == null) {
+                        segs = new ArrayList<>(2);
                     }
-                    offsets[i] = dest.position();
-                    dest.position(dest.position() + size);
+                    addSegment(dest, segmentStart, segs);
+                    segmentStart = dest.position();
+                    segs.add(src.duplicate().clear().limit(size));
                 } else {
-                    ByteBuffer src = ref.getBuffer();
-                    if (zeroCopy(ref, size)) {
-                        if (segs == null) {
-                            segs = new ArrayList<>(2);
-                        }
-                        addSegment(dest, segmentStart, segs);
-                        segmentStart = dest.position();
-                        segs.add(src.duplicate().clear().limit(size));
+                    // Apply and replication share the source cursor; leave it unchanged.
+                    if (src.hasArray()) {
+                        dest.put(src.array(), src.arrayOffset(), size);
                     } else {
-                        // Apply and replication share the source cursor; leave it unchanged.
-                        if (src.hasArray()) {
-                            dest.put(src.array(), src.arrayOffset(), size);
-                        } else {
-                            dest.put(src.duplicate().clear().limit(size));
-                        }
-                        if (cachePinned) {
-                            ref.release();
-                        }
-                        cached[i] = null;
+                        dest.put(src.duplicate().clear().limit(size));
                     }
+                    if (cachePinned) {
+                        ref.release();
+                    }
+                    cached[i] = null;
                 }
             }
         }
@@ -620,23 +485,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
     }
 
-    private boolean resetPositionsValid() {
-        if (results == null) {
-            return true;
-        }
-        long first = -1;
-        for (QueueResult r : results) {
-            if (r != null && r.truncated) {
-                if (first < 0) {
-                    first = mq.raftLog.seekFloor();
-                }
-                if (r.resetPos < first
-                        || (r.resetPos == Long.MAX_VALUE && mq.manager.queues.get(r.queueId).nextSeq > r.fromSeq)) {
-                    return false;
-                }
-            }
-        }
-        return true;
+    private boolean resetPositionValid() {
+        return !truncated || (resetPos >= mq.raftLog.seekFloor()
+                && (resetPos != Long.MAX_VALUE || mq.manager.queues.get(queueId).nextSeq <= fromSeq));
     }
 
     private MqPullRespPacket finishResponse() {
@@ -650,14 +501,12 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private void watch() {
         if (!watching) {
             watching = true;
-            for (long id : queueIds) {
-                HashSet<MqPull> set = mq.waitingPulls.get(id);
-                if (set == null) {
-                    set = new HashSet<>();
-                    mq.waitingPulls.put(id, set);
-                }
-                set.add(this);
+            HashSet<MqPull> set = mq.waitingPulls.get(queueId);
+            if (set == null) {
+                set = new HashSet<>();
+                mq.waitingPulls.put(queueId, set);
             }
+            set.add(this);
         }
         if (!mq.waitingPullsByWatchDeadline.contains(this)) {
             mq.waitingPullsByWatchDeadline.add(this, watchTimeoutNanos);
@@ -673,12 +522,10 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
         watching = false;
         mq.waitingPullsByWatchDeadline.remove(this);
-        for (long id : queueIds) {
-            HashSet<MqPull> set = mq.waitingPulls.get(id);
-            set.remove(this);
-            if (set.isEmpty()) {
-                mq.waitingPulls.remove(id);
-            }
+        HashSet<MqPull> set = mq.waitingPulls.get(queueId);
+        set.remove(this);
+        if (set.isEmpty()) {
+            mq.waitingPulls.remove(queueId);
         }
     }
 

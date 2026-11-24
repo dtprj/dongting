@@ -21,12 +21,19 @@ import java.util.List;
  * @author huangli
  */
 public class MqPullResp {
-    public static final int IDX_RESULTS_SIZE = 1;
-    public static final int IDX_RESULTS = 2;
+    public static final int IDX_QUEUE_ID = 1;
+    public static final int IDX_FROM_SEQ = 2;
+    public static final int IDX_COUNT = 3;
+    public static final int IDX_TRUNCATED = 4;
     public static final int IDX_RECORDS = 15;
 
-    // same order as requested queues
-    public List<MqPullRespDetail> results;
-    // grouped by results, in the same order
+    // 1-based; 0 is reserved
+    public long queueId;
+    // 0-based
+    public long fromSeq;
+    // next pull cursor = fromSeq + count
+    public int count;
+    // no records; retry from fromSeq
+    public boolean truncated;
     public List<DtMsg> records;
 }
