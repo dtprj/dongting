@@ -109,6 +109,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private long[] msgPositions;
     private int[] msgSizes;
     private RefBuffer[] cached;
+    // Copies stay unretained during the sync scan: same raft thread, no suspension, so the tail cache cannot
+    // evict. Zero-copy refs are retained at add, other refs are pinned before a slow fiber.
+    private boolean cachePinned;
     private int count;
     private int bytes;
     private RefBuffer buffer;
@@ -176,13 +179,43 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private MqPullRespPacket runSync() {
         needFiber = false;
         releaseBuffers();
+        cachePinned = false;
         scanMemory();
         return readQueueSync();
     }
 
     private void startFiber() {
+        pinCached();
         inFiber = true;
         new Fiber("mqPull", mq.groupConfig.fiberGroup, new SlowFrame()).start();
+    }
+
+    private void pinCached() {
+        if (cachePinned) {
+            return;
+        }
+        RefBuffer[] cached = this.cached;
+        if (cached != null) {
+            int i = 0;
+            try {
+                for (; i < count; i++) {
+                    RefBuffer ref = cached[i];
+                    if (ref != null && !zeroCopy(ref, msgSizes[i])) {
+                        ref.retain();
+                    }
+                }
+            } catch (Throwable e) {
+                for (int j = 0; j < i; j++) {
+                    RefBuffer ref = cached[j];
+                    if (ref != null && !zeroCopy(ref, msgSizes[j])) {
+                        ref.release();
+                        cached[j] = null;
+                    }
+                }
+                throw e;
+            }
+        }
+        cachePinned = true;
     }
 
     private void complete(MqPullRespPacket resp, Throwable ex) {
@@ -488,8 +521,10 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             this.cached = cached;
         }
         if (task != null) {
-            RefBuffer ref = task.reqData.buffer;
-            ref.retain();
+            RefBuffer ref = Objects.requireNonNull(task.reqData.buffer);
+            if (cachePinned || zeroCopy(ref, size)) {
+                ref.retain();
+            }
             cached[count] = ref;
         } else {
             if (msgPositions == null) {
@@ -559,7 +594,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                         } else {
                             dest.put(src.duplicate().clear().limit(size));
                         }
-                        ref.release();
+                        if (cachePinned) {
+                            ref.release();
+                        }
                         cached[i] = null;
                     }
                 }
@@ -657,7 +694,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             for (int i = 0; i < count; i++) {
                 RefBuffer ref = cached[i];
                 if (ref != null) {
-                    ref.release();
+                    if (cachePinned || zeroCopy(ref, msgSizes[i])) {
+                        ref.release();
+                    }
                     cached[i] = null;
                 }
             }
