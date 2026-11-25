@@ -70,14 +70,14 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
     private boolean cancelled;
 
-    // msgPositions is allocated lazily, disk items only
-    private long[] msgPositions;
-    private int[] msgSizes;
+    private long[] diskPositions;
+    private int[] diskSizes;
     private RefBuffer[] cached;
     // Copies stay unretained during the sync scan: same raft thread, no suspension, so the tail cache cannot
     // evict. Zero-copy refs are retained at add, other refs are pinned before a slow fiber.
     int count;
     private int bytes;
+    private int zeroCopyBytes;
     private RefBuffer buffer;
     private int responseBodySize;
     private List<ByteBuffer> responseSegments;
@@ -161,14 +161,14 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             try {
                 for (; i < count; i++) {
                     RefBuffer ref = cached[i];
-                    if (ref != null && !zeroCopy(msgSizes[i])) {
+                    if (ref != null && !zeroCopy(ref.actualSize())) {
                         ref.retain();
                     }
                 }
             } catch (Throwable e) {
                 for (int j = 0; j < i; j++) {
                     RefBuffer ref = cached[j];
-                    if (ref != null && !zeroCopy(msgSizes[j])) {
+                    if (ref != null && !zeroCopy(ref.actualSize())) {
                         ref.release();
                         cached[j] = null;
                     }
@@ -272,7 +272,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 complete(finishResponse(), null);
                 return Fiber.frameReturn();
             }
-            return Fiber.call(mq.raftLog.read(msgPositions, msgSizes, offsets, offsets.length, buffer.getBuffer(),
+            return Fiber.call(mq.raftLog.read(diskPositions, diskSizes, offsets, offsets.length, buffer.getBuffer(),
                     MqPull.this::isCancelled), this::afterRead);
         }
 
@@ -339,6 +339,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         fromSeq = requestedSeq;
         count = 0;
         bytes = 0;
+        zeroCopyBytes = 0;
         truncated = false;
         resetPos = Long.MAX_VALUE;
         MqIdxQueue queue = mq.manager.queues.get(queueId);
@@ -362,41 +363,36 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
     void add(long pos, int size, RaftTask task) {
         int count = this.count;
-        long[] msgPositions = this.msgPositions;
-        int[] msgSizes = this.msgSizes;
         RefBuffer[] cached = this.cached;
-        if (msgSizes == null) {
-            int n = Math.min(limit, 16);
-            msgSizes = new int[n];
-            cached = new RefBuffer[n];
-            this.msgSizes = msgSizes;
+        if (cached == null) {
+            cached = new RefBuffer[Math.min(limit, 16)];
             this.cached = cached;
-        } else if (count == msgSizes.length) {
-            int n = (int) Math.min(limit, (long) count * 2);
-            if (msgPositions != null) {
-                msgPositions = Arrays.copyOf(msgPositions, n);
-                this.msgPositions = msgPositions;
-            }
-            msgSizes = Arrays.copyOf(msgSizes, n);
-            cached = Arrays.copyOf(cached, n);
-            this.msgSizes = msgSizes;
+        } else if (count == cached.length) {
+            cached = Arrays.copyOf(cached, (int) Math.min(limit, (long) count * 2));
             this.cached = cached;
         }
         if (task != null) {
+            // idx size == ref.actualSize(), relied on by the size checks on cached refs elsewhere
             RefBuffer ref = Objects.requireNonNull(task.reqData.buffer);
-            if (inFiber || zeroCopy(size)) {
+            if (zeroCopy(size)) {
+                zeroCopyBytes += size;
+                ref.retain();
+            } else if (inFiber) {
                 ref.retain();
             }
             cached[count] = ref;
         } else {
-            if (msgPositions == null) {
-                msgPositions = new long[msgSizes.length];
-                this.msgPositions = msgPositions;
+            if (diskSizes == null) {
+                diskSizes = new int[cached.length];
+                diskPositions = new long[cached.length];
+            } else if (count == diskSizes.length) {
+                diskSizes = Arrays.copyOf(diskSizes, cached.length);
+                diskPositions = Arrays.copyOf(diskPositions, cached.length);
             }
-            msgPositions[count] = pos;
+            diskPositions[count] = pos;
+            diskSizes[count] = size;
             cached[count] = null;
         }
-        msgSizes[count] = size;
         this.count = count + 1;
         this.bytes += size;
     }
@@ -404,7 +400,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private int[] encodeResponse() {
         int count = this.count;
         int bytes = this.bytes;
-        int[] msgSizes = this.msgSizes;
         RefBuffer[] cached = this.cached;
         int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, bytes);
         int bodySize = headerSize + bytes;
@@ -412,13 +407,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         int diskCount = 0;
         while (diskCount < count && cached[diskCount] == null) {
             diskCount++;
-        }
-        // zero-copy bytes are excluded from the borrowed response buffer size
-        int zeroCopyBytes = 0;
-        for (int i = diskCount; i < count; i++) {
-            if (zeroCopy(msgSizes[i])) {
-                zeroCopyBytes += msgSizes[i];
-            }
         }
         int bufferSize = bodySize - zeroCopyBytes;
         RefBuffer buffer = mq.groupConfig.fiberGroup.buffers.borrowDirect(bufferSize);
@@ -430,12 +418,12 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         int[] offsets = diskCount == 0 ? null : new int[diskCount];
         for (int i = 0; i < diskCount; i++) {
             offsets[i] = dest.position();
-            dest.position(dest.position() + msgSizes[i]);
+            dest.position(dest.position() + diskSizes[i]);
         }
         int segmentStart = 0;
         for (int i = diskCount; i < count; i++) {
-            int size = msgSizes[i];
             RefBuffer ref = cached[i];
+            int size = ref.actualSize();
             ByteBuffer src = ref.getBuffer();
             if (zeroCopy(size)) {
                 if (segs == null) {
@@ -533,7 +521,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 if (ref == null) {
                     continue;
                 }
-                if (inFiber || zeroCopy(msgSizes[i])) {
+                if (inFiber || zeroCopy(ref.actualSize())) {
                     ref.release();
                 }
                 cached[i] = null;

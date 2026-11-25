@@ -476,9 +476,9 @@ class MqPullTest extends BaseFiberTest {
             assertNull(mq.manager.remove());
             assertEquals(-1, mq.manager.getIdxItemInCache(1, 126));
         });
-        Pull evicted = pull(1, 126, 5, 4096, 0);
-        assertRecords(evicted, batch[126], batch[127], batch[128], batch[129], batch[130]);
-        assertQueue(evicted, 1, 126, 5, false);
+        Pull evicted = pull(1, 108, 40, 4096, 0);
+        assertRecords(evicted, Arrays.copyOfRange(batch, 108, 148));
+        assertQueue(evicted, 1, 108, 40, false);
 
         doInFiber(() -> rs.tailCache.cleanAll());
 
