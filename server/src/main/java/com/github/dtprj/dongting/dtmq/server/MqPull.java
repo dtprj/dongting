@@ -275,16 +275,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 complete(finishResponse(), null);
                 return Fiber.frameReturn();
             }
-            int readCount = 0;
-            for (int i = 0; i < count; i++) {
-                // Every disk offset follows the header; zero denotes an in-memory record.
-                if (offsets[i] != 0) {
-                    msgPositions[readCount] = msgPositions[i];
-                    msgSizes[readCount] = msgSizes[i];
-                    offsets[readCount++] = offsets[i];
-                }
-            }
-            return Fiber.call(mq.raftLog.read(msgPositions, msgSizes, offsets, readCount, buffer.getBuffer(),
+            return Fiber.call(mq.raftLog.read(msgPositions, msgSizes, offsets, offsets.length, buffer.getBuffer(),
                     MqPull.this::isCancelled), this::afterRead);
         }
 
@@ -364,20 +355,12 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     }
 
     private MqPullRespPacket readQueueSync() {
-        if (needsIdxRead) {
+        if (needsIdxRead || (count > 0 && cached[0] == null)) {
             needFiber = true;
             return null;
         }
         if (shouldWaitForData()) {
             return null;
-        }
-        if (msgPositions != null) {
-            for (int i = 0; i < count; i++) {
-                if (cached[i] == null) {
-                    needFiber = true;
-                    return null;
-                }
-            }
         }
         encodeResponse();
         return finishResponse();
@@ -440,9 +423,14 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         RefBuffer[] cached = this.cached;
         int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, bytes);
         int bodySize = headerSize + bytes;
+        // A single queue's FIFO caches leave all disk records before the first cache hit.
+        int diskCount = 0;
+        while (diskCount < count && cached[diskCount] == null) {
+            diskCount++;
+        }
         // zero-copy bytes are excluded from the borrowed response buffer size
         int zeroCopyBytes = 0;
-        for (int i = 0; i < count; i++) {
+        for (int i = diskCount; i < count; i++) {
             if (zeroCopy(cached[i], msgSizes[i])) {
                 zeroCopyBytes += msgSizes[i];
             }
@@ -454,38 +442,34 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         dest.limit(bufferSize);
         MqPullRespPacket.writeHeader(dest, queueId, fromSeq, count, truncated, bytes);
         ArrayList<ByteBuffer> segs = null;
-        int[] offsets = null;
+        int[] offsets = diskCount == 0 ? null : new int[diskCount];
+        for (int i = 0; i < diskCount; i++) {
+            offsets[i] = dest.position();
+            dest.position(dest.position() + msgSizes[i]);
+        }
         int segmentStart = 0;
-        for (int i = 0; i < count; i++) {
+        for (int i = diskCount; i < count; i++) {
             int size = msgSizes[i];
             RefBuffer ref = cached[i];
-            if (ref == null) {
-                if (offsets == null) {
-                    offsets = new int[count];
+            ByteBuffer src = ref.getBuffer();
+            if (zeroCopy(ref, size)) {
+                if (segs == null) {
+                    segs = new ArrayList<>(2);
                 }
-                offsets[i] = dest.position();
-                dest.position(dest.position() + size);
+                addSegment(dest, segmentStart, segs);
+                segmentStart = dest.position();
+                segs.add(src.duplicate().clear().limit(size));
             } else {
-                ByteBuffer src = ref.getBuffer();
-                if (zeroCopy(ref, size)) {
-                    if (segs == null) {
-                        segs = new ArrayList<>(2);
-                    }
-                    addSegment(dest, segmentStart, segs);
-                    segmentStart = dest.position();
-                    segs.add(src.duplicate().clear().limit(size));
+                // Apply and replication share the source cursor; leave it unchanged.
+                if (src.hasArray()) {
+                    dest.put(src.array(), src.arrayOffset(), size);
                 } else {
-                    // Apply and replication share the source cursor; leave it unchanged.
-                    if (src.hasArray()) {
-                        dest.put(src.array(), src.arrayOffset(), size);
-                    } else {
-                        dest.put(src.duplicate().clear().limit(size));
-                    }
-                    if (inFiber) {
-                        ref.release();
-                    }
-                    cached[i] = null;
+                    dest.put(src.duplicate().clear().limit(size));
                 }
+                if (inFiber) {
+                    ref.release();
+                }
+                cached[i] = null;
             }
         }
         if (segs == null) {
