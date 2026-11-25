@@ -68,7 +68,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         this.endSeq = queue.nextSeq;
     }
 
-    // Returns true when an index block must be read from disk.
+    // Returns true when no disk index read is needed.
     static boolean scanMemory(MqPull pull, MqIdxQueue queue) {
         MqIdxManager mgr = pull.mq.manager;
         RaftStatusImpl rs = pull.mq.raftStatus;
@@ -79,22 +79,22 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         if (seq == 0 || (block != null && pos < rs.firstValidPos)) {
             seq = findStartInMemory(pull, queue, endSeq);
             if (seq < 0) {
-                return true;
+                return false;
             }
             pull.fromSeq = seq;
             pull.truncated = pull.requestedSeq != 0;
             if (seq == endSeq) {
-                return false;
+                return true;
             }
             block = queue.getBlock(seq);
             //noinspection DataFlowIssue
             pos = mgr.getIdxItemInBlock(block, seq);
             if (pull.truncated) {
                 pull.resetPos = pos;
-                return false;
+                return true;
             }
         } else if (block == null) {
-            return true;
+            return false;
         }
         // pos is monotonic in seq, so watermark checks only apply to a scan's first item
         TailCache tailCache = rs.tailCache;
@@ -103,13 +103,13 @@ final class MqIdxReader extends FiberFrame<Boolean> {
             long raftIndex = mgr.lastGetRaftIndex;
             RaftTask task = raftIndex == 0 ? null : tailCache.get(raftIndex);
             if (!consumeItem(pull, endSeq, seq, pos, mgr.lastGetSize, task)) {
-                return false;
+                return true;
             }
             seq++;
             if ((seq & MqIdxBlock.BLOCK_MASK) == 0) {
                 block = queue.getBlock(seq);
                 if (block == null) {
-                    return true;
+                    return false;
                 }
             }
         }

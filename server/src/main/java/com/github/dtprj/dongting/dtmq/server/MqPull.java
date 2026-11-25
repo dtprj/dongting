@@ -252,7 +252,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
 
         private FrameCallResult afterIdxRead(Boolean success) {
-            if (!success || !resetPositionValid()) {
+            if (!success || resetPositionInvalid()) {
                 return restartScan();
             }
             if (count > 0 || truncated || !longPolling || watchTimeoutNanos - mq.groupConfig.ts.nanoTime <= 0) {
@@ -287,7 +287,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
         private FrameCallResult afterRead(Boolean success) {
             checkCancelled();
-            if (!success || !resetPositionValid()) {
+            if (!success || resetPositionInvalid()) {
                 return restartScan();
             }
             complete(finishResponse(), null);
@@ -337,7 +337,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         resetPos = Long.MAX_VALUE;
         MqIdxQueue queue = mq.manager.queues.get(queueId);
         scannedNextSeq = queue == null ? 0 : queue.nextSeq;
-        needsIdxRead = queue != null && requestedSeq < scannedNextSeq && MqIdxReader.scanMemory(this, queue);
+        needsIdxRead = queue != null && requestedSeq < scannedNextSeq && !MqIdxReader.scanMemory(this, queue);
     }
 
     private MqPullRespPacket readQueueSync() {
@@ -485,9 +485,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
     }
 
-    private boolean resetPositionValid() {
-        return !truncated || (resetPos >= mq.raftLog.seekFloor()
-                && (resetPos != Long.MAX_VALUE || mq.manager.queues.get(queueId).nextSeq <= fromSeq));
+    private boolean resetPositionInvalid() {
+        return truncated && (resetPos < mq.raftLog.seekFloor()
+                || (resetPos == Long.MAX_VALUE && mq.manager.queues.get(queueId).nextSeq > fromSeq));
     }
 
     private MqPullRespPacket finishResponse() {
