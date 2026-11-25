@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
+import com.github.dtprj.dongting.codec.ParseUtil;
 import com.github.dtprj.dongting.common.DtBugException;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.LongObjMap;
@@ -85,7 +86,10 @@ public class DtMQ implements StateMachine {
     public DtMQ(RaftGroupConfigEx groupConfig, MqServerConfig serverConfig) {
         DtUtil.checkPositive(serverConfig.maxHeaderSize, "maxHeaderSize");
         DtUtil.checkPositive(serverConfig.maxBodySize, "maxBodySize");
-        DtUtil.checkPositive(serverConfig.maxPullLimit, "maxPullLimit");
+        if (serverConfig.maxPullLimit <= 0 || serverConfig.maxPullLimit > ParseUtil.MAX_COLLECTION_SIZE) {
+            throw new IllegalArgumentException("maxPullLimit: " + serverConfig.maxPullLimit
+                    + " (expected: 1.." + ParseUtil.MAX_COLLECTION_SIZE + ")");
+        }
         DtUtil.checkPositive(serverConfig.maxPullBytesLimit, "maxPullBytesLimit");
         this.groupConfig = groupConfig;
         this.serverConfig = serverConfig;
