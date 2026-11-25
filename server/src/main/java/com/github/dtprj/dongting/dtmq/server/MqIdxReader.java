@@ -36,7 +36,7 @@ import java.nio.ByteBuffer;
 import java.util.zip.CRC32C;
 
 /** Static memory scans serve queues with cached idx blocks; this frame handles missing blocks.
- * Returns false when a stale state collected mid-scan requires a full rescan. */
+ * Returns false if the scan is stale or the pull expired. */
 final class MqIdxReader extends FiberFrame<Boolean> {
     private final MqPull pull;
     private final MqIdxQueue queue;
@@ -261,7 +261,9 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         pending = new AsyncIoTask(pull.mq.groupConfig.fiberGroup, file).read(buf, offset);
         return pending.await(v -> {
             endRead();
-            pull.checkCancelled();
+            if (!pull.tryContinue()) {
+                return justReturn(false);
+            }
             decodeItem();
             return Fiber.resume(null, next);
         });

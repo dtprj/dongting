@@ -51,6 +51,8 @@ import com.github.dtprj.dongting.util.MockDtTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -428,21 +430,32 @@ class MqPullTest extends BaseFiberTest {
         assertClean();
     }
 
-    @Test
-    void testMixedReadCancellation() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testMixedReadCleanup(boolean expire) throws Exception {
         append(item(1, 128));
         doInFiber(() -> rs.tailCache.cleanAll());
         RaftTask task = item(1, RaftServerConfig.GATHERING_WRITE_THRESHOLD);
         append(task);
+        MockDtTime deadline = new MockDtTime(rs.ts, tick(30_000), TimeUnit.MILLISECONDS);
         beforeLogRead = () -> {
-            mq.cancelPendingPulls();
+            if (expire) {
+                deadline.markTimeout();
+            } else {
+                mq.cancelPendingPulls();
+            }
             rs.tailCache.cleanAll();
             task.reqData.release();
             items.remove(task);
             assertFalse(task.reqData.buffer.isReleased());
         };
-        Pull cancelled = pull(1, 0, 10, 65536, 0);
-        assertStopped(cancelled);
+        Pull p = pull(1, 0, 10, 65536, 0, deadline);
+        if (expire) {
+            WaitUtil.waitUtil(true, () -> p.pull.done, tick(3000), fiberGroup.getExecutor());
+            assertFalse(p.result.isDone());
+        } else {
+            assertStopped(p);
+        }
         assertEquals(1, logReadCount);
         assertTrue(task.reqData.buffer.isReleased());
         assertClean();

@@ -105,11 +105,10 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     }
 
     MqPullRespPacket start() {
-        if (dropIfExpired()) {
-            return null;
-        }
         try {
-            checkCancelled();
+            if (!tryContinue()) {
+                return null;
+            }
             MqPullRespPacket resp = runSync();
             if (resp != null) {
                 done = true;
@@ -129,12 +128,10 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     }
 
     void resume() {
-        // the wait end is clamped to the request deadline, so the normal long polling end may find it expired
-        if (dropIfExpired()) {
-            return;
-        }
         try {
-            checkCancelled();
+            if (!tryContinue()) {
+                return;
+            }
             MqPullRespPacket resp = runSync();
             if (resp != null) {
                 complete(resp, null);
@@ -204,14 +201,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         releaseBuffers();
     }
 
-    private boolean dropIfExpired() {
-        if (!deadline.isTimeout(mq.raftStatus.ts)) {
-            return false;
-        }
-        finish();
-        return true;
-    }
-
     /** Raft thread only; does not interrupt in-flight I/O or release its buffers prematurely. */
     public void cancel() {
         if (done) {
@@ -238,7 +227,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             if (getFiber().isDaemon()) {
                 throw new RaftException("mq pull should not run in daemon fiber");
             }
-            checkCancelled();
+            if (!tryContinue()) {
+                return Fiber.frameReturn();
+            }
             // continue from the memory scan done in runSync()
             return readQueue();
         }
@@ -261,7 +252,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
 
         private FrameCallResult afterIdxRead(Boolean success) {
-            if (dropIfExpired()) {
+            if (!tryContinue()) {
                 return Fiber.frameReturn();
             }
             if (!success || resetPositionInvalid()) {
@@ -298,10 +289,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
 
         private FrameCallResult afterRead(Boolean success) {
-            if (dropIfExpired()) {
+            if (!tryContinue()) {
                 return Fiber.frameReturn();
             }
-            checkCancelled();
             if (!success || resetPositionInvalid()) {
                 return restartScan();
             }
@@ -335,10 +325,26 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 || m == null || m.markClose;
     }
 
-    void checkCancelled() {
+    // Raft thread, only before or after I/O: expiration finishes the pull without a response.
+    boolean tryContinue() {
+        if (done) {
+            return false;
+        }
+        if (deadline.isTimeout(mq.raftStatus.ts)) {
+            if (log.isDebugEnabled()) {
+                long waitedMillis = TimeUnit.NANOSECONDS.toMillis(
+                        mq.raftStatus.ts.nanoTime - deadline.createTimeNanos);
+                log.debug("mq pull expired, drop without response: groupId={}, queueId={}, fromSeq={}, "
+                                + "timeout={}ms, waited={}ms", mq.groupConfig.groupId, queueId, requestedSeq,
+                        deadline.getTimeout(TimeUnit.MILLISECONDS), waitedMillis);
+            }
+            finish();
+            return false;
+        }
         if (isCancelled()) {
             throw new RaftCancelException("mq pull cancelled");
         }
+        return true;
     }
 
     private void scanMemory() {
