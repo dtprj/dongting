@@ -25,7 +25,6 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.raft.RaftException;
-import com.github.dtprj.dongting.raft.RaftTimeoutException;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
@@ -106,6 +105,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     }
 
     MqPullRespPacket start() {
+        if (dropIfExpired()) {
+            return null;
+        }
         try {
             checkCancelled();
             MqPullRespPacket resp = runSync();
@@ -121,15 +123,16 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             }
             return null;
         } catch (Throwable e) {
-            done = true;
-            mq.activePulls.remove(this);
-            unwatch();
-            releaseBuffers();
+            finish();
             throw e;
         }
     }
 
     void resume() {
+        // the wait end is clamped to the request deadline, so the normal long polling end may find it expired
+        if (dropIfExpired()) {
+            return;
+        }
         try {
             checkCancelled();
             MqPullRespPacket resp = runSync();
@@ -185,17 +188,28 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         if (done) {
             return;
         }
-        done = true;
-        mq.activePulls.remove(this);
-        unwatch();
-        if (ex != null) {
-            releaseBuffers();
-        }
+        finish();
         try {
             MqPullProcessor.completePull(reqInfo, resp, ex);
         } catch (Throwable e) {
             log.error("mq pull completion error", e);
         }
+    }
+
+    // a finished response owns its buffers, so releaseBuffers() here only acts on abandoned pulls
+    private void finish() {
+        done = true;
+        mq.activePulls.remove(this);
+        unwatch();
+        releaseBuffers();
+    }
+
+    private boolean dropIfExpired() {
+        if (!deadline.isTimeout(mq.raftStatus.ts)) {
+            return false;
+        }
+        finish();
+        return true;
     }
 
     /** Raft thread only; does not interrupt in-flight I/O or release its buffers prematurely. */
@@ -247,6 +261,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
 
         private FrameCallResult afterIdxRead(Boolean success) {
+            if (dropIfExpired()) {
+                return Fiber.frameReturn();
+            }
             if (!success || resetPositionInvalid()) {
                 return restartScan();
             }
@@ -281,6 +298,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
 
         private FrameCallResult afterRead(Boolean success) {
+            if (dropIfExpired()) {
+                return Fiber.frameReturn();
+            }
             checkCancelled();
             if (!success || resetPositionInvalid()) {
                 return restartScan();
@@ -318,9 +338,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     void checkCancelled() {
         if (isCancelled()) {
             throw new RaftCancelException("mq pull cancelled");
-        }
-        if (deadline.isTimeout(mq.raftStatus.ts)) {
-            throw new RaftTimeoutException("mq pull timeout");
         }
     }
 

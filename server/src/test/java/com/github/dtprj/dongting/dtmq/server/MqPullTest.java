@@ -47,6 +47,7 @@ import com.github.dtprj.dongting.raft.store.StatusManager;
 import com.github.dtprj.dongting.raft.test.MockExecutors;
 import com.github.dtprj.dongting.test.TestDir;
 import com.github.dtprj.dongting.test.WaitUtil;
+import com.github.dtprj.dongting.util.MockDtTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -224,8 +225,12 @@ class MqPullTest extends BaseFiberTest {
     }
 
     private Pull pull(long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis) throws Exception {
+        return pull(queueId, fromSeq, limit, bytesLimit, waitMillis, new DtTime(tick(30_000), TimeUnit.MILLISECONDS));
+    }
+
+    private Pull pull(long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis, DtTime deadline)
+            throws Exception {
         Pull p = new Pull();
-        DtTime deadline = new DtTime(tick(30_000), TimeUnit.MILLISECONDS);
         ReqContext reqContext = new ReqContext() {
             @Override
             public DtTime getTimeout() {
@@ -552,6 +557,24 @@ class MqPullTest extends BaseFiberTest {
         assertRecords(timeout);
         assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(tick(30)));
         assertQueue(timeout, 99, 1, 0, false);
+        assertClean();
+    }
+
+    @Test
+    void testExpiredRequestIsDropped() throws Exception {
+        // the wait end is clamped to the request deadline, so the long polling end finds the request expired
+        MockDtTime deadline = new MockDtTime(rs.ts, tick(30_000), TimeUnit.MILLISECONDS);
+        Pull clamped = pull(99, 0, 10, 4096, tick(60_000), deadline);
+        waitForWatch(clamped, 99);
+        deadline.markTimeout();
+        doInFiber(clamped.pull::resume);
+        assertFalse(clamped.result.isDone());
+        assertClean();
+
+        // expired on arrival
+        Pull arrived = pull(99, 0, 10, 4096, 0, new DtTime(rs.ts, -1, TimeUnit.MILLISECONDS));
+        assertNull(arrived.pull);
+        assertFalse(arrived.result.isDone());
         assertClean();
     }
 

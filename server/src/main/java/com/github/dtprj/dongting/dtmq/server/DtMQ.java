@@ -122,7 +122,8 @@ public class DtMQ implements StateMachine {
     }
 
     /** Raft thread only; arguments must be validated by the caller.
-     * Returns a synchronous response, or null if the request completes asynchronously in raft thread. */
+     * Returns a synchronous response, or null if the request completes asynchronously in raft thread,
+     * or is dropped without a response because it has expired. */
     public MqPullRespPacket pull(ReqInfo<MqPullReq> reqInfo) {
         return new MqPull(this, reqInfo).start();
     }
