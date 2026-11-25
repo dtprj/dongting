@@ -79,7 +79,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private RefBuffer[] cached;
     // Copies stay unretained during the sync scan: same raft thread, no suspension, so the tail cache cannot
     // evict. Zero-copy refs are retained at add, other refs are pinned before a slow fiber.
-    private boolean cachePinned;
     int count;
     private int bytes;
     private RefBuffer buffer;
@@ -147,21 +146,18 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private MqPullRespPacket runSync() {
         needFiber = false;
         releaseBuffers();
-        cachePinned = false;
         scanMemory();
         return readQueueSync();
     }
 
     private void startFiber() {
+        // before inFiber, so a retain failure rolls back to the sync ownership state
         pinCached();
         inFiber = true;
         new Fiber("mqPull", mq.groupConfig.fiberGroup, new SlowFrame()).start();
     }
 
     private void pinCached() {
-        if (cachePinned) {
-            return;
-        }
         RefBuffer[] cached = this.cached;
         if (cached != null) {
             int i = 0;
@@ -183,7 +179,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 throw e;
             }
         }
-        cachePinned = true;
     }
 
     private void complete(MqPullRespPacket resp, Throwable ex) {
@@ -255,7 +250,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             if (!success || resetPositionInvalid()) {
                 return restartScan();
             }
-            if (count > 0 || truncated || !longPolling || watchTimeoutNanos - mq.groupConfig.ts.nanoTime <= 0) {
+            if (!shouldWaitForData()) {
                 return prepareResponse();
             }
             MqIdxQueue queue = mq.manager.queues.get(queueId);
@@ -340,15 +335,18 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         needsIdxRead = queue != null && requestedSeq < scannedNextSeq && !MqIdxReader.scanMemory(this, queue);
     }
 
+    private boolean shouldWaitForData() {
+        return count == 0 && !truncated && longPolling
+                && watchTimeoutNanos - mq.groupConfig.ts.nanoTime > 0;
+    }
+
     private MqPullRespPacket readQueueSync() {
         if (needsIdxRead) {
             needFiber = true;
             return null;
         }
-        if (count == 0 && !truncated) {
-            if (longPolling && watchTimeoutNanos - mq.groupConfig.ts.nanoTime > 0) {
-                return null;
-            }
+        if (shouldWaitForData()) {
+            return null;
         }
         if (msgPositions != null) {
             for (int i = 0; i < count; i++) {
@@ -395,7 +393,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
         if (task != null) {
             RefBuffer ref = Objects.requireNonNull(task.reqData.buffer);
-            if (cachePinned || zeroCopy(ref, size)) {
+            if (inFiber || zeroCopy(ref, size)) {
                 ref.retain();
             }
             cached[count] = ref;
@@ -460,7 +458,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                     } else {
                         dest.put(src.duplicate().clear().limit(size));
                     }
-                    if (cachePinned) {
+                    if (inFiber) {
                         ref.release();
                     }
                     cached[i] = null;
@@ -540,12 +538,13 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             int count = this.count;
             for (int i = 0; i < count; i++) {
                 RefBuffer ref = cached[i];
-                if (ref != null) {
-                    if (cachePinned || zeroCopy(ref, msgSizes[i])) {
-                        ref.release();
-                    }
-                    cached[i] = null;
+                if (ref == null) {
+                    continue;
                 }
+                if (inFiber || zeroCopy(ref, msgSizes[i])) {
+                    ref.release();
+                }
+                cached[i] = null;
             }
         }
     }
