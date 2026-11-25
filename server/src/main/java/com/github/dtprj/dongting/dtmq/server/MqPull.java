@@ -60,8 +60,6 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     final long watchTimeoutNanos;
     private final ReqInfo<MqPullReq> reqInfo;
 
-    // a pending pull continues in a fiber if set, otherwise it waits for new data
-    private boolean needFiber;
     boolean done;
     boolean watching;
     boolean ready;
@@ -106,21 +104,11 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
     MqPullRespPacket start() {
         try {
-            if (!tryContinue()) {
-                return null;
-            }
-            MqPullRespPacket resp = runSync();
+            MqPullRespPacket resp = poll(true);
             if (resp != null) {
                 done = true;
-                return resp;
             }
-            mq.activePulls.add(this);
-            if (needFiber) {
-                startFiber();
-            } else {
-                watch();
-            }
-            return null;
+            return resp;
         } catch (Throwable e) {
             finish();
             throw e;
@@ -129,25 +117,34 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
     void resume() {
         try {
-            if (!tryContinue()) {
-                return;
-            }
-            MqPullRespPacket resp = runSync();
+            MqPullRespPacket resp = poll(false);
             if (resp != null) {
                 complete(resp, null);
-            } else if (needFiber) {
-                startFiber();
             }
         } catch (Throwable e) {
             complete(null, e);
         }
     }
 
-    private MqPullRespPacket runSync() {
-        needFiber = false;
-        releaseBuffers();
+    private MqPullRespPacket poll(boolean firstPoll) {
+        if (!tryContinue()) {
+            return null;
+        }
         scanMemory();
-        return readQueueSync();
+        boolean needsDisk = needsIdxRead || (count > 0 && cached[0] == null);
+        if (!needsDisk && !shouldWaitForData()) {
+            encodeResponse();
+            return finishResponse();
+        }
+        if (firstPoll) {
+            mq.activePulls.add(this);
+        }
+        if (needsDisk) {
+            startFiber();
+        } else if (firstPoll) {
+            watch();
+        }
+        return null;
     }
 
     private void startFiber() {
@@ -164,14 +161,14 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             try {
                 for (; i < count; i++) {
                     RefBuffer ref = cached[i];
-                    if (ref != null && !zeroCopy(ref, msgSizes[i])) {
+                    if (ref != null && !zeroCopy(msgSizes[i])) {
                         ref.retain();
                     }
                 }
             } catch (Throwable e) {
                 for (int j = 0; j < i; j++) {
                     RefBuffer ref = cached[j];
-                    if (ref != null && !zeroCopy(ref, msgSizes[j])) {
+                    if (ref != null && !zeroCopy(msgSizes[j])) {
                         ref.release();
                         cached[j] = null;
                     }
@@ -230,7 +227,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             if (!tryContinue()) {
                 return Fiber.frameReturn();
             }
-            // continue from the memory scan done in runSync()
+            // continue from the memory scan done in poll()
             return readQueue();
         }
 
@@ -354,25 +351,13 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 && watchTimeoutNanos - mq.groupConfig.ts.nanoTime > 0;
     }
 
-    private MqPullRespPacket readQueueSync() {
-        if (needsIdxRead || (count > 0 && cached[0] == null)) {
-            needFiber = true;
-            return null;
-        }
-        if (shouldWaitForData()) {
-            return null;
-        }
-        encodeResponse();
-        return finishResponse();
-    }
-
     // soft byte limit: any single item may cross it; collection stops once the total reaches it
     boolean hasCapacity() {
         return count < limit && bytes < bytesLimit;
     }
 
-    private static boolean zeroCopy(RefBuffer ref, int size) {
-        return ref != null && size >= RaftServerConfig.GATHERING_WRITE_THRESHOLD;
+    private static boolean zeroCopy(int size) {
+        return size >= RaftServerConfig.GATHERING_WRITE_THRESHOLD;
     }
 
     void add(long pos, int size, RaftTask task) {
@@ -399,7 +384,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
         if (task != null) {
             RefBuffer ref = Objects.requireNonNull(task.reqData.buffer);
-            if (inFiber || zeroCopy(ref, size)) {
+            if (inFiber || zeroCopy(size)) {
                 ref.retain();
             }
             cached[count] = ref;
@@ -431,7 +416,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         // zero-copy bytes are excluded from the borrowed response buffer size
         int zeroCopyBytes = 0;
         for (int i = diskCount; i < count; i++) {
-            if (zeroCopy(cached[i], msgSizes[i])) {
+            if (zeroCopy(msgSizes[i])) {
                 zeroCopyBytes += msgSizes[i];
             }
         }
@@ -452,7 +437,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             int size = msgSizes[i];
             RefBuffer ref = cached[i];
             ByteBuffer src = ref.getBuffer();
-            if (zeroCopy(ref, size)) {
+            if (zeroCopy(size)) {
                 if (segs == null) {
                     segs = new ArrayList<>(2);
                 }
@@ -548,7 +533,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 if (ref == null) {
                     continue;
                 }
-                if (inFiber || zeroCopy(ref, msgSizes[i])) {
+                if (inFiber || zeroCopy(msgSizes[i])) {
                     ref.release();
                 }
                 cached[i] = null;
