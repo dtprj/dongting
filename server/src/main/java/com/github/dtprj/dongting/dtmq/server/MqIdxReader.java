@@ -226,6 +226,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         MqIdxFile file = queue.getLogFile(seq * MqIdxBlock.ITEM_LEN);
         if (file == null || file.isDeleted()) {
             pos = -1;
+            diskItemSize = 0;
             return Fiber.resume(null, next);
         }
         diskStartSeq = seq & ~((long) MqIdxBlock.BLOCK_MASK);

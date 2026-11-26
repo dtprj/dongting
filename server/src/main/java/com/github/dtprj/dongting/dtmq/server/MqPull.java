@@ -69,7 +69,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     boolean ready;
     boolean inFiber;
 
-    // the starting index could not be resolved from cache
+    // the starting index could not be resolved from cache, so nothing is collected yet
     private boolean needsIdxRead;
     // nextSeq when the scan started, to detect appends during disk reads
     private long scannedNextSeq;
