@@ -121,10 +121,14 @@ final class MqIdxQueue extends FileQueue<MqIdxFile> {
         return pos >>> 5;
     }
 
-    MqIdxBlock getBlock(long seq) {
+    MqIdxBlock findBlock(long seq) {
         if (blocks.getFirst() == null || seq < firstSeqInCache || seq >= nextSeq) {
             return null;
         }
+        return getCachedBlock(seq);
+    }
+
+    MqIdxBlock getCachedBlock(long seq) {
         return blocks.get(blockIndexOf(seq));
     }
 

@@ -69,7 +69,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     boolean ready;
     boolean inFiber;
 
-    // the memory scan stopped at idx items missing from cache, so they must be read from disk
+    // the starting index could not be resolved from cache
     private boolean needsIdxRead;
     // nextSeq when the scan started, to detect appends during disk reads
     private long scannedNextSeq;
@@ -160,7 +160,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         new Fiber("mqPull", mq.groupConfig.fiberGroup, new SlowFrame()).start();
     }
 
-    void pinCached() {
+    private void pinCached() {
         int count = this.count;
         RefBuffer[] cached = this.cached;
         int pinnedEnd = this.pinnedEnd;

@@ -167,7 +167,7 @@ class MqIdxManager {
      */
     long getIdxItemInCache(long queueId, long seq) {
         MqIdxQueue q = queues.get(queueId);
-        MqIdxBlock b = q == null ? null : q.getBlock(seq);
+        MqIdxBlock b = q == null ? null : q.findBlock(seq);
         if (b == null) {
             return -1;
         }
