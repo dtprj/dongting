@@ -255,6 +255,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
         }
         ByteBuffer buf = diskBuffer.getBuffer();
         buf.clear().limit((int) (diskEndSeq - diskStartSeq) * MqIdxBlock.ITEM_LEN);
+        pull.pinCached();
         file.incReaders();
         readingFile = file;
         long offset = diskStartSeq * MqIdxBlock.ITEM_LEN & (queue.getFileSize() - 1);

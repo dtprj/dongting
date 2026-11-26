@@ -41,7 +41,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
-/** Only the I/O slow path runs in a request fiber. */
+/**
+ * Only the I/O slow path runs in a request fiber.
+ */
 public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private static final DtLog log = DtLogs.getLogger(MqPull.class);
 
@@ -73,8 +75,8 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private long[] diskPositions;
     private int[] diskSizes;
     private RefBuffer[] cached;
-    // Copies stay unretained during the sync scan: same raft thread, no suspension, so the tail cache cannot
-    // evict. Zero-copy refs are retained at add, other refs are pinned before a slow fiber.
+    // Non-null entries below pinnedEnd are retained; the rest are borrowed from the tail cache.
+    private int pinnedEnd;
     int count;
     private int bytes;
     private int zeroCopyBytes;
@@ -148,33 +150,24 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     }
 
     private void startFiber() {
-        // before inFiber, so a retain failure rolls back to the sync ownership state
         pinCached();
         inFiber = true;
         new Fiber("mqPull", mq.groupConfig.fiberGroup, new SlowFrame()).start();
     }
 
-    private void pinCached() {
+    void pinCached() {
+        int count = this.count;
         RefBuffer[] cached = this.cached;
-        if (cached != null) {
-            int i = 0;
-            try {
-                for (; i < count; i++) {
-                    RefBuffer ref = cached[i];
-                    if (ref != null && !zeroCopy(ref.actualSize())) {
-                        ref.retain();
-                    }
+        int pinnedEnd = this.pinnedEnd;
+        try {
+            for (; pinnedEnd < count; pinnedEnd++) {
+                RefBuffer ref = cached[pinnedEnd];
+                if (ref != null) {
+                    ref.retain();
                 }
-            } catch (Throwable e) {
-                for (int j = 0; j < i; j++) {
-                    RefBuffer ref = cached[j];
-                    if (ref != null && !zeroCopy(ref.actualSize())) {
-                        ref.release();
-                        cached[j] = null;
-                    }
-                }
-                throw e;
             }
+        } finally {
+            this.pinnedEnd = pinnedEnd;
         }
     }
 
@@ -198,7 +191,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         releaseBuffers();
     }
 
-    /** Raft thread only; does not interrupt in-flight I/O or release its buffers prematurely. */
+    /**
+     * Raft thread only; does not interrupt in-flight I/O or release its buffers prematurely.
+     */
     public void cancel() {
         if (done) {
             return;
@@ -372,15 +367,10 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             this.cached = cached;
         }
         if (task != null) {
-            // idx size == ref.actualSize(), relied on by the size checks on cached refs elsewhere
-            RefBuffer ref = Objects.requireNonNull(task.reqData.buffer);
+            cached[count] = Objects.requireNonNull(task.reqData.buffer);
             if (zeroCopy(size)) {
                 zeroCopyBytes += size;
-                ref.retain();
-            } else if (inFiber) {
-                ref.retain();
             }
-            cached[count] = ref;
         } else {
             if (diskSizes == null) {
                 diskSizes = new int[cached.length];
@@ -439,7 +429,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 } else {
                     dest.put(src.duplicate().clear().limit(size));
                 }
-                if (inFiber) {
+                if (i < pinnedEnd) {
                     ref.release();
                 }
                 cached[i] = null;
@@ -449,6 +439,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             dest.flip();
         } else {
             addSegment(dest, segmentStart, segs);
+            pinCached();
         }
         responseBodySize = bodySize;
         responseSegments = segs;
@@ -472,6 +463,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         MqPullRespPacket result = new MqPullRespPacket(buffer, cached, responseSegments, responseBodySize);
         buffer = null;
         cached = null;
+        pinnedEnd = 0;
         responseSegments = null;
         return result;
     }
@@ -513,19 +505,13 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             buffer.release();
             buffer = null;
         }
-        RefBuffer[] cached = this.cached;
-        if (cached != null) {
-            int count = this.count;
-            for (int i = 0; i < count; i++) {
-                RefBuffer ref = cached[i];
-                if (ref == null) {
-                    continue;
-                }
-                if (inFiber || zeroCopy(ref.actualSize())) {
-                    ref.release();
-                }
-                cached[i] = null;
+        for (int i = 0; i < pinnedEnd; i++) {
+            RefBuffer ref = cached[i];
+            if (ref != null) {
+                ref.release();
             }
         }
+        cached = null;
+        pinnedEnd = 0;
     }
 }
