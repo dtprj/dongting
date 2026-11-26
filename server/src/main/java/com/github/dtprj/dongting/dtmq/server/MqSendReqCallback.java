@@ -137,8 +137,8 @@ final class MqSendReqCallback implements PbCallback<MqSendReqCallback>, DtCleana
         ByteBuffer buf = buffer.getBuffer();
         buf.limit(totalLen);
         buffer.prepareForEncode();
-        buf.position(LogHeader.ITEM_HEADER_SIZE);
         RaftReqData data = new RaftReqData(buffer);
+        buf.position(LogHeader.ITEM_HEADER_SIZE);
         data.type = LogHeader.TYPE_NORMAL;
         data.bodyLen = bodyLen;
         data.bizHeaderLen = headerLen;
@@ -156,7 +156,7 @@ final class MqSendReqCallback implements PbCallback<MqSendReqCallback>, DtCleana
         if (buf.position() != LogHeader.computeTotalLen(headerLen, bodyLen)) {
             throw new CodecException("message content does not match declared sizes");
         }
-        buf.flip();
+        data.reset();
         return this;
     }
 

@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author huangli
  */
 public class AppendReqWritePacketTest {
+    private static final int PREFIX = 7;
 
     @Test
     public void testEncode() {
@@ -292,14 +293,13 @@ public class AppendReqWritePacketTest {
     private RaftTask buildLog(int bizHeaderLen, int bodyLen, boolean useDirect, int index) {
         byte[] bizHeader = randomBytes(bizHeaderLen);
         byte[] bizBody = randomBytes(bodyLen);
-        RaftReqData reqData = useDirect
-                ? RaftTaskTest.buildTestReqDataDirect(LogHeader.TYPE_NORMAL, 1, bizHeader, bizBody)
-                : RaftTaskTest.buildTestReqData(LogHeader.TYPE_NORMAL, 1, bizHeader, bizBody);
+        RaftReqData reqData = RaftTaskTest.buildTestReqData(LogHeader.TYPE_NORMAL, 1, bizHeader, bizBody,
+                useDirect, PREFIX);
         reqData.term = 4;
         reqData.prevLogTerm = 3;
         reqData.index = index;
         reqData.timestamp = System.currentTimeMillis();
-        LogHeader.writeAndComputeCrc(reqData, new java.util.zip.CRC32C(), reqData.buffer.getBuffer(), 0);
+        LogHeader.writeAndComputeCrc(reqData, new java.util.zip.CRC32C(), reqData.buffer.getBuffer());
         return new RaftTask(reqData, null, null, false);
     }
 

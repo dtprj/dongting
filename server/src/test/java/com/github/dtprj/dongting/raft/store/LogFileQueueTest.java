@@ -52,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @SuppressWarnings("SameParameterValue")
 public class LogFileQueueTest extends BaseFiberTest {
+    private static final int PREFIX = 7;
+
     private LogFileQueue logFileQueue;
     private File dir;
     private RaftGroupConfigEx config;
@@ -188,13 +190,12 @@ public class LogFileQueueTest extends BaseFiberTest {
             bizBody[i] = (byte) i;
         }
 
-        RaftReqData reqData = direct ? RaftTaskTest.buildTestReqDataDirect(type, 2, bizHeader, bizBody)
-                : RaftTaskTest.buildTestReqData(type, 2, bizHeader, bizBody);
+        RaftReqData reqData = RaftTaskTest.buildTestReqData(type, 2, bizHeader, bizBody, direct, PREFIX);
         reqData.term = term;
         reqData.prevLogTerm = prevTerm;
         reqData.index = index;
         reqData.timestamp = config.ts.wallClockMillis;
-        LogHeader.writeAndComputeCrc(reqData, new CRC32C(), reqData.buffer.getBuffer(), 0);
+        LogHeader.writeAndComputeCrc(reqData, new CRC32C(), reqData.buffer.getBuffer());
 
         return new RaftTask(reqData, null, null, false);
     }

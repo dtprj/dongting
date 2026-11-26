@@ -183,7 +183,7 @@ class MqPullTest extends BaseFiberTest {
         rd.term = 1;
         rd.prevLogTerm = rd.index == 1 ? 0 : 1;
         rd.bizKey = queueId;
-        LogHeader.writeAndComputeCrc(rd, new CRC32C(), rd.buffer.getBuffer(), prefix);
+        LogHeader.writeAndComputeCrc(rd, new CRC32C(), rd.buffer.getBuffer());
         RaftTask task = new RaftTask(rd, null, null, false);
         items.add(task);
         return task;

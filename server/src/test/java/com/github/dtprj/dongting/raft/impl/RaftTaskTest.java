@@ -141,7 +141,7 @@ public class RaftTaskTest {
         return buildTestReqData(type, bizType, bizHeader, bizBody, true, 0);
     }
 
-    // the item occupies [prefix, prefix + totalLen)
+    // the item occupies [prefix, prefix + totalLen); the heap buffer is sliced, so arrayOffset() != 0
     public static RaftReqData buildTestReqData(int type, int bizType, byte[] bizHeader, byte[] bizBody,
                                                boolean useDirect, int prefix) {
         int bizHeaderLen = (bizHeader == null) ? 0 : bizHeader.length;
@@ -158,7 +158,9 @@ public class RaftTaskTest {
             refBuffer = pool.borrow(false, capacity);
             buf = refBuffer.getBuffer();
         } else {
-            buf = ByteBuffer.allocate(capacity);
+            ByteBuffer big = ByteBuffer.allocate(capacity + 8);
+            big.position(8);
+            buf = big.slice();
             refBuffer = RefBuffer.wrap(buf);
         }
 
@@ -189,7 +191,6 @@ public class RaftTaskTest {
         data.timestamp = System.currentTimeMillis();
         CRC32C crc = new CRC32C();
         LogHeader.writeAndComputeCrc(data, crc, buf);
-        buf.position(prefix);
         return data;
     }
 

@@ -798,7 +798,7 @@ public class DefaultRaftLogTest extends BaseFiberTest {
                 rd.prevLogTerm = li.reqData.prevLogTerm;
                 rd.index = li.reqData.index;
                 rd.timestamp = li.reqData.timestamp;
-                LogHeader.writeAndComputeCrc(rd, new java.util.zip.CRC32C(), rd.buffer.getBuffer(), 0);
+                LogHeader.writeAndComputeCrc(rd, new java.util.zip.CRC32C(), rd.buffer.getBuffer());
                 RaftTask t = new RaftTask(rd, null, null, false);
                 tailCache.put(li.reqData.index, t);
             }

@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.Encodable;
 import com.github.dtprj.dongting.codec.EncodeContext;
 import com.github.dtprj.dongting.common.DtBugException;
+import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.store.LogHeader;
 
@@ -31,9 +32,10 @@ import java.util.zip.CRC32C;
  */
 public class RaftReqData {
 
-    // item is [position, limit); readers must not move the cursor; reset()/prepareReadBiz*() assume a zero start
+    // item is [itemStart, itemStart + totalLen); prepareReadBiz*() move the cursor, call reset() after use
     public final RefBuffer buffer;
     public final int totalLen;
+    private final int itemStart;
 
     public int bizHeaderLen;
     public int bodyLen;
@@ -45,9 +47,12 @@ public class RaftReqData {
     public long bizKey;
     public long timestamp;
 
+    /** the cursor must already delimit the item [position, limit); call prepareForEncode() after positioning */
     public RaftReqData(RefBuffer fullBuffer) {
         this.buffer = fullBuffer;
         this.totalLen = fullBuffer.actualSize();
+        this.itemStart = fullBuffer.getBuffer().position();
+        checkRange();
     }
 
     /**
@@ -59,6 +64,10 @@ public class RaftReqData {
     public RaftReqData(LogHeader header, RefBuffer fullBuffer) {
         this.buffer = fullBuffer;
         this.totalLen = fullBuffer == null ? header.totalLen : fullBuffer.actualSize();
+        this.itemStart = fullBuffer == null ? 0 : fullBuffer.getBuffer().position();
+        if (fullBuffer != null) {
+            checkRange();
+        }
         this.bizHeaderLen = header.bizHeaderLen;
         this.bodyLen = header.bodyLen;
         this.type = header.type;
@@ -74,10 +83,7 @@ public class RaftReqData {
         if (bizHeaderLen == 0) {
             return null;
         }
-        ByteBuffer buf = buffer.getBuffer();
-        buf.limit(LogHeader.ITEM_HEADER_SIZE + bizHeaderLen);
-        buf.position(LogHeader.ITEM_HEADER_SIZE);
-        return buf;
+        return range(LogHeader.ITEM_HEADER_SIZE, LogHeader.ITEM_HEADER_SIZE + bizHeaderLen);
     }
 
     public ByteBuffer prepareReadBizBody() {
@@ -86,16 +92,39 @@ public class RaftReqData {
         }
         int start = LogHeader.ITEM_HEADER_SIZE
                 + (bizHeaderLen > 0 ? bizHeaderLen + 4 : 0);
-        ByteBuffer buf = buffer.getBuffer();
-        buf.limit(start + bodyLen);
-        buf.position(start);
-        return buf;
+        return range(start, start + bodyLen);
     }
 
     public void reset() {
+        range(0, totalLen);
+    }
+
+    /** the cursor must delimit the item, call it before slicing or reading the whole item */
+    public ByteBuffer itemBuffer() {
         ByteBuffer buf = buffer.getBuffer();
-        buf.position(0);
-        buf.limit(totalLen);
+        int remaining = buf.remaining();
+        if (remaining != totalLen) {
+            BugLog.logAndThrow("item must be [position, limit): remaining="
+                    + remaining + ", totalLen=" + totalLen + ", index=" + index);
+        }
+        return buf;
+    }
+
+    // [start, end) relative to the item start
+    private ByteBuffer range(int start, int end) {
+        ByteBuffer buf = buffer.getBuffer();
+        return buf.limit(itemStart + end).position(itemStart + start);
+    }
+
+    private void checkRange() {
+        if (totalLen < LogHeader.ITEM_HEADER_SIZE) {
+            throw new IllegalArgumentException("item must contain the log header: totalLen=" + totalLen);
+        }
+        int remaining = buffer.getBuffer().remaining();
+        if (remaining != totalLen) {
+            throw new IllegalArgumentException("item must be [position, limit): remaining="
+                    + remaining + ", totalLen=" + totalLen);
+        }
     }
 
     private static void checkBizType(int bizType) {

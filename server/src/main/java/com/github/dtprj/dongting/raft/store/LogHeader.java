@@ -140,22 +140,14 @@ public class LogHeader {
         buffer.position(oldPos);
     }
 
+    // write at the current position, the cursor is not moved
     public static void writeAndComputeCrc(RaftReqData data, CRC32C crc32c, ByteBuffer buffer) {
         int start = buffer.position();
         writeFields(data, buffer);
         crc32c.reset();
         RaftUtil.updateCrc(crc32c, buffer, start, ITEM_HEADER_SIZE - 4);
         buffer.putInt((int) crc32c.getValue());
-    }
-
-    public static void writeAndComputeCrc(RaftReqData data, CRC32C crc32c, ByteBuffer buffer, int offset) {
-        int oldPos = buffer.position();
-        int oldLimit = buffer.limit();
-        buffer.position(offset);
-        buffer.limit(offset + ITEM_HEADER_SIZE);
-        writeAndComputeCrc(data, crc32c, buffer);
-        buffer.limit(oldLimit);
-        buffer.position(oldPos);
+        buffer.position(start);
     }
 
     private static void writeFields(RaftReqData data, ByteBuffer buf) {

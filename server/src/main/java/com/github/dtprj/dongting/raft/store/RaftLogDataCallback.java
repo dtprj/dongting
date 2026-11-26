@@ -233,7 +233,7 @@ public class RaftLogDataCallback implements DecoderCallback<Void> {
         fullRefBuffer.prepareForEncode();
         RaftReqData reqData = new RaftReqData(fullRefBuffer);
         LogHeader.readFields(fullBuffer, reqData);
-        fullBuffer.position(0);
+        reqData.reset();
         totalParsedBytes += totalLen;
         logs.add(new RaftTask(reqData, null, null, reqData.type == LogHeader.TYPE_LOG_READ));
         reset();

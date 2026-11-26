@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.buf.Buffers;
 import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.Encodable;
 import com.github.dtprj.dongting.codec.EncodeContext;
+import com.github.dtprj.dongting.raft.impl.RaftTaskTest;
 import com.github.dtprj.dongting.raft.store.LogHeader;
 import org.junit.jupiter.api.Test;
 
@@ -134,9 +135,9 @@ class RaftReqDataTest {
         byte[] readBack = new byte[payload.length];
         bizBuf.get(readBack);
         assertArrayEquals(payload, readBack);
+        data.reset();
 
         // verify CRC is stored after body (4 bytes CRC after body)
-        data.reset();
         ByteBuffer fullBuf = data.buffer.getBuffer();
         int bodyEnd = LogHeader.ITEM_HEADER_SIZE + payload.length;
         fullBuf.position(bodyEnd);
@@ -181,6 +182,7 @@ class RaftReqDataTest {
         byte[] readBack = new byte[payload.length];
         bizBuf.get(readBack);
         assertArrayEquals(payload, readBack);
+        data.reset();
         data.release();
     }
 
@@ -218,6 +220,7 @@ class RaftReqDataTest {
         byte[] readBack = new byte[payload.length];
         bizBuf.get(readBack);
         assertArrayEquals(payload, readBack);
+        data.reset();
         data.release();
     }
 
@@ -239,6 +242,7 @@ class RaftReqDataTest {
         byte[] readBack = new byte[payload.length];
         bizBuf.get(readBack);
         assertArrayEquals(payload, readBack);
+        data.reset();
         data.release();
     }
 
@@ -262,7 +266,6 @@ class RaftReqDataTest {
         RaftReqData data = RaftReqData.build(null, TYPE, BIZ_TYPE, body);
 
         // Read back body + CRC and verify
-        data.reset();
         ByteBuffer fullBuf = data.buffer.getBuffer();
         int bodyStart = LogHeader.ITEM_HEADER_SIZE;
         int bodyEnd = bodyStart + payload.length;
@@ -282,5 +285,36 @@ class RaftReqDataTest {
         assertEquals((int) crc.getValue(), storedCrc);
 
         data.release();
+    }
+
+    @Test
+    void testNonZeroPosition() {
+        int headerLen = 3;
+        int bodyLen = 300;
+        byte[] header = new byte[headerLen];
+        byte[] body = new byte[bodyLen];
+        for (int i = 0; i < bodyLen; i++) {
+            body[i] = (byte) i;
+            if (i < headerLen) {
+                header[i] = (byte) i;
+            }
+        }
+        int prefix = 5;
+        for (boolean direct : new boolean[]{false, true}) {
+            RaftReqData data = RaftTaskTest.buildTestReqData(TYPE, 5, header, body, direct, prefix);
+            RaftTaskTest.assertData(data, headerLen, bodyLen);
+            ByteBuffer buf = data.buffer.getBuffer();
+            assertEquals(prefix, buf.position());
+            assertEquals(prefix + data.totalLen, buf.limit());
+            data.release();
+        }
+    }
+
+    @Test
+    void testRejectRangeMismatch() {
+        ByteBuffer buf = ByteBuffer.allocate(100);
+        RefBuffer ref = RefBuffer.wrap(buf);
+        buf.position(10);
+        assertThrows(IllegalArgumentException.class, () -> new RaftReqData(ref));
     }
 }

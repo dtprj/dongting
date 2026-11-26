@@ -134,36 +134,34 @@ public class AppendProcessor extends RaftSequenceProcessor<Object> {
         for (int len = logs.size(), i = 0; i < len; i++) {
             RaftTask li = logs.get(i);
             RaftReqData rd = li.reqData;
-            li.bizHeader = decode(true, codecFactory, decoder, context, rd.prepareReadBizHeader(), rd);
-            rd.reset();
-            li.bizBody = decode(false, codecFactory, decoder, context, rd.prepareReadBizBody(), rd);
-            rd.reset();
+            li.bizHeader = decode(true, codecFactory, decoder, context, rd);
+            li.bizBody = decode(false, codecFactory, decoder, context, rd);
         }
         return false;
     }
 
     private Object decode(boolean header, RaftCodecFactory codecFactory, Decoder decoder,
-                          DecodeContext context, ByteBuffer rb, RaftReqData rd) {
+                          DecodeContext context, RaftReqData rd) {
+        ByteBuffer rb = header ? rd.prepareReadBizHeader() : rd.prepareReadBizBody();
         if (rb == null) {
             return null;
         }
-        if (rd.type != LogHeader.TYPE_NORMAL) {
-            byte[] b = new byte[rb.remaining()];
-            rb.get(b);
-            rb.rewind();
-            return b;
-        }
-        DecoderCallback<?> c = header
-                ? codecFactory.createHeaderCallback(rd.bizType, context)
-                : codecFactory.createBodyCallback(rd.bizType, context);
-        if (c == null) {
-            return null;
-        }
         try {
+            if (rd.type != LogHeader.TYPE_NORMAL) {
+                byte[] b = new byte[rb.remaining()];
+                rb.get(b);
+                return b;
+            }
+            DecoderCallback<?> c = header
+                    ? codecFactory.createHeaderCallback(rd.bizType, context)
+                    : codecFactory.createBodyCallback(rd.bizType, context);
+            if (c == null) {
+                return null;
+            }
             decoder.prepareNext(context, c);
             return decoder.decode(rb, rb.remaining(), 0);
         } finally {
-            rb.rewind();
+            rd.reset();
             context.reset(decoder);
         }
     }

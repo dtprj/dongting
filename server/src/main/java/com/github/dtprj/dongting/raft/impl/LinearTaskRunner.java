@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.raft.impl;
 
+import com.github.dtprj.dongting.common.DtBugException;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.FlowControlException;
 import com.github.dtprj.dongting.common.PerfCallback;
@@ -25,6 +26,7 @@ import com.github.dtprj.dongting.fiber.FiberChannel;
 import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.fiber.SimpleFrame;
+import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.CmdCodes;
@@ -197,8 +199,8 @@ public class LinearTaskRunner {
             rd.prevLogTerm = prevTerm;
             rd.index = newIndex;
             rd.timestamp = ts.wallClockMillis;
-            // bizHeaderLen, bodyLen, totalLen already set in RaftReqData.build()
-            LogHeader.writeAndComputeCrc(rd, crc32c, rd.buffer.getBuffer(), 0);
+            // the buffer cursor is at the item start
+            LogHeader.writeAndComputeCrc(rd, crc32c, rd.buffer.getBuffer());
             rt.init(ts.nanoTime);
             prevTerm = currentTerm;
 
@@ -215,11 +217,17 @@ public class LinearTaskRunner {
             return new RaftTimeoutException("timeout " + rt.deadline.getTimeout(TimeUnit.MILLISECONDS) + "ms");
         }
         rt.deadline = null;
-        if (rt.reqData.totalLen > groupConfig.maxLogItemSize) {
-            return new NetCodeException(CmdCodes.CLIENT_ERROR, "log item too large: "
-                    + rt.reqData.totalLen + ", max=" + groupConfig.maxLogItemSize, null);
+        RaftReqData rd = rt.reqData;
+        int remaining = rd.buffer == null ? -1 : rd.buffer.getBuffer().remaining();
+        if (remaining != rd.totalLen) {
+            BugLog.log("bad item buffer: remaining={}, totalLen={}", remaining, rd.totalLen);
+            return new DtBugException("item must be [position, limit)");
         }
-        if (rt.reqData.type == LogHeader.TYPE_NORMAL || rt.reqData.type == LogHeader.TYPE_LOG_READ) {
+        if (rd.totalLen > groupConfig.maxLogItemSize) {
+            return new NetCodeException(CmdCodes.CLIENT_ERROR, "log item too large: "
+                    + rd.totalLen + ", max=" + groupConfig.maxLogItemSize, null);
+        }
+        if (rd.type == LogHeader.TYPE_NORMAL || rd.type == LogHeader.TYPE_LOG_READ) {
             if (raftStatus.tailCache.pendingCount >= groupConfig.maxPendingTasks) {
                 log.warn("reject task, pendingRequests={}, maxPendingRaftTasks={}",
                         raftStatus.tailCache.pendingCount, groupConfig.maxPendingTasks);

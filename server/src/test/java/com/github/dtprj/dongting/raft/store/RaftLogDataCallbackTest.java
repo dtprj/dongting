@@ -187,7 +187,6 @@ class RaftLogDataCallbackTest {
         byte[] bodyBytes = bodyLen > 0 ? createTestData(bodyLen) : null;
         RaftReqData reqData = RaftTaskTest.buildTestReqData(LogHeader.TYPE_NORMAL, 5,
                 headerBytes, bodyBytes);
-        reqData.reset();
         ByteBuffer encoded = reqData.buffer.getBuffer().duplicate();
 
         ArrayList<RaftTask> results = new ArrayList<>();
@@ -206,7 +205,6 @@ class RaftLogDataCallbackTest {
         byte[] bodyBytes = bodyLen > 0 ? createTestData(bodyLen) : null;
         RaftReqData reqData = RaftTaskTest.buildTestReqData(LogHeader.TYPE_NORMAL, 5,
                 headerBytes, bodyBytes);
-        reqData.reset();
         ByteBuffer encoded = reqData.buffer.getBuffer().duplicate();
 
         ArrayList<RaftTask> results = new ArrayList<>();

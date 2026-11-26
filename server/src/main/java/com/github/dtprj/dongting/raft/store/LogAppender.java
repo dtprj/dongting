@@ -288,13 +288,14 @@ class LogAppender {
         }
 
         private void appendDirectBuffer(RaftTask src, MainLogFile file) {
+            ByteBuffer b = src.reqData.itemBuffer();
             if (gatherBufs == null) {
                 gatherBufs = new ArrayList<>();
             }
             flushCopiedSegment();
             // no need to retain the reqData buffer, tail cache does not evict
             // items that are not written (applied) yet
-            gatherBufs.add(src.reqData.buffer.getBuffer().slice());
+            gatherBufs.add(b.slice());
             if (gatherBufs.size() >= RaftServerConfig.MAX_GATHER_BUF_COUNT) {
                 doWrite(file);
             }

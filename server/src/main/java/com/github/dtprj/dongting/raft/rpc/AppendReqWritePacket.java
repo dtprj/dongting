@@ -123,7 +123,7 @@ public class AppendReqWritePacket extends PreEncodedWritePacket {
                     }
                     if (currentItem.reqData.totalLen >= RaftServerConfig.GATHERING_WRITE_THRESHOLD) {
                         // slice for independent position, since the same reqData may be sent to multiple followers
-                        preEncodedBuffer = currentItem.reqData.buffer.getBuffer().slice();
+                        preEncodedBuffer = currentItem.reqData.itemBuffer().slice();
                         encodeLogIndex++;
                         return false;
                     }
