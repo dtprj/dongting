@@ -31,6 +31,7 @@ import java.util.zip.CRC32C;
  */
 public class RaftReqData {
 
+    // item is [position, limit); readers must not move the cursor; reset()/prepareReadBiz*() assume a zero start
     public final RefBuffer buffer;
     public final int totalLen;
 

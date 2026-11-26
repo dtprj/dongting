@@ -68,7 +68,6 @@ import java.util.function.Supplier;
 import java.util.zip.CRC32C;
 
 import static com.github.dtprj.dongting.raft.impl.RaftTaskTest.buildTestReqData;
-import static com.github.dtprj.dongting.raft.impl.RaftTaskTest.buildTestReqDataDirect;
 import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -171,17 +170,20 @@ class MqPullTest extends BaseFiberTest {
     }
 
     private RaftTask item(long queueId, int totalLen) {
+        return item(queueId, totalLen, 0);
+    }
+
+    private RaftTask item(long queueId, int totalLen, int prefix) {
         byte[] header = {1, 2, 3, 4};
         byte[] body = new byte[totalLen - LogHeader.computeTotalLen(header.length, 0) - 4];
         Arrays.fill(body, (byte) (items.size() + 1));
-        RaftReqData rd = totalLen >= RaftServerConfig.GATHERING_WRITE_THRESHOLD
-                ? buildTestReqDataDirect(LogHeader.TYPE_NORMAL, 2, header, body)
-                : buildTestReqData(LogHeader.TYPE_NORMAL, 2, header, body);
+        RaftReqData rd = buildTestReqData(LogHeader.TYPE_NORMAL, 2, header, body,
+                totalLen >= RaftServerConfig.GATHERING_WRITE_THRESHOLD, prefix);
         rd.index = items.size() + 1;
         rd.term = 1;
         rd.prevLogTerm = rd.index == 1 ? 0 : 1;
         rd.bizKey = queueId;
-        LogHeader.writeAndComputeCrc(rd, new CRC32C(), rd.buffer.getBuffer(), 0);
+        LogHeader.writeAndComputeCrc(rd, new CRC32C(), rd.buffer.getBuffer(), prefix);
         RaftTask task = new RaftTask(rd, null, null, false);
         items.add(task);
         return task;
@@ -308,11 +310,10 @@ class MqPullTest extends BaseFiberTest {
             ByteBuffer actual = p.decoded.getRecords().asReadOnlyByteBuffer();
             for (RaftTask task : expected) {
                 ByteBuffer record = task.reqData.buffer.getBuffer().duplicate();
-                record.clear().limit(task.reqData.totalLen);
                 ByteBuffer part = actual.slice();
-                part.limit(record.remaining());
+                part.limit(task.reqData.totalLen);
                 assertEquals(record, part, "raw record at raft index " + task.reqData.index);
-                actual.position(actual.position() + record.remaining());
+                actual.position(actual.position() + task.reqData.totalLen);
             }
             assertFalse(actual.hasRemaining());
         } finally {
@@ -387,8 +388,9 @@ class MqPullTest extends BaseFiberTest {
         append(a, b);
         doInFiber(() -> rs.tailCache.cleanAll());
         int threshold = RaftServerConfig.GATHERING_WRITE_THRESHOLD;
-        RaftTask small = item(1, threshold - 1);
-        RaftTask large = item(1, threshold);
+        int prefix = 3;
+        RaftTask small = item(1, threshold - 1, prefix);
+        RaftTask large = item(1, threshold, prefix);
         RaftTask last = item(1, threshold + 1);
         append(small, large, last);
         beforeLogRead = () -> {
@@ -399,14 +401,13 @@ class MqPullTest extends BaseFiberTest {
                 assertFalse(task.reqData.buffer.isReleased());
             }
         };
-        ByteBuffer source = large.reqData.buffer.getBuffer();
-        source.position(3).limit(7);
+        ByteBuffer smallSource = small.reqData.buffer.getBuffer();
         Pull mixed = pull(1, 0, 10, 65536, 0);
         assertRecords(mixed, a, small, large, last);
         assertQueue(mixed, 1, 0, 4, false);
         assertEquals(1, logReadCount);
-        assertEquals(3, source.position());
-        assertEquals(7, source.limit());
+        assertEquals(prefix, smallSource.position());
+        assertEquals(prefix + threshold - 1, smallSource.limit());
         assertTrue(large.reqData.buffer.isReleased());
         assertTrue(last.reqData.buffer.isReleased());
         assertClean();

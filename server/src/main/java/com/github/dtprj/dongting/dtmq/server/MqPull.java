@@ -413,21 +413,21 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         int segmentStart = 0;
         for (int i = diskCount; i < count; i++) {
             RefBuffer ref = cached[i];
-            int size = ref.actualSize();
             ByteBuffer src = ref.getBuffer();
+            int size = src.remaining();
+            // Replication and log write share the source cursor; leave it unchanged.
             if (zeroCopy(size)) {
                 if (segs == null) {
                     segs = new ArrayList<>(2);
                 }
                 addSegment(dest, segmentStart, segs);
                 segmentStart = dest.position();
-                segs.add(src.duplicate().clear().limit(size));
+                segs.add(src.slice());
             } else {
-                // Apply and replication share the source cursor; leave it unchanged.
                 if (src.hasArray()) {
-                    dest.put(src.array(), src.arrayOffset(), size);
+                    dest.put(src.array(), src.arrayOffset() + src.position(), size);
                 } else {
-                    dest.put(src.duplicate().clear().limit(size));
+                    dest.put(src.duplicate());
                 }
                 if (i < pinnedEnd) {
                     ref.release();

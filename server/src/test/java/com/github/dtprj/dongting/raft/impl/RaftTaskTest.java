@@ -134,37 +134,39 @@ public class RaftTaskTest {
     }
 
     public static RaftReqData buildTestReqData(int type, int bizType, byte[] bizHeader, byte[] bizBody) {
-        return buildTestReqData(type, bizType, bizHeader, bizBody, false);
+        return buildTestReqData(type, bizType, bizHeader, bizBody, false, 0);
     }
 
     public static RaftReqData buildTestReqDataDirect(int type, int bizType, byte[] bizHeader, byte[] bizBody) {
-        return buildTestReqData(type, bizType, bizHeader, bizBody, true);
+        return buildTestReqData(type, bizType, bizHeader, bizBody, true, 0);
     }
 
-    private static RaftReqData buildTestReqData(int type, int bizType, byte[] bizHeader, byte[] bizBody,
-                                                boolean useDirect) {
+    // the item occupies [prefix, prefix + totalLen)
+    public static RaftReqData buildTestReqData(int type, int bizType, byte[] bizHeader, byte[] bizBody,
+                                               boolean useDirect, int prefix) {
         int bizHeaderLen = (bizHeader == null) ? 0 : bizHeader.length;
         int bodyLen = (bizBody == null) ? 0 : bizBody.length;
         int totalLen = LogHeader.computeTotalLen(bizHeaderLen, bodyLen);
+        int capacity = prefix + totalLen;
 
         ByteBuffer buf;
         RefBuffer refBuffer;
         if (useDirect) {
             SimpleByteBufferPoolConfig poolConfig = new SimpleByteBufferPoolConfig(
-                    true, totalLen, new int[]{totalLen + 1}, new int[]{0}, new int[]{1});
+                    true, capacity, new int[]{capacity}, new int[]{0}, new int[]{1});
             SimpleByteBufferPool pool = new SimpleByteBufferPool(poolConfig);
-            refBuffer = pool.borrow(false, totalLen);
+            refBuffer = pool.borrow(false, capacity);
             buf = refBuffer.getBuffer();
         } else {
-            buf = ByteBuffer.allocate(totalLen);
+            buf = ByteBuffer.allocate(capacity);
             refBuffer = RefBuffer.wrap(buf);
         }
 
-        buf.position(LogHeader.ITEM_HEADER_SIZE);
+        buf.position(prefix + LogHeader.ITEM_HEADER_SIZE).limit(capacity);
         if (bizHeaderLen > 0) {
             buf.put(bizHeader);
             CRC32C crc = new CRC32C();
-            updateCrc(crc, buf, LogHeader.ITEM_HEADER_SIZE, bizHeaderLen);
+            updateCrc(crc, buf, prefix + LogHeader.ITEM_HEADER_SIZE, bizHeaderLen);
             buf.putInt((int) crc.getValue());
         }
         if (bodyLen > 0) {
@@ -174,7 +176,7 @@ public class RaftTaskTest {
             updateCrc(crc, buf, bodyStart, bodyLen);
             buf.putInt((int) crc.getValue());
         }
-        buf.flip();
+        buf.position(prefix);
         refBuffer.prepareForEncode();
         RaftReqData data = new RaftReqData(refBuffer);
         data.type = type;
@@ -187,8 +189,7 @@ public class RaftTaskTest {
         data.timestamp = System.currentTimeMillis();
         CRC32C crc = new CRC32C();
         LogHeader.writeAndComputeCrc(data, crc, buf);
-        buf.position(0);
-        buf.limit(totalLen);
+        buf.position(prefix);
         return data;
     }
 
