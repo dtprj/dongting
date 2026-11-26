@@ -48,6 +48,8 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     private static final DtLog log = DtLogs.getLogger(MqPull.class);
 
     final DtMQ mq;
+    // bound at creation: install replaces mq.manager, and a pull must never mix two managers
+    final MqIdxManager manager;
     final long queueId;
     final long requestedSeq;
     long fromSeq;
@@ -67,7 +69,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     boolean ready;
     boolean inFiber;
 
+    // the memory scan stopped at idx items missing from cache, so they must be read from disk
     private boolean needsIdxRead;
+    // nextSeq when the scan started, to detect appends during disk reads
     private long scannedNextSeq;
 
     private boolean cancelled;
@@ -87,6 +91,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
     MqPull(DtMQ mq, ReqInfo<MqPullReq> reqInfo) {
         MqPullReq req = reqInfo.reqFrame.getBody();
         this.mq = mq;
+        this.manager = Objects.requireNonNull(mq.manager);
         this.reqInfo = reqInfo;
         this.channel = reqInfo.reqContext.getDtChannel();
         this.limit = Math.min(req.limit, mq.serverConfig.maxPullLimit);
@@ -232,13 +237,15 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             return readQueue();
         }
 
+        // the scan is stale: drop its result and scan again from memory
         private FrameCallResult restartScan() {
             return Fiber.resume(null, this::rescan);
         }
 
         private FrameCallResult readQueue() {
             if (needsIdxRead) {
-                return Fiber.call(new MqIdxReader(MqPull.this, mq.manager.queues.get(queueId)), this::afterIdxRead);
+                // needsIdxRead implies the queue exists, and queues are never removed from a manager
+                return Fiber.call(new MqIdxReader(MqPull.this, manager.queues.get(queueId)), this::afterIdxRead);
             }
             return afterIdxRead(true);
         }
@@ -253,8 +260,8 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             if (!shouldWaitForData()) {
                 return prepareResponse();
             }
-            MqIdxQueue queue = mq.manager.queues.get(queueId);
-            if ((queue == null ? 0 : queue.nextSeq) != scannedNextSeq) {
+            // appends during the disk read can't signal a pull that is not watching yet
+            if (currentNextSeq() != scannedNextSeq) {
                 return restartScan();
             }
             watch();
@@ -302,10 +309,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             return channelClosed || gc.fiberGroup.shareStatusSource.getShareStatus(true).shouldStop;
         }
         RaftStatusImpl rs = mq.raftStatus;
-        MqIdxManager m = mq.manager;
-        // the manager is swapped only inside DtMQ.startInstall(), which sets installing first
+        // installing also covers pulls created during an install, which bind the unclosed new manager
         return channelClosed || cancelled || rs.isShouldStop() || rs.installSnapshot || mq.installing
-                || m == null || m.markClose;
+                || manager.markClose;
     }
 
     // Raft thread, only before or after I/O: expiration finishes the pull without a response.
@@ -337,9 +343,15 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         zeroCopyBytes = 0;
         truncated = false;
         resetPos = Long.MAX_VALUE;
-        MqIdxQueue queue = mq.manager.queues.get(queueId);
+        MqIdxQueue queue = manager.queues.get(queueId);
         scannedNextSeq = queue == null ? 0 : queue.nextSeq;
         needsIdxRead = queue != null && requestedSeq < scannedNextSeq && !MqIdxReader.scanMemory(this, queue);
+    }
+
+    // nextSeq of the queue, 0 when it is absent or empty
+    private long currentNextSeq() {
+        MqIdxQueue queue = manager.queues.get(queueId);
+        return queue == null ? 0 : queue.nextSeq;
     }
 
     private boolean shouldWaitForData() {
@@ -456,7 +468,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
 
     private boolean resetPositionInvalid() {
         return truncated && (resetPos < mq.raftLog.seekFloor()
-                || (resetPos == Long.MAX_VALUE && mq.manager.queues.get(queueId).nextSeq > fromSeq));
+                || (resetPos == Long.MAX_VALUE && currentNextSeq() > fromSeq));
     }
 
     private MqPullRespPacket finishResponse() {

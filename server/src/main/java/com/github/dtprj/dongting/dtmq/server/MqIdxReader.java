@@ -70,7 +70,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
 
     // Returns true when no disk index read is needed.
     static boolean scanMemory(MqPull pull, MqIdxQueue queue) {
-        MqIdxManager mgr = pull.mq.manager;
+        MqIdxManager mgr = pull.manager;
         RaftStatusImpl rs = pull.mq.raftStatus;
         long endSeq = queue.nextSeq;
         long seq = pull.requestedSeq;
@@ -117,7 +117,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
 
     /** Same predicate as the seek below: the first seq with pos >= seekFloor. */
     private static long findStartInMemory(MqPull pull, MqIdxQueue queue, long endSeq) {
-        MqIdxManager mgr = pull.mq.manager;
+        MqIdxManager mgr = pull.manager;
         long minPos = pull.mq.raftLog.seekFloor();
         long low = queue.firstAvailableSeq();
         long high = endSeq;
@@ -221,7 +221,7 @@ final class MqIdxReader extends FiberFrame<Boolean> {
     }
 
     private boolean loadCachedItem() {
-        MqIdxManager mgr = pull.mq.manager;
+        MqIdxManager mgr = pull.manager;
         MqIdxBlock b = queue.getBlock(seq);
         long cachedPos = b == null ? -1 : mgr.getIdxItemInBlock(b, seq);
         if (cachedPos >= 0) {
