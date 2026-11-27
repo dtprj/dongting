@@ -34,6 +34,7 @@ message MqPullReq {
   int32 limit = 4;
   int32 bytes_limit = 5; // raw log byte hint (no metadata); any single record may cross it, collection stops once reached
   int64 wait_millis = 6; // 0 disables long polling
+  bool leader_only = 7; // true: linearizable, served by leader with lease check; false: read local applied state, may be stale
 }
 
 message MqPullResp {

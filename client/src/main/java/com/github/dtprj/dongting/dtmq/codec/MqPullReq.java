@@ -31,6 +31,7 @@ public class MqPullReq implements Encodable {
     public static final int IDX_LIMIT = 4;
     public static final int IDX_BYTES_LIMIT = 5;
     public static final int IDX_WAIT_MILLIS = 6;
+    public static final int IDX_LEADER_ONLY = 7;
 
     public int groupId;
     // 1-based; 0 is reserved
@@ -42,6 +43,9 @@ public class MqPullReq implements Encodable {
     public int bytesLimit;
     // 0 disables long polling
     public long waitMillis;
+    // true: linearizable, served by leader with lease check (follower answers NOT_RAFT_LEADER);
+    // false: read local applied state, may be stale
+    public boolean leaderOnly;
 
     private int encodeSize;
 
@@ -65,7 +69,8 @@ public class MqPullReq implements Encodable {
                     + PbUtil.sizeOfFix64Field(IDX_FROM_SEQ, fromSeq)
                     + PbUtil.sizeOfInt32Field(IDX_LIMIT, limit)
                     + PbUtil.sizeOfInt32Field(IDX_BYTES_LIMIT, bytesLimit)
-                    + PbUtil.sizeOfInt64Field(IDX_WAIT_MILLIS, waitMillis);
+                    + PbUtil.sizeOfInt64Field(IDX_WAIT_MILLIS, waitMillis)
+                    + PbUtil.sizeOfInt32Field(IDX_LEADER_ONLY, leaderOnly ? 1 : 0);
         }
         return encodeSize;
     }
@@ -81,6 +86,7 @@ public class MqPullReq implements Encodable {
         PbUtil.writeInt32Field(destBuffer, IDX_LIMIT, limit);
         PbUtil.writeInt32Field(destBuffer, IDX_BYTES_LIMIT, bytesLimit);
         PbUtil.writeInt64Field(destBuffer, IDX_WAIT_MILLIS, waitMillis);
+        PbUtil.writeInt32Field(destBuffer, IDX_LEADER_ONLY, leaderOnly ? 1 : 0);
         context.stage = EncodeContext.STAGE_END;
         return true;
     }

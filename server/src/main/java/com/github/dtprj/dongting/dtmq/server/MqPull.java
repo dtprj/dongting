@@ -309,8 +309,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             return channelClosed || gc.fiberGroup.shareStatusSource.getShareStatus(true).shouldStop;
         }
         RaftStatusImpl rs = mq.raftStatus;
-        // installing also covers pulls created during an install, which bind the unclosed new manager
-        return channelClosed || cancelled || rs.isShouldStop() || rs.installSnapshot || mq.installing
+        return channelClosed || cancelled || rs.isShouldStop() || rs.installSnapshot || manager != mq.manager
                 || manager.markClose;
     }
 

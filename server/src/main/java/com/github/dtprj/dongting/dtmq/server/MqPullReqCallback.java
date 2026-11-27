@@ -38,6 +38,9 @@ public final class MqPullReqCallback extends MqPullReq implements PbCallback<MqP
             case IDX_WAIT_MILLIS:
                 waitMillis = value;
                 break;
+            case IDX_LEADER_ONLY:
+                leaderOnly = value != 0;
+                break;
         }
     }
 

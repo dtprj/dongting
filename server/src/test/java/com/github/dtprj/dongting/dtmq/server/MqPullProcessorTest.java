@@ -125,9 +125,42 @@ class MqPullProcessorTest extends ServerTestBase {
         }
     }
 
+    @Test
+    void testFollowerPull() throws Exception {
+        startAfterCreate = false;
+        String servers = replicateServers(1, 2, 3);
+        ServerInfo[] all = {createServer(1, servers, "1,2,3", ""),
+                createServer(2, servers, "1,2,3", ""), createServer(3, servers, "1,2,3", "")};
+        NioClient client = new NioClient(new NioClientConfig());
+        try {
+            for (ServerInfo server : all) {
+                MqServerUtil.initMqServer(server.raftServer);
+                server.raftServer.start();
+            }
+            for (ServerInfo server : all) {
+                waitStart(server);
+            }
+            ServerInfo leader = waitLeaderElectAndGetLeaderId(1, all);
+            ServerInfo follower = leader == all[0] ? all[1] : all[0];
+            client.start();
+            Peer peer = client.addPeer(new HostPort("127.0.0.1", servicePort(follower.nodeId)))
+                    .get(tick(3000), TimeUnit.MILLISECONDS);
+
+            assertError(send(client, peer, request(11, 0, 0)), CmdCodes.NOT_RAFT_LEADER);
+            assertEquals(0, response(send(client, peer,
+                    request(11, 0, 0).toBuilder().setLeaderOnly(false).build())).count);
+        } finally {
+            TestUtil.stop(client);
+            for (ServerInfo server : all) {
+                waitStop(server);
+            }
+        }
+    }
+
     private DtMq.MqPullReq request(long queueId, long seq, long waitMillis) {
         return DtMq.MqPullReq.newBuilder().setGroupId(1).setQueueId(queueId).setFromSeq(seq)
-                .setLimit(Integer.MAX_VALUE).setBytesLimit(Integer.MAX_VALUE).setWaitMillis(waitMillis).build();
+                .setLimit(Integer.MAX_VALUE).setBytesLimit(Integer.MAX_VALUE).setWaitMillis(waitMillis)
+                .setLeaderOnly(true).build();
     }
 
     private CompletableFuture<ReadPacket<MqPullResp>> send(NioClient client, Peer peer, DtMq.MqPullReq req) {

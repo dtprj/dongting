@@ -24,9 +24,11 @@ import com.github.dtprj.dongting.fiber.FiberGroup;
 import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
+import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.WorkerThread;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
+import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
 import com.github.dtprj.dongting.raft.rpc.RaftSequenceProcessor;
 import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
 import com.github.dtprj.dongting.raft.server.RaftServer;
@@ -57,12 +59,13 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     /** Run in io thread. Returns true when the request is handled here and ownership is transferred. */
     @Override
     protected boolean preProcess(ReqInfoEx<MqPullReq> reqInfo) {
-        String error = checkRequest(reqInfo.reqFrame.getBody());
+        MqPullReq req = reqInfo.reqFrame.getBody();
+        String error = checkRequest(req);
         if (error != null) {
             reqInfo.reqContext.writeRespInBizThreads(new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR, error));
             return true;
         }
-        return !leaseCheck(reqInfo);
+        return !readyCheck(reqInfo);
     }
 
     private static String checkRequest(MqPullReq req) {
@@ -92,21 +95,18 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     }
 
     // run in io thread, or in raft thread when the group ready future completes.
-    // returns true if the lease is valid; false means the request ownership is kept by this method
-    private boolean leaseCheck(ReqInfoEx<MqPullReq> reqInfo) {
+    // returns true if the request can be served now; false means the request ownership is kept by this method
+    private boolean readyCheck(ReqInfoEx<MqPullReq> reqInfo) {
         RaftGroupImpl group = reqInfo.raftGroup;
-        // the group ready callback may run in io thread if the future is already done
-        Thread t = Thread.currentThread();
-        Timestamp ts = t == group.fiberGroup.thread ? group.raftStatus.ts : ((WorkerThread) t).ts;
         try {
-            if (group.isLeaseReadValid(ts, reqInfo.reqContext.getTimeout())) {
+            if (isReady(reqInfo)) {
                 return true;
             }
             group.addGroupReadyListener(reqInfo.reqContext.getTimeout()).whenComplete((v, ex) -> {
                 if (ex == null) {
-                    // follower also completes the ready future, so re-check lease here.
+                    // follower also completes the ready future, so re-check here.
                     // the callback may run in io thread, so dispatch to the raft group
-                    if (leaseCheck(reqInfo)) {
+                    if (readyCheck(reqInfo)) {
                         startPull(reqInfo, false);
                     }
                 } else {
@@ -117,6 +117,22 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
             writeErrorResp(reqInfo, e);
         }
         return false;
+    }
+
+    // leader-only reads need a valid lease; local reads only need the group ready
+    private boolean isReady(ReqInfoEx<MqPullReq> reqInfo) {
+        RaftGroupImpl group = reqInfo.raftGroup;
+        RaftShareStatus ss = group.raftStatus.getShareStatus();
+        if (ss.shouldStop) {
+            throw new NetCodeException(CmdCodes.RAFT_GROUP_STOPPED, "raft group thread is stop");
+        }
+        if (reqInfo.reqFrame.getBody().leaderOnly) {
+            // the group ready callback may run in io thread if the future is already done
+            Thread t = Thread.currentThread();
+            Timestamp ts = t == group.fiberGroup.thread ? group.raftStatus.ts : ((WorkerThread) t).ts;
+            return group.isLeaseReadValid(ts, reqInfo.reqContext.getTimeout());
+        }
+        return ss.groupReady;
     }
 
     private void startPull(ReqInfoEx<MqPullReq> reqInfo, boolean inRaftThread) {
