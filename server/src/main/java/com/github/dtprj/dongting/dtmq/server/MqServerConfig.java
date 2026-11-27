@@ -15,12 +15,12 @@
  */
 package com.github.dtprj.dongting.dtmq.server;
 
-import com.github.dtprj.dongting.dtmq.MqClientConfig;
-
 /**
  * @author huangli
  */
-public class MqServerConfig extends MqClientConfig {
+public class MqServerConfig {
+    public int maxHeaderSize = 64 * 1024;
+    public int maxBodySize = 2_000_000;
     public int logRetentionMinutes = 2880;
     public int maxPullLimit = 1024;
     // soft limit: a response may exceed it by up to one record
