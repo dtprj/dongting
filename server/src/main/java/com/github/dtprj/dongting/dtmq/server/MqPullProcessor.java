@@ -130,7 +130,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
             // the group ready callback may run in io thread if the future is already done
             Thread t = Thread.currentThread();
             Timestamp ts = t == group.fiberGroup.thread ? group.raftStatus.ts : ((WorkerThread) t).ts;
-            return group.isLeaseReadValid(ts, reqInfo.reqContext.getTimeout());
+            return group.isLeaseReadValid(ts);
         }
         return ss.groupReady;
     }

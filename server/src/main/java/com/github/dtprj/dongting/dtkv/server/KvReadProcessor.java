@@ -115,7 +115,7 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
     private void leaseRead0(DtKV dtKV, ReqInfo<KvReq> reqInfo, KvReq req, long startTime, Timestamp ts) {
         WritePacket p;
         try {
-            boolean b = reqInfo.raftGroup.isLeaseReadValid(ts, reqInfo.reqContext.getTimeout());
+            boolean b = reqInfo.raftGroup.isLeaseReadValid(ts);
             if (b) {
                 p = doLeaseRead(dtKV, reqInfo, req);
                 perfCallback.fireTime(PerfConsts.DTKV_LEASE_READ, startTime);

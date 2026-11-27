@@ -25,7 +25,6 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
-import com.github.dtprj.dongting.raft.RaftTimeoutException;
 import com.github.dtprj.dongting.raft.server.NotLeaderException;
 import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftInput;
@@ -35,7 +34,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /**
  * @author huangli
@@ -84,13 +82,9 @@ public final class RaftGroupImpl extends RaftGroup {
     private long lastLeaseTimeoutLogNanoTime;
 
     @Override
-    public boolean isLeaseReadValid(Timestamp ts, DtTime deadline) throws RaftException {
+    public boolean isLeaseReadValid(Timestamp ts) throws RaftException {
         // lease read require ts is refreshed
         ts.refresh(1);
-        if (deadline.isTimeout(ts)) {
-            throw new RaftTimeoutException("wait group ready timeout: "
-                    + deadline.getTimeout(TimeUnit.MILLISECONDS) + "ms");
-        }
         RaftShareStatus ss = raftStatus.getShareStatus();
         if (ss.shouldStop) {
             throw new RaftException("raft group thread is stop");

@@ -41,14 +41,12 @@ public abstract class RaftGroup {
      *
      * <li>If current node is not leader, or lease timeout(indicates something wrong),
      * callback will fail with a NotLeaderException. </li>
-     * <li>If it can't get the index before deadline, callback will fail with a RaftExecTimeoutException. </li>
      *
      * @param ts the ts of current thread
-     * @param deadline the deadline
      * @return true if a lease read can be performed and false
      *         if the group is not ready and addGroupReadyListener should be called
      */
-    public abstract boolean isLeaseReadValid(Timestamp ts, DtTime deadline) throws RaftException;
+    public abstract boolean isLeaseReadValid(Timestamp ts) throws RaftException;
 
     public abstract CompletableFuture<Void> addGroupReadyListener(DtTime deadline);
 
