@@ -330,7 +330,7 @@ class MqPullTest extends BaseFiberTest {
 
     private void assertStopped(Pull p) throws Exception {
         WritePacket resp = p.result.get(tick(3000), TimeUnit.MILLISECONDS);
-        assertEquals(CmdCodes.STOPPING, resp.respCode);
+        assertEquals(CmdCodes.RAFT_GROUP_STOPPED, resp.respCode);
         resp.clean();
     }
 

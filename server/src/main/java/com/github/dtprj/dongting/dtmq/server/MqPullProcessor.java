@@ -166,7 +166,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     }
 
     static EmptyBodyRespPacket createCancelledResp() {
-        return new EmptyBodyRespPacket(CmdCodes.STOPPING, "mq pull cancelled");
+        return new EmptyBodyRespPacket(CmdCodes.RAFT_GROUP_STOPPED, "mq pull cancelled");
     }
 
     static void completePull(ReqInfo<MqPullReq> reqInfo, WritePacket resp, Throwable ex) {
@@ -182,6 +182,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
             if (channel != null && !channel.getChannel().isOpen()) {
                 return;
             }
+            // cancellation exceptions now only come from raftLog.read's cancelIndicator during disk reads
             if (ex instanceof RaftCancelException) {
                 reqInfo.reqContext.writeRespInBizThreads(createCancelledResp());
             } else {

@@ -321,7 +321,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
                 || manager.markClose;
     }
 
-    // Raft thread, only before or after I/O: expiration finishes the pull without a response.
+    // Raft thread, only before or after I/O; false means the pull is finished (expired silently, or cancelled)
     boolean tryContinue() {
         if (done) {
             return false;

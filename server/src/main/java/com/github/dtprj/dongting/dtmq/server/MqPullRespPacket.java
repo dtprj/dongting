@@ -19,7 +19,6 @@ import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.EncodeContext;
 import com.github.dtprj.dongting.codec.PbUtil;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
-import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.raft.rpc.PreEncodedWritePacket;
 
 import java.nio.ByteBuffer;
@@ -38,7 +37,6 @@ public final class MqPullRespPacket extends PreEncodedWritePacket {
     private int nextSegment;
 
     MqPullRespPacket(RefBuffer buffer, RefBuffer[] cached, List<ByteBuffer> segments, int bodySize) {
-        this.respCode = CmdCodes.SUCCESS;
         this.buffer = buffer;
         this.cached = cached;
         this.segments = segments;
