@@ -18,4 +18,7 @@ package com.github.dtprj.dongting.dtmq;
 public class MqClientConfig {
     public int maxHeaderSize = 64 * 1024;
     public int maxBodySize = 2_000_000;
+
+    /** Pull from the leader with a lease check. If false, prefer a healthy replica; reads may be stale. */
+    public boolean leaderOnly = true;
 }

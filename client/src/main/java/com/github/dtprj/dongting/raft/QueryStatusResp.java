@@ -180,6 +180,12 @@ public class QueryStatusResp extends RaftConfigRpcData implements Encodable {
         return isShouldStop() || isFatalError() || isFinished();
     }
 
+    /** Whether this node can serve reads that tolerate stale data. */
+    public boolean isReadyForLocalRead() {
+        return !isStopped() && isInitFinished() && !isInitFailed() && !isInstallSnapshot()
+                && role != RaftRole.none.code && lastApplyTimeToNowMillis <= 15_000 && applyLagMillis <= 15_000;
+    }
+
     @Override
     public int actualSize() {
         if (size == 0) {
