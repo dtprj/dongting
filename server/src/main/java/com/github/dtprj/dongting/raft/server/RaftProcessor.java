@@ -175,4 +175,14 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
     protected EmptyBodyRespPacket createStoppedResp(int groupId) {
         return new EmptyBodyRespPacket(CmdCodes.RAFT_GROUP_STOPPED, "raft group is stopped: " + groupId);
     }
+
+    // leaderId <= 0 means unknown, so no redirect info in extra
+    protected static EmptyBodyRespPacket createNotLeaderResp(int leaderId, String msg) {
+        log.warn("not leader, current leader is {}", leaderId);
+        EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.NOT_RAFT_LEADER, msg);
+        if (leaderId > 0) {
+            p.extra = String.valueOf(leaderId).getBytes(StandardCharsets.UTF_8);
+        }
+        return p;
+    }
 }

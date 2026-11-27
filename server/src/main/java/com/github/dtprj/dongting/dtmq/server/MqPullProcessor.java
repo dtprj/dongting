@@ -25,12 +25,12 @@ import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.WorkerThread;
+import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
 import com.github.dtprj.dongting.raft.rpc.RaftSequenceProcessor;
 import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
-import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
 
@@ -99,40 +99,42 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     private boolean readyCheck(ReqInfoEx<MqPullReq> reqInfo) {
         RaftGroupImpl group = reqInfo.raftGroup;
         try {
-            if (isReady(reqInfo)) {
-                return true;
+            RaftShareStatus ss = group.raftStatus.getShareStatus();
+            boolean leaderOnly = reqInfo.reqFrame.getBody().leaderOnly;
+            if (leaderOnly && ss.role != RaftRole.leader) {
+                reqInfo.reqContext.writeRespInBizThreads(createNotLeaderResp(ss.currentLeaderId, "not raft leader"));
+                return false;
             }
-            group.addGroupReadyListener(reqInfo.reqContext.getTimeout()).whenComplete((v, ex) -> {
-                if (ex == null) {
-                    // follower also completes the ready future, so re-check here.
-                    // the callback may run in io thread, so dispatch to the raft group
-                    if (readyCheck(reqInfo)) {
-                        startPull(reqInfo, false);
+            if (!ss.groupReady) {
+                // follower also completes the ready future, so re-check here.
+                // the callback may run in io thread, so dispatch to the raft group
+                group.addGroupReadyListener(reqInfo.reqContext.getTimeout()).whenComplete((v, ex) -> {
+                    if (ex == null) {
+                        if (readyCheck(reqInfo)) {
+                            startPull(reqInfo, false);
+                        }
+                    } else {
+                        writeErrorResp(reqInfo, ex);
                     }
-                } else {
-                    writeErrorResp(reqInfo, ex);
+                });
+                return false;
+            }
+            if (leaderOnly) {
+                // the group ready callback may run in io thread if the future is already done
+                Thread t = Thread.currentThread();
+                Timestamp ts = t == group.fiberGroup.thread ? group.raftStatus.ts : ((WorkerThread) t).ts;
+                long restMillis = group.leaseRestMillis(ts, ss);
+                if (restMillis <= 0) {
+                    reqInfo.reqContext.writeRespInBizThreads(
+                            createNotLeaderResp(-1, "lease expired for " + (-restMillis) + "ms"));
+                    return false;
                 }
-            });
+            }
+            return true;
         } catch (Exception e) {
             writeErrorResp(reqInfo, e);
+            return false;
         }
-        return false;
-    }
-
-    // leader-only reads need a valid lease; local reads only need the group ready
-    private boolean isReady(ReqInfoEx<MqPullReq> reqInfo) {
-        RaftGroupImpl group = reqInfo.raftGroup;
-        RaftShareStatus ss = group.raftStatus.getShareStatus();
-        if (ss.shouldStop) {
-            throw new GroupStopException();
-        }
-        if (reqInfo.reqFrame.getBody().leaderOnly) {
-            // the group ready callback may run in io thread if the future is already done
-            Thread t = Thread.currentThread();
-            Timestamp ts = t == group.fiberGroup.thread ? group.raftStatus.ts : ((WorkerThread) t).ts;
-            return group.isLeaseReadValid(ts);
-        }
-        return ss.groupReady;
     }
 
     private void startPull(ReqInfoEx<MqPullReq> reqInfo, boolean inRaftThread) {

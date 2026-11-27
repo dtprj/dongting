@@ -34,7 +34,9 @@ import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.WorkerThread;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
+import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
 import com.github.dtprj.dongting.raft.server.RaftProcessor;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
@@ -93,7 +95,7 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
         return null;
     }
 
-    // run in io thread
+    // run in io thread, shouldStop is checked in RaftProcessor.process()
     private void leaseRead(ReqInfo<KvReq> reqInfo, KvReq req) {
         DtKV dtKV = KvServerUtil.getStateMachine(reqInfo);
         if (dtKV == null) {
@@ -115,16 +117,22 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
     private void leaseRead0(DtKV dtKV, ReqInfo<KvReq> reqInfo, KvReq req, long startTime, Timestamp ts) {
         WritePacket p;
         try {
-            boolean b = reqInfo.raftGroup.isLeaseReadValid(ts);
-            if (b) {
-                p = doLeaseRead(dtKV, reqInfo, req);
-                perfCallback.fireTime(PerfConsts.DTKV_LEASE_READ, startTime);
+            RaftGroupImpl group = (RaftGroupImpl) reqInfo.raftGroup;
+            RaftShareStatus ss = group.raftStatus.getShareStatus();
+            if (ss.role != RaftRole.leader) {
+                p = createNotLeaderResp(ss.currentLeaderId, "not raft leader");
+            } else if (ss.groupReady) {
+                long restMillis = group.leaseRestMillis(ts, ss);
+                p = restMillis <= 0 ? createNotLeaderResp(-1, "lease expired for " + (-restMillis) + "ms")
+                        : doLeaseRead(dtKV, reqInfo, req);
             } else {
+                // should call addGroupReadyListener to wait group ready
                 CompletableFuture<Void> f = reqInfo.raftGroup.addGroupReadyListener(reqInfo.reqContext.getTimeout());
                 // the future completed in raft thread
                 f.whenComplete((v, ex) -> groupReadyCallback(dtKV, reqInfo, req, startTime, ex));
                 return;
             }
+            perfCallback.fireTime(PerfConsts.DTKV_LEASE_READ, startTime);
         } catch (Exception e) {
             perfCallback.fireTime(PerfConsts.DTKV_LEASE_READ, startTime);
             writeErrorResp(reqInfo, e);

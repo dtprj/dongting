@@ -26,7 +26,6 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.server.GroupStopException;
-import com.github.dtprj.dongting.raft.server.NotLeaderException;
 import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftInput;
 import com.github.dtprj.dongting.raft.sm.StateMachine;
@@ -84,32 +83,19 @@ public final class RaftGroupImpl extends RaftGroup {
     private long lastLeaseTimeoutLogNanoTime;
 
     @Override
-    public boolean isLeaseReadValid(Timestamp ts) throws RaftException {
+    public long leaseRestMillis(Timestamp ts, RaftShareStatus ss) {
         // lease read require ts is refreshed
         ts.refresh(1);
-        RaftShareStatus ss = raftStatus.getShareStatus();
-        if (ss.shouldStop) {
-            throw new GroupStopException();
-        }
-        if (ss.role != RaftRole.leader) {
-            throw new NotLeaderException(ss.currentLeaderId);
-        }
-        if (ss.groupReady) {
+        long restNanos = ss.leaseEndNanos - ts.nanoTime;
+        long restMillis = Math.floorDiv(restNanos, 1_000_000);
+        if (restNanos < 0) {
             long t = ts.nanoTime;
-            if (ss.leaseEndNanos - t < 0) {
-                long x = (t - ss.leaseEndNanos) / 1_000_000;
-                if (lastLeaseTimeoutLogNanoTime == 0 || t - lastLeaseTimeoutLogNanoTime > 1_000_000_000L) {
-                    log.error("lease expired for {} ms", x);
-                    lastLeaseTimeoutLogNanoTime = t;
-                }
-                throw new NotLeaderException(null, "lease expired for " + x + "ms");
-            } else {
-                return true;
+            if (lastLeaseTimeoutLogNanoTime == 0 || t - lastLeaseTimeoutLogNanoTime > 1_000_000_000L) {
+                log.error("lease expired for {} ms", -restMillis);
+                lastLeaseTimeoutLogNanoTime = t;
             }
-        } else {
-            // should call addGroupReadyListener to wait group ready
-            return false;
         }
+        return restMillis;
     }
 
     @Override

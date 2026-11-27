@@ -17,7 +17,7 @@ package com.github.dtprj.dongting.raft.server;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.Timestamp;
-import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
 import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.Set;
@@ -35,18 +35,18 @@ public abstract class RaftGroup {
     public abstract void submitLinearTask(RaftInput input);
 
     /**
-     * Query whether lease read can be performed.
+     * Query the remaining lease time in millis, negative if the lease has expired.
+     * The result should be treated as expired if it is not greater than 0, because the ts may be stale.
      *
      * <p>NOTE: Lease read is also linearizable.</p>
      *
-     * <li>If current node is not leader, or lease timeout(indicates something wrong),
-     * callback will fail with a NotLeaderException. </li>
+     * <p>The caller should ensure the group is not stopping and {@code ss.role} is leader before calling this method,
+     * and call {@link #addGroupReadyListener(DtTime)} if {@code ss.groupReady} is false.</p>
      *
      * @param ts the ts of current thread
-     * @return true if a lease read can be performed and false
-     *         if the group is not ready and addGroupReadyListener should be called
+     * @param ss the share status of current group, checked by caller
      */
-    public abstract boolean isLeaseReadValid(Timestamp ts) throws RaftException;
+    public abstract long leaseRestMillis(Timestamp ts, RaftShareStatus ss);
 
     public abstract CompletableFuture<Void> addGroupReadyListener(DtTime deadline);
 
