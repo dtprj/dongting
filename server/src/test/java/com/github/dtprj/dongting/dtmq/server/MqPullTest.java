@@ -616,6 +616,7 @@ class MqPullTest extends BaseFiberTest {
         Pull stop = waitingPull(2);
         await(mq::stop);
         assertStopped(stop);
+        assertStopped(pull(2, 0, 10, 4096, 0));
         assertClean();
     }
 }

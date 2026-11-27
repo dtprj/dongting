@@ -25,6 +25,7 @@ import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.WorkerThread;
+import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
@@ -164,9 +165,12 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
         }
     }
 
-    static void completePull(ReqInfo<MqPullReq> reqInfo, MqPullRespPacket resp, Throwable ex) {
+    static EmptyBodyRespPacket createCancelledResp() {
+        return new EmptyBodyRespPacket(CmdCodes.STOPPING, "mq pull cancelled");
+    }
+
+    static void completePull(ReqInfo<MqPullReq> reqInfo, WritePacket resp, Throwable ex) {
         if (ex == null) {
-            resp.respCode = CmdCodes.SUCCESS;
             try {
                 reqInfo.reqContext.writeRespInBizThreads(resp);
             } catch (Throwable e) {
@@ -179,8 +183,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
                 return;
             }
             if (ex instanceof RaftCancelException) {
-                reqInfo.reqContext.writeRespInBizThreads(
-                        new EmptyBodyRespPacket(CmdCodes.STOPPING, "mq pull cancelled"));
+                reqInfo.reqContext.writeRespInBizThreads(createCancelledResp());
             } else {
                 writeErrorResp(reqInfo, ex);
             }

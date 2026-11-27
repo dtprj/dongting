@@ -35,7 +35,7 @@ import java.nio.ByteBuffer;
 import java.util.zip.CRC32C;
 
 /** Static memory scans serve queues with cached idx blocks; this frame handles missing blocks.
- * Returns false if the scan is stale or the pull expired. */
+ * Returns false if the scan is stale or the pull has finished. */
 final class MqIdxReader extends FiberFrame<Boolean> {
     private final MqPull pull;
     private final MqIdxQueue queue;

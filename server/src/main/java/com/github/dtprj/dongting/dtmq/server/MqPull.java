@@ -24,8 +24,8 @@ import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.DtChannel;
+import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftException;
-import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -176,7 +176,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
     }
 
-    private void complete(MqPullRespPacket resp, Throwable ex) {
+    private void complete(WritePacket resp, Throwable ex) {
         if (done) {
             return;
         }
@@ -205,7 +205,15 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         }
         cancelled = true;
         if (!inFiber) {
-            complete(null, new RaftCancelException("mq pull cancelled"));
+            finishCancelled();
+        }
+    }
+
+    private void finishCancelled() {
+        if (channel != null && !channel.getChannel().isOpen()) {
+            finish();
+        } else {
+            complete(MqPullProcessor.createCancelledResp(), null);
         }
     }
 
@@ -330,7 +338,8 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
             return false;
         }
         if (isCancelled()) {
-            throw new RaftCancelException("mq pull cancelled");
+            finishCancelled();
+            return false;
         }
         return true;
     }
