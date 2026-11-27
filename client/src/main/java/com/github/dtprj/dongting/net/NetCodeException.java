@@ -23,6 +23,10 @@ public class NetCodeException extends NetException {
     private final int code;
     private final byte[] extra;
 
+    public NetCodeException(int code, String msg) {
+        this(code, msg, null);
+    }
+
     public NetCodeException(int code, String msg, byte[] extra) {
         super(msg == null ? "NetCodeException:" + code : msg);
         this.code = code;

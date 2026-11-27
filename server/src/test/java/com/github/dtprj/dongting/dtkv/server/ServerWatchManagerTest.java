@@ -660,7 +660,7 @@ public class ServerWatchManagerTest {
         pushRequestList.clear();
 
         if (error) {
-            setRpcEx(new NetCodeException(CmdCodes.COMMAND_NOT_SUPPORT, "", null));
+            setRpcEx(new NetCodeException(CmdCodes.COMMAND_NOT_SUPPORT, ""));
         } else {
             ReadPacket<WatchNotifyRespCallback> r = new ReadPacket<>();
             r.bizCode = KvCodes.REMOVE_ALL_WATCH;

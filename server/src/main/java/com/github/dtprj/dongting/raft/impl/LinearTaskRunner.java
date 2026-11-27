@@ -225,7 +225,7 @@ public class LinearTaskRunner {
         }
         if (rd.totalLen > groupConfig.maxLogItemSize) {
             return new NetCodeException(CmdCodes.CLIENT_ERROR, "log item too large: "
-                    + rd.totalLen + ", max=" + groupConfig.maxLogItemSize, null);
+                    + rd.totalLen + ", max=" + groupConfig.maxLogItemSize);
         }
         if (rd.type == LogHeader.TYPE_NORMAL || rd.type == LogHeader.TYPE_LOG_READ) {
             if (raftStatus.tailCache.pendingCount >= groupConfig.maxPendingTasks) {

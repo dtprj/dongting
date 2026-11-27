@@ -40,14 +40,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * @author huangli
@@ -559,7 +552,7 @@ public class RaftClientTest {
         assertEquals(1, client.sendCount);
 
         // Fail with NOT_RAFT_LEADER but no extra (no new leader info)
-        NetCodeException nce = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader", null);
+        NetCodeException nce = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader");
         client.failLastSend(nce);
 
         // Should NOT retry
@@ -591,7 +584,7 @@ public class RaftClientTest {
         assertEquals(1, client.sendCount);
 
         // Fail with NOT_INIT - should trigger updateLeader and retry
-        NetCodeException nce = new NetCodeException(CmdCodes.NOT_INIT, "not init", null);
+        NetCodeException nce = new NetCodeException(CmdCodes.NOT_INIT, "not init");
         client.failLastSend(nce);
 
         // The retry goes through updateLeader -> findLeader -> then sends again
@@ -748,7 +741,7 @@ public class RaftClientTest {
         GroupInfo giBefore = client.getGroup(1);
         assertNull(giBefore.lastLeaderFailTime);
 
-        NetCodeException nce = new NetCodeException(CmdCodes.SYS_ERROR, "sys error", null);
+        NetCodeException nce = new NetCodeException(CmdCodes.SYS_ERROR, "sys error");
         client.failLastSend(nce);
 
         assertNotNull(exRef.get());
@@ -776,7 +769,7 @@ public class RaftClientTest {
                     }
                 });
 
-        NetCodeException nce = new NetCodeException(CmdCodes.CLIENT_ERROR, "client error", null);
+        NetCodeException nce = new NetCodeException(CmdCodes.CLIENT_ERROR, "client error");
         client.failLastSend(nce);
 
         assertNotNull(exRef.get());
