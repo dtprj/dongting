@@ -78,7 +78,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
         if (req.bytesLimit <= 0) {
             return "bytesLimit : " + req.bytesLimit + " (expected: > 0)";
         }
-        if (req.waitMillis < 0 || req.waitMillis > Long.MAX_VALUE / 1_000_000) {
+        if (req.waitMillis < 0) {
             return "invalid waitMillis: " + req.waitMillis;
         }
         return null;

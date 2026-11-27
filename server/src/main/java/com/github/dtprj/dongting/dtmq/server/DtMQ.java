@@ -91,6 +91,7 @@ public class DtMQ implements StateMachine {
                     + " (expected: 1.." + ParseUtil.MAX_COLLECTION_SIZE + ")");
         }
         DtUtil.checkPositive(serverConfig.maxPullBytesLimit, "maxPullBytesLimit");
+        DtUtil.checkPositive(serverConfig.maxWaitMillis, "maxWaitMillis");
         this.groupConfig = groupConfig;
         this.serverConfig = serverConfig;
         this.raftStatus = (RaftStatusImpl) groupConfig.raftStatus;

@@ -25,4 +25,6 @@ public class MqServerConfig extends MqClientConfig {
     public int maxPullLimit = 1024;
     // soft limit: a response may exceed it by up to one record
     public int maxPullBytesLimit = 256 * 1024;
+    // client waitMillis above it is clamped to it
+    public long maxWaitMillis = 180_000;
 }

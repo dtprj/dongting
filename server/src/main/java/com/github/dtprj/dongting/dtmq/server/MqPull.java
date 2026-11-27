@@ -99,8 +99,8 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         this.deadline = Objects.requireNonNull(reqInfo.reqContext.getTimeout());
         if (req.waitMillis > 0) {
             this.longPolling = true;
-            long waitEnd = deadline.createTimeNanos + TimeUnit.MILLISECONDS.toNanos(req.waitMillis);
-            this.watchTimeoutNanos = waitEnd - deadline.deadlineNanos <= 0 ? waitEnd : deadline.deadlineNanos;
+            long waitMillis = Math.min(req.waitMillis, mq.serverConfig.maxWaitMillis);
+            this.watchTimeoutNanos = deadline.createTimeNanos + TimeUnit.MILLISECONDS.toNanos(waitMillis);
         } else {
             this.longPolling = false;
             this.watchTimeoutNanos = 0;

@@ -577,13 +577,13 @@ class MqPullTest extends BaseFiberTest {
 
     @Test
     void testExpiredRequestIsDropped() throws Exception {
-        // the wait end is clamped to the request deadline, so the long polling end finds the request expired
+        // the wait is not clamped to the request deadline, but a pull that resumes after it is still dropped
         MockDtTime deadline = new MockDtTime(rs.ts, tick(30_000), TimeUnit.MILLISECONDS);
-        Pull clamped = pull(99, 0, 10, 4096, tick(60_000), deadline);
-        waitForWatch(clamped, 99);
+        Pull expired = pull(99, 0, 10, 4096, tick(60_000), deadline);
+        waitForWatch(expired, 99);
         deadline.markTimeout();
-        doInFiber(clamped.pull::resume);
-        assertFalse(clamped.result.isDone());
+        doInFiber(expired.pull::resume);
+        assertFalse(expired.result.isDone());
         assertClean();
 
         // expired on arrival
