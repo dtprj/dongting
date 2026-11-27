@@ -20,6 +20,8 @@ import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 
+import java.util.concurrent.TimeUnit;
+
 /**
  * @author huangli
  */
@@ -32,6 +34,8 @@ public abstract class Packet implements DtCleanable {
     public static final int IDX_BIZ_CODE = 5;
     public static final int IDX_MSG = 6;
     public static final int IDX_TIMEOUT = 7;
+    // server rejects requests above it: a huge value overflows deadline arithmetic and parks the request for years
+    public static final long MAX_TIMEOUT_NANOS = TimeUnit.DAYS.toNanos(1);
     public static final int IDX_EXTRA = 8;
     public static final int IDX_BODY = 15;
 

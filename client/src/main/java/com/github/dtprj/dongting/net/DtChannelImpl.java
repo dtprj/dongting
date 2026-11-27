@@ -356,6 +356,13 @@ class DtChannelImpl implements DtChannel, PbCallback<Object> {
     }
 
     private void processIncomingRequest(ReadPacket req, ReqProcessor p, Timestamp roundTime) {
+        if (req.timeout <= 0 || req.timeout > Packet.MAX_TIMEOUT_NANOS) {
+            long millis = TimeUnit.NANOSECONDS.toMillis(req.timeout);
+            log.debug("invalid request timeout {}ms, cmd={}, remote={}", millis, req.command, remoteAddr);
+            req.clean();
+            writeErrorInIoThread(req, CmdCodes.CLIENT_ERROR, "invalid request timeout: " + millis + "ms");
+            return;
+        }
         int maxReq = nioConfig.maxInRequests;
         long maxBytes = nioConfig.maxInBytes;
 
