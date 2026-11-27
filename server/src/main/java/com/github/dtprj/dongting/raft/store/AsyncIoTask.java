@@ -24,6 +24,7 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -236,7 +237,7 @@ public class AsyncIoTask {
             }
         });
         if (!fiberGroup.fireFiber(retryFiber)) {
-            future.fireCompleteExceptionally(new RaftException("retry failed because fiber group is stopped"));
+            future.fireCompleteExceptionally(new GroupStopException("fire retry fiber failed"));
         }
     }
 

@@ -31,9 +31,9 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.NetCodeException;
-import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.RaftTimeoutException;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.NotLeaderException;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
@@ -110,7 +110,7 @@ public class LinearTaskRunner {
             taskChannel.drain(l);
             for (RaftTask rt : l) {
                 rt.reqData.release();
-                rt.callFail(new RaftException("raft group is stopping"));
+                rt.callFail(new GroupStopException());
             }
         }
 
@@ -140,7 +140,7 @@ public class LinearTaskRunner {
         task.perfTime = perfCallback.takeTime(PerfConsts.RAFT_D_LEADER_RUNNER_FIBER_LATENCY);
         if (!taskChannel.fireOffer(task)) {
             task.reqData.release();
-            task.callFail(new RaftException("submit raft task failed, the fiber group is not running"));
+            task.callFail(new GroupStopException("submit raft task failed"));
         }
     }
 

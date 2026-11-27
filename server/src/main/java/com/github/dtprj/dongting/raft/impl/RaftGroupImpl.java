@@ -25,6 +25,7 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.NotLeaderException;
 import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftInput;
@@ -34,6 +35,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * @author huangli
@@ -87,7 +89,7 @@ public final class RaftGroupImpl extends RaftGroup {
         ts.refresh(1);
         RaftShareStatus ss = raftStatus.getShareStatus();
         if (ss.shouldStop) {
-            throw new RaftException("raft group thread is stop");
+            throw new GroupStopException();
         }
         if (ss.role != RaftRole.leader) {
             throw new NotLeaderException(ss.currentLeaderId);
@@ -131,20 +133,24 @@ public final class RaftGroupImpl extends RaftGroup {
     public CompletableFuture<Long> fireSaveSnapshot() {
         checkStatus();
         CompletableFuture<Long> f = new CompletableFuture<>();
-        groupComponents.fiberGroup.getExecutor().execute(() -> {
-            try {
-                FiberFuture<Long> ff = groupComponents.snapshotManager.saveSnapshot();
-                ff.registerCallback((idx, ex) -> {
-                    if (ex != null) {
-                        f.completeExceptionally(ex);
-                    } else {
-                        f.complete(idx);
-                    }
-                });
-            } catch (Exception e) {
-                f.completeExceptionally(e);
-            }
-        });
+        try {
+            groupComponents.fiberGroup.getExecutor().execute(() -> {
+                try {
+                    FiberFuture<Long> ff = groupComponents.snapshotManager.saveSnapshot();
+                    ff.registerCallback((idx, ex) -> {
+                        if (ex != null) {
+                            f.completeExceptionally(ex);
+                        } else {
+                            f.complete(idx);
+                        }
+                    });
+                } catch (Exception e) {
+                    f.completeExceptionally(e);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            f.completeExceptionally(new GroupStopException());
+        }
         return f;
     }
 
@@ -163,7 +169,7 @@ public final class RaftGroupImpl extends RaftGroup {
             throw new RaftException("not initialized");
         }
         if (raftStatus.fiberGroup.shareStatusSource.getShareStatus(true).shouldStop) {
-            throw new RaftException("raft group is not running");
+            throw new GroupStopException();
         }
     }
 
@@ -187,7 +193,7 @@ public final class RaftGroupImpl extends RaftGroup {
                 members, observers, preparedMembers, prepareObservers, f, timeout);
         Fiber fiber = new Fiber("leaderPrepareJointConsensus", groupComponents.fiberGroup, ff).setDaemon(true);
         if (!groupComponents.fiberGroup.fireFiber(fiber)) {
-            f.completeExceptionally(new RaftException("fire fiber failed, the fiber group is not running"));
+            f.completeExceptionally(new GroupStopException("fire fiber failed"));
         }
         return f;
     }
@@ -199,7 +205,7 @@ public final class RaftGroupImpl extends RaftGroup {
         FiberFrame<Void> ff = groupComponents.memberManager.leaderAbortJointConsensus(f);
         Fiber fiber = new Fiber("leaderAbortJointConsensus", groupComponents.fiberGroup, ff).setDaemon(true);
         if (!groupComponents.fiberGroup.fireFiber(fiber)) {
-            f.completeExceptionally(new RaftException("fire fiber failed, the fiber group is not running"));
+            f.completeExceptionally(new GroupStopException("fire fiber failed"));
         }
         return f;
     }
@@ -212,7 +218,7 @@ public final class RaftGroupImpl extends RaftGroup {
         FiberFrame<Void> ff = groupComponents.memberManager.leaderCommitJointConsensus(f, prepareIndex, timeout);
         Fiber fiber = new Fiber("leaderCommitJointConsensus", groupComponents.fiberGroup, ff).setDaemon(true);
         if (!groupComponents.fiberGroup.fireFiber(fiber)) {
-            f.completeExceptionally(new RaftException("fire fiber failed, the fiber group is not running"));
+            f.completeExceptionally(new GroupStopException("fire fiber failed"));
         }
         return f;
     }

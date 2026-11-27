@@ -35,6 +35,7 @@ import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.impl.SnapshotReader;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.store.AsyncIoTask;
 import com.github.dtprj.dongting.raft.store.DtFile;
@@ -416,7 +417,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
     private void clearPendingSaveRequests() {
         Pair<Long, FiberFuture<Long>> req;
         while ((req = saveRequest.pollFirst()) != null) {
-            req.getRight().completeExceptionally(new RaftException("snapshot is stopped"));
+            req.getRight().completeExceptionally(new GroupStopException());
         }
     }
 
@@ -473,7 +474,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
     public FiberFuture<Long> saveSnapshot() {
         FiberFuture<Long> f = groupConfig.fiberGroup.newFuture("saveSnapshot-" + groupConfig.groupId);
         if (saveLoopFrame.stopLoop) {
-            f.completeExceptionally(new RaftException("snapshot manager is stopped"));
+            f.completeExceptionally(new GroupStopException());
         } else if (raftStatus.isFatalError()) {
             f.completeExceptionally(new RaftException("in fatal status"));
         } else {

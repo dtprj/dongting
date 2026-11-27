@@ -26,6 +26,7 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.rpc.RaftSequenceProcessor;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftServerConfig;
 import com.github.dtprj.dongting.raft.sm.Snapshot;
@@ -57,9 +58,10 @@ public class InitFiberFrame extends FiberFrame<Void> {
         log.error("raft group init failed, groupId={}", groupConfig.groupId, ex);
         raftStatus.markInit(true);
         raftStatus.copy(true);
-        boolean fatal = !isGroupShouldStopPlain() && !(DtUtil.rootCause(ex) instanceof RaftCancelException);
-        getFiberGroup().requestShutdown(fatal);
-        raftStatus.initFuture.completeExceptionally(ex);
+        boolean stopping = isGroupShouldStopPlain();
+        boolean cancelled = DtUtil.rootCause(ex) instanceof RaftCancelException;
+        getFiberGroup().requestShutdown(!stopping && !cancelled);
+        raftStatus.initFuture.completeExceptionally(stopping && cancelled ? new GroupStopException() : ex);
         return Fiber.frameReturn();
     }
 
@@ -68,7 +70,7 @@ public class InitFiberFrame extends FiberFrame<Void> {
             if (!raftStatus.isInitFinished()) {
                 raftStatus.markInit(true);
                 raftStatus.copyShareStatus();
-                raftStatus.initFuture.completeExceptionally(new RaftCancelException("group should stop"));
+                raftStatus.initFuture.completeExceptionally(new GroupStopException());
             }
             return true;
         }

@@ -35,6 +35,7 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.RaftTimeoutException;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.RaftInput;
 import com.github.dtprj.dongting.raft.sm.Snapshot;
 import com.github.dtprj.dongting.raft.sm.SnapshotInfo;
@@ -162,14 +163,14 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
         applyFinishCond.signalAll();
         FiberFuture<Snapshot> f;
         while ((f = takeSnapshotRequests.pollFirst()) != null) {
-            f.completeExceptionally(new RaftException("apply manager is stopped"));
+            f.completeExceptionally(new GroupStopException());
         }
         processWaitGroupReadyQueue(false, true);
         if (!raftStatus.isInitFinished()) {
             // apply stopped before init replay finished, the markInit() in afterExec never happens
             raftStatus.markInit(true);
             raftStatus.copy(true);
-            raftStatus.initFuture.completeExceptionally(new RaftException("apply manager stopped before init complete"));
+            raftStatus.initFuture.completeExceptionally(new GroupStopException("init not complete"));
         }
         // start in InitFiberFrame
         return stateMachine.stop();
@@ -255,7 +256,7 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
             } else {
                 it.remove();
                 if (processStop) {
-                    completeWaitReadyFuture(f, new RaftException("group should stop"));
+                    completeWaitReadyFuture(f, new GroupStopException());
                 } else {
                     completeWaitReadyFuture(f, null);
                 }
@@ -284,7 +285,7 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
                                 + t.getTimeout(TimeUnit.MILLISECONDS) + "ms");
                         completeWaitReadyFuture(f, e);
                     } else if (raftStatus.isShouldStop()) {
-                        completeWaitReadyFuture(f, new RaftException("group should stop"));
+                        completeWaitReadyFuture(f, new GroupStopException());
                     } else if (raftStatus.isGroupReady()) {
                         completeWaitReadyFuture(f, null);
                     } else {
@@ -293,7 +294,7 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
                     return Fiber.frameReturn();
                 }));
         if (!b) {
-            f.completeExceptionally(new RaftException("group should stop"));
+            f.completeExceptionally(new GroupStopException());
         }
         return f;
     }

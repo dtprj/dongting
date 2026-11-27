@@ -449,7 +449,7 @@ public class RaftServer extends AbstractLifeCircle implements ChannelListener {
         Fiber initFiber = new Fiber("init-raft-group-" + g.getGroupId(),
                 gc.fiberGroup, initFiberFrame);
         if (!gc.fiberGroup.fireFiber(initFiber)) {
-            throw new RaftException("fire init fiber failed");
+            throw new GroupStopException("fire init fiber failed");
         }
     }
 
@@ -527,7 +527,7 @@ public class RaftServer extends AbstractLifeCircle implements ChannelListener {
     private CompletableFuture<Void> startMemberPing(RaftGroupImpl g) {
         GroupComponents gc = g.groupComponents;
         if (!gc.fiberGroup.fireFiber(gc.memberManager.createRaftPingFiber())) {
-            return CompletableFuture.failedFuture(new RaftException("fire raft ping fiber failed"));
+            return CompletableFuture.failedFuture(new GroupStopException("fire raft ping fiber failed"));
         }
         return gc.memberManager.getPingReadyFuture();
     }

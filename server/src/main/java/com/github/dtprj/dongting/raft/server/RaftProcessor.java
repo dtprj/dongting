@@ -157,7 +157,7 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
                 extra = String.valueOf(leaderId).getBytes(StandardCharsets.UTF_8);
             }
             log.warn("not leader, current leader is {}", leaderId);
-        } else if (root.getMessage() != null && root.getMessage().contains("the fiber group is not running")) {
+        } else if (root instanceof GroupStopException) {
             code = CmdCodes.RAFT_GROUP_STOPPED;
         } else if (root instanceof NetCodeException) {
             NetCodeException nce = (NetCodeException) root;

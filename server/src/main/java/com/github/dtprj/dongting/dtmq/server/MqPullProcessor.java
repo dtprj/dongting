@@ -24,13 +24,13 @@ import com.github.dtprj.dongting.fiber.FiberGroup;
 import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
-import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.WorkerThread;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
 import com.github.dtprj.dongting.raft.rpc.RaftSequenceProcessor;
 import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
 
@@ -124,7 +124,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
         RaftGroupImpl group = reqInfo.raftGroup;
         RaftShareStatus ss = group.raftStatus.getShareStatus();
         if (ss.shouldStop) {
-            throw new NetCodeException(CmdCodes.RAFT_GROUP_STOPPED, "raft group thread is stop");
+            throw new GroupStopException();
         }
         if (reqInfo.reqFrame.getBody().leaderOnly) {
             // the group ready callback may run in io thread if the future is already done

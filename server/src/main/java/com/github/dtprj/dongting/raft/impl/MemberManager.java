@@ -40,6 +40,7 @@ import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.RaftTimeoutException;
 import com.github.dtprj.dongting.raft.rpc.TransferLeaderReq;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.NotLeaderException;
 import com.github.dtprj.dongting.raft.server.RaftCallback;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -350,7 +351,7 @@ public class MemberManager {
         MutableBool started = new MutableBool(false);
         return new SimpleFrame<>("leaderCommit", frame -> {
             if (frame.isGroupShouldStopPlain()) {
-                finalFuture.completeExceptionally(new RaftException("raft group is stopping"));
+                finalFuture.completeExceptionally(new GroupStopException());
                 return Fiber.frameReturn();
             }
             // also rejects a stale commit if a concurrent abort or commit advanced the index
@@ -401,7 +402,7 @@ public class MemberManager {
         @Override
         public FrameCallResult execute(Void v) {
             if (isGroupShouldStopPlain()) {
-                throw new RaftException("raft group is stopping");
+                throw new GroupStopException();
             }
             if (total == 0) {
                 respCondition = groupConfig.fiberGroup.newCondition("membersReadyCheck-" + groupId);
@@ -559,7 +560,7 @@ public class MemberManager {
     private FiberFrame<Void> finishPrepareFuture(CompletableFuture<Long> f, long prepareIndex, DtTime timeout) {
         return new SimpleFrame<>("finishPrepareFuture", frame -> {
             if (frame.isGroupShouldStopPlain()) {
-                f.completeExceptionally(new RaftException("raft group is stopping"));
+                f.completeExceptionally(new GroupStopException());
                 return Fiber.frameReturn();
             }
             if (raftStatus.getLastApplied() < prepareIndex + 1) {
@@ -891,7 +892,7 @@ public class MemberManager {
     public void transferLeadership(int nodeId, CompletableFuture<Void> f, DtTime deadline) {
         if (!groupConfig.fiberGroup.fireFiber("transfer-leader",
                 new TranferLeaderFiberFrame(nodeId, f, deadline, false, 0, null))) {
-            f.completeExceptionally(new RaftException("fire transfer leader fiber failed"));
+            f.completeExceptionally(new GroupStopException("fire transfer leader fiber failed"));
         }
     }
 
@@ -951,7 +952,7 @@ public class MemberManager {
                 return true;
             }
             if (isGroupShouldStopPlain()) {
-                f.completeExceptionally(new RaftException("raft group is stopping"));
+                f.completeExceptionally(new GroupStopException());
                 clearMyCondition();
                 return true;
             }
@@ -1058,7 +1059,7 @@ public class MemberManager {
                     if (!groupConfig.fiberGroup.fireFiber("transfer-leader-retry",
                             new TranferLeaderFiberFrame(nodeId, f, deadline, true, lastLogMillis, condition))) {
                         clearMyCondition();
-                        f.completeExceptionally(new RaftException("fire retry fiber failed"));
+                        f.completeExceptionally(new GroupStopException("fire retry fiber failed"));
                     }
                     return;
                 }
