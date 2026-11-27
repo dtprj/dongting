@@ -25,6 +25,7 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.raft.RaftClient;
@@ -48,6 +49,7 @@ public class KvClient extends AbstractLifeCircle {
     private static final DtLog log = DtLogs.getLogger(KvClient.class);
     final KvClientConfig config;
     final RaftClient raftClient;
+    private final boolean ownRaftClient;
     private final WatchManager watchManager;
     final LockManager lockManager;
 
@@ -61,12 +63,22 @@ public class KvClient extends AbstractLifeCircle {
 
     public KvClient(KvClientConfig config, RaftClientConfig raftClientConfig,
                     NioClientConfig nioConfig) {
+        this(config, new RaftClient(raftClientConfig, nioConfig), true);
+    }
+
+    public KvClient(KvClientConfig config, RaftClient raftClient) {
+        this(config, raftClient, false);
+    }
+
+    private KvClient(KvClientConfig config, RaftClient raftClient, boolean ownRaftClient) {
         this.config = config;
         Objects.requireNonNull(config);
+        Objects.requireNonNull(raftClient);
         if (config.autoRenewalRetryMillis == null || config.autoRenewalRetryMillis.length == 0) {
             throw new IllegalArgumentException("autoRenewalRetryMillis is empty");
         }
-        this.raftClient = new RaftClient(raftClientConfig, nioConfig);
+        this.raftClient = raftClient;
+        this.ownRaftClient = ownRaftClient;
         this.watchManager = createClientWatchManager();
         this.lockManager = createLockManager();
         // push processors take the manager locks, never run them in io thread (bizThreads may be 0)
@@ -77,11 +89,12 @@ public class KvClient extends AbstractLifeCircle {
             }
             es.execute(r);
         };
+        NioClient nioClient = raftClient.getNioClient();
         KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager);
-        raftClient.getNioClient().register(Commands.DTKV_WATCH_NOTIFY_PUSH, clientProcessor, pushExecutor);
-        raftClient.getNioClient().register(Commands.DTKV_LOCK_PUSH, clientProcessor, pushExecutor);
-        raftClient.getNioClient().register(Commands.RAFT_SERVER_EVENT_PUSH, clientProcessor, pushExecutor);
-        raftClient.getNioClient().getConfig().channelListeners.add(watchManager);
+        nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, clientProcessor, pushExecutor);
+        nioClient.register(Commands.DTKV_LOCK_PUSH, clientProcessor, pushExecutor);
+        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, clientProcessor, pushExecutor);
+        nioClient.getConfig().channelListeners.add(watchManager);
     }
 
     static ExecutorService getFallbackExecutor() {
@@ -733,7 +746,11 @@ public class KvClient extends AbstractLifeCircle {
 
     @Override
     protected void doStart() {
-        raftClient.start();
+        if (ownRaftClient) {
+            raftClient.start();
+        } else if (raftClient.getStatus() != STATUS_RUNNING) {
+            throw new IllegalStateException("the shared RaftClient should be started before KvClient");
+        }
         ExecutorService es = getExecutor();
         if (es == null) {
             es = getFallbackExecutor();
@@ -750,10 +767,15 @@ public class KvClient extends AbstractLifeCircle {
         try {
             lockManager.removeAllLock();
             watchManager.removeAllWatch();
-            raftClient.stop(timeout);
+            if (ownRaftClient) {
+                raftClient.stop(timeout);
+            }
         } finally {
-            // remove after raft client stopped, avoid concurrent modification with io threads
-            raftClient.getNioClient().getConfig().channelListeners.remove(watchManager);
+            NioClient nioClient = raftClient.getNioClient();
+            // list is not thread safe, remove only after io thread stopped; the listener is inert when stopped
+            if (nioClient.getStatus() == STATUS_STOPPED) {
+                nioClient.getConfig().channelListeners.remove(watchManager);
+            }
         }
     }
 
