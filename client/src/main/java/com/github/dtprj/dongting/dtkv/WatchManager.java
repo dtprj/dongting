@@ -48,8 +48,6 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -74,8 +72,6 @@ public class WatchManager implements ChannelListener {
 
     private KeyWatch notifyQueueHead;
     private KeyWatch notifyQueueTail;
-
-    private ExecutorService innerExecutorService;
 
     private Executor userExecutor;
     private KvListener listener;
@@ -335,19 +331,14 @@ public class WatchManager implements ChannelListener {
     }
 
     private void dispatchToExecutor(Runnable r, long delayMillis) {
-        if (stopped.get() || innerExecutorService == null) {
+        if (stopped.get()) {
             return;
         }
         if (delayMillis > 0) {
             DtUtil.SCHEDULED_SERVICE.schedule(() -> dispatchToExecutor(r), delayMillis, TimeUnit.MILLISECONDS);
             return;
         }
-        try {
-            innerExecutorService.submit(r);
-        } catch (RejectedExecutionException e) {
-            log.error("task submit rejected, run it in fallback executor", e);
-            KvClient.getFallbackExecutor().submit(r);
-        }
+        raftClient.executeInBizExecutor(r);
     }
 
     public void removeWatch(int groupId, byte[]... keys) {
@@ -929,10 +920,6 @@ public class WatchManager implements ChannelListener {
             notifyQueueTail = null;
         }
         return e;
-    }
-
-    protected void setInnerExecutorService(ExecutorService es) {
-        this.innerExecutorService = es;
     }
 
     /**

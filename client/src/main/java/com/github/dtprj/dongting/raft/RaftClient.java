@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.raft;
 
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
+import com.github.dtprj.dongting.common.DtThreadFactory;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
@@ -44,6 +45,9 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -56,6 +60,7 @@ import static java.util.Objects.requireNonNull;
  */
 public class RaftClient extends AbstractLifeCircle {
     private static final DtLog log = DtLogs.getLogger(RaftClient.class);
+    private static volatile ExecutorService fallbackExecutor;
     private final RaftClientConfig config;
     protected final NioClient nioClient;
     // key is nodeId
@@ -481,6 +486,53 @@ public class RaftClient extends AbstractLifeCircle {
 
     public NioClient getNioClient() {
         return nioClient;
+    }
+
+    /**
+     * Submit a task to the biz executor of NioClient, or to the shared single-thread fallback executor
+     * if there is no biz executor (bizThreads is 0) or it rejects the task (e.g. the client is stopping).
+     * Tasks must be short and non-blocking.
+     */
+    public Future<?> submitInBizExecutor(Runnable task) {
+        ExecutorService es = nioClient.getBizExecutor();
+        if (es != null) {
+            try {
+                return es.submit(task);
+            } catch (RejectedExecutionException e) {
+                log.error("task submit rejected, run it in fallback executor", e);
+            }
+        }
+        return getFallbackExecutor().submit(task);
+    }
+
+    /**
+     * Same as {@link #submitInBizExecutor(Runnable)}, but without creating a Future.
+     */
+    public void executeInBizExecutor(Runnable task) {
+        ExecutorService es = nioClient.getBizExecutor();
+        if (es != null) {
+            try {
+                es.execute(task);
+                return;
+            } catch (RejectedExecutionException e) {
+                log.error("task submit rejected, run it in fallback executor", e);
+            }
+        }
+        getFallbackExecutor().execute(task);
+    }
+
+    private static ExecutorService getFallbackExecutor() {
+        ExecutorService es = fallbackExecutor;
+        if (es == null) {
+            synchronized (RaftClient.class) {
+                es = fallbackExecutor;
+                if (es == null) {
+                    es = Executors.newSingleThreadExecutor(new DtThreadFactory("DtClientFallbackExecutor", true));
+                    fallbackExecutor = es;
+                }
+            }
+        }
+        return es;
     }
 
     public DtTime createDefaultTimeout() {

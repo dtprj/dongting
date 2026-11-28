@@ -25,7 +25,7 @@ public class RaftClientConfig {
      * If false, the callback of async operations will be executed in NioWorker IO thread, it's single thread,
      * you should never perform any blocking or CPU-intensive operations within the callbacks.
      * If true, the callback will be executed in NioClient's bizExecutor, which is configurable use bizThreads
-     * fields in NioClientConfig when constructing KvClient.
+     * fields in NioClientConfig when constructing RaftClient.
      */
     public boolean useBizExecutor = true;
 

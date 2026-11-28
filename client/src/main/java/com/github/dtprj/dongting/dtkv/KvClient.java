@@ -35,8 +35,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -52,8 +50,6 @@ public class KvClient extends AbstractLifeCircle {
     private final boolean ownRaftClient;
     private final WatchManager watchManager;
     final LockManager lockManager;
-
-    private static volatile ExecutorService fallbackExecutor;
 
     private static final DecoderCallbackCreator<KvResp> DECODER = ctx -> ctx.toDecoderCallback(new KvResp.Callback());
 
@@ -82,37 +78,13 @@ public class KvClient extends AbstractLifeCircle {
         this.watchManager = createClientWatchManager();
         this.lockManager = createLockManager();
         // push processors take the manager locks, never run them in io thread (bizThreads may be 0)
-        Executor pushExecutor = r -> {
-            ExecutorService es = raftClient.getNioClient().getBizExecutor();
-            if (es == null) {
-                es = getFallbackExecutor();
-            }
-            es.execute(r);
-        };
+        Executor pushExecutor = raftClient::executeInBizExecutor;
         NioClient nioClient = raftClient.getNioClient();
         KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager);
         nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, clientProcessor, pushExecutor);
         nioClient.register(Commands.DTKV_LOCK_PUSH, clientProcessor, pushExecutor);
         nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, clientProcessor, pushExecutor);
         nioClient.getConfig().channelListeners.add(watchManager);
-    }
-
-    static ExecutorService getFallbackExecutor() {
-        ExecutorService es = fallbackExecutor;
-        if (es == null) {
-            synchronized (LockManager.class) {
-                es = fallbackExecutor;
-                if (es == null) {
-                    es = Executors.newSingleThreadExecutor(r -> {
-                        Thread t = new Thread(r, "DtKvClientFallbackExecutor");
-                        t.setDaemon(true);
-                        return t;
-                    });
-                    fallbackExecutor = es;
-                }
-            }
-        }
-        return es;
     }
 
     protected WatchManager createClientWatchManager() {
@@ -751,16 +723,6 @@ public class KvClient extends AbstractLifeCircle {
         } else if (raftClient.getStatus() != STATUS_RUNNING) {
             throw new IllegalStateException("the shared RaftClient should be started before KvClient");
         }
-        ExecutorService es = getExecutor();
-        if (es == null) {
-            es = getFallbackExecutor();
-        }
-        lockManager.setExecuteService(es);
-        watchManager.setInnerExecutorService(es);
-    }
-
-    protected ExecutorService getExecutor() {
-        return raftClient.getNioClient().getBizExecutor();
     }
 
     protected void doStop(DtTime timeout, boolean force) {

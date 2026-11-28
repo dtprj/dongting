@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.dtkv.server;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.dtkv.KvClient;
+import com.github.dtprj.dongting.dtkv.KvClientConfig;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvListener;
 import com.github.dtprj.dongting.dtkv.KvReq;
@@ -32,6 +33,7 @@ import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
+import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.RaftRole;
@@ -59,6 +61,7 @@ import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -74,6 +77,7 @@ public class WatchManagerTest implements KvListener {
     private static int groupId;
     private static String serviceServersStr;
     private KvClient client;
+    private MockRaftClient raftClient;
     private MockWatchManager manager;
     private ConcurrentLinkedQueue<WatchEvent> events;
 
@@ -211,10 +215,6 @@ public class WatchManagerTest implements KvListener {
             super(kvClient, stopped, heartbeatIntervalMillis, reRegisterJitterMillis, permitRetryMillis);
         }
 
-        void setExecutor(ExecutorService es) {
-            setInnerExecutorService(es);
-        }
-
         @Override
         protected void sendSyncReq(RaftNode n, WatchReq req, RpcCallback<Void> c) {
             lastSyncNode = n;
@@ -281,17 +281,43 @@ public class WatchManagerTest implements KvListener {
         }
     }
 
+    private static class MockRaftClient extends RaftClient {
+        private volatile ExecutorService executor;
+
+        void setExecutor(ExecutorService es) {
+            executor = es;
+        }
+
+        @Override
+        public Future<?> submitInBizExecutor(Runnable task) {
+            ExecutorService es = executor;
+            return es != null ? es.submit(task) : super.submitInBizExecutor(task);
+        }
+
+        @Override
+        public void executeInBizExecutor(Runnable task) {
+            ExecutorService es = executor;
+            if (es != null) {
+                es.execute(task);
+                return;
+            }
+            super.executeInBizExecutor(task);
+        }
+    }
+
     private void init(long heartbeatIntervalMillis, boolean setListener) {
-        client = new KvClient() {
+        raftClient = new MockRaftClient();
+        client = new KvClient(new KvClientConfig(), raftClient) {
             @Override
             protected WatchManager createClientWatchManager() {
                 return new MockWatchManager(this, () -> getStatus() >= STATUS_PREPARE_STOP,
                         Tick.tick(heartbeatIntervalMillis), 0, 0);
             }
         };
+        raftClient.start();
         client.start();
-        client.getRaftClient().clientAddNode(serviceServersStr);
-        client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+        raftClient.clientAddNode(serviceServersStr);
+        raftClient.clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
         manager = (MockWatchManager) client.getWatchManager();
         if (setListener) {
             manager.setListener(this, MockExecutors.ioExecutor());
@@ -301,6 +327,7 @@ public class WatchManagerTest implements KvListener {
     @AfterEach
     public void teardown() {
         client.stop(new DtTime(1, TimeUnit.SECONDS), true);
+        raftClient.stop(new DtTime(1, TimeUnit.SECONDS));
     }
 
     private static class PushEvent {
@@ -617,7 +644,7 @@ public class WatchManagerTest implements KvListener {
     public void testHeartbeatTaskStopAfterRemove() throws Exception {
         init(2, true);
         CountingExecutor countingExecutor = new CountingExecutor();
-        manager.setExecutor(countingExecutor);
+        raftClient.setExecutor(countingExecutor);
         String key1 = "testHeartbeatTaskStop_key1";
         manager.addWatch(groupId, key1.getBytes());
         waitForEvents(new PushEvent(-1, key1, null));

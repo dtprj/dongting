@@ -105,7 +105,7 @@ public class DistributedLockImpl implements DistributedLock {
     private void fireCallbackTaskInLock(Runnable task) {
         Objects.requireNonNull(task);
         sequentialTasks.addLast(task);
-        lockManager.submitTask(sequentialRunnable);
+        lockManager.raftClient.executeInBizExecutor(sequentialRunnable);
     }
 
     private void runCallback() {

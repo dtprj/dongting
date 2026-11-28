@@ -23,9 +23,7 @@ import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
 
 import java.util.HashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -40,17 +38,12 @@ public class LockManager {
 
     final KvClient kvClient;
     final RaftClient raftClient;
-    private ExecutorService executeService;
 
     private int nextLockId = 1;
 
     protected LockManager(KvClient kvClient) {
         this.kvClient = kvClient;
         this.raftClient = kvClient.getRaftClient();
-    }
-
-    void setExecuteService(ExecutorService es) {
-        executeService = es;
     }
 
     private static class LockHolder {
@@ -196,20 +189,11 @@ public class LockManager {
 
     Future<?> scheduleTask(Runnable task, long delay, TimeUnit unit) {
         if (delay == 0) {
-            return submitTask(task);
+            return raftClient.submitInBizExecutor(task);
         } else {
-            // run task in executeService, don't block DtUtil.SCHEDULED_SERVICE
-            Runnable r = () -> submitTask(task);
+            // run task in the client executor, don't block DtUtil.SCHEDULED_SERVICE
+            Runnable r = () -> raftClient.submitInBizExecutor(task);
             return DtUtil.SCHEDULED_SERVICE.schedule(r, delay, unit);
-        }
-    }
-
-    Future<?> submitTask(Runnable task) {
-        try {
-            return executeService.submit(task);
-        } catch (RejectedExecutionException e) {
-            log.error("task submit rejected, run it in fallback executor", e);
-            return KvClient.getFallbackExecutor().submit(task);
         }
     }
 }
