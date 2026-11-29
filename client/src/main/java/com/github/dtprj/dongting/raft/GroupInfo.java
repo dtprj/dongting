@@ -35,25 +35,11 @@ public class GroupInfo {
     final DtTime lastLeaderFailTime;
     final DtTime lastFindFailTime;
 
-    GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader, boolean createFuture) {
-        this.groupId = groupId;
-        this.servers = Objects.requireNonNull(servers, "servers");
-        this.serversEpoch = serversEpoch;
-        if (createFuture) {
-            this.leaderFuture = new CompletableFuture<>();
-        } else {
-            this.leaderFuture = null;
-        }
-        this.leader = leader;
-        this.lastLeaderFailTime = null;
-        this.lastFindFailTime = null;
-    }
-
     private GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime lastLeaderFailTime,
                       DtTime lastFindFailTime) {
         this.groupId = groupId;
-        this.servers = servers;
+        this.servers = Objects.requireNonNull(servers, "servers");
         this.serversEpoch = serversEpoch;
         this.leader = leader;
         this.leaderFuture = leaderFuture;
@@ -61,14 +47,39 @@ public class GroupInfo {
         this.lastFindFailTime = lastFindFailTime;
     }
 
-    public static GroupInfo createByLastLeaderFailTime(GroupInfo old, DtTime lastLeaderFailTime) {
-        return new GroupInfo(old.groupId, old.servers, old.serversEpoch, old.leader, old.leaderFuture,
-                lastLeaderFailTime, null);
+    static GroupInfo newGroup(int groupId, List<RaftNode> servers) {
+        return new GroupInfo(groupId, servers, 0, null, new CompletableFuture<>(), null, null);
     }
 
-    public static GroupInfo createByLastFindFailTime(GroupInfo old, DtTime lastFindFailTime) {
-        return new GroupInfo(old.groupId, old.servers, old.serversEpoch + 1, null, null,
-                null, lastFindFailTime);
+    GroupInfo replaceServers(List<RaftNode> servers, RaftNode leader, boolean findLeader) {
+        return new GroupInfo(groupId, servers, serversEpoch + 1, leader,
+                findLeader ? new CompletableFuture<>() : null, null, null);
+    }
+
+    GroupInfo withLeader(RaftNode leader) {
+        return copyWith(serversEpoch + 1, leader, null, null, null);
+    }
+
+    GroupInfo withoutLeader() {
+        return copyWith(serversEpoch + 1, null, null, null, null);
+    }
+
+    GroupInfo startFindLeader() {
+        return copyWith(serversEpoch + 1, leader, new CompletableFuture<>(), null, null);
+    }
+
+    GroupInfo withLeaderFailTime() {
+        return copyWith(serversEpoch, leader, leaderFuture, new DtTime(), null);
+    }
+
+    GroupInfo withFindFailTime() {
+        return copyWith(serversEpoch + 1, null, null, null, new DtTime());
+    }
+
+    private GroupInfo copyWith(int serversEpoch, RaftNode leader, CompletableFuture<GroupInfo> leaderFuture,
+                               DtTime lastLeaderFailTime, DtTime lastFindFailTime) {
+        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
+                lastLeaderFailTime, lastFindFailTime);
     }
 
     public boolean contains(RaftNode node) {

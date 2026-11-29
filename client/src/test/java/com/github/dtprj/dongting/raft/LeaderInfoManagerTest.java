@@ -181,7 +181,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
 
         client.clientAddOrUpdateGroup(1, new int[]{1, 2, 3});
 
-        // After all queries fail, the group is replaced by createByLastFindFailTime
+        // After all queries fail, the group info records the find fail time
         GroupInfo gi = client.getGroup(1);
         assertNull(gi.leader);
         assertNull(gi.leaderFuture);

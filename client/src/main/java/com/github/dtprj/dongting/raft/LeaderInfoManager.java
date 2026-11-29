@@ -15,7 +15,6 @@
  */
 package com.github.dtprj.dongting.raft;
 
-import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -100,18 +99,19 @@ final class LeaderInfoManager {
         }
 
         Collections.shuffle(managedServers);
-        GroupInfo gi;
-        int epoch = oldGroupInfo == null ? 0 : oldGroupInfo.serversEpoch + 1;
         boolean oldLeaderOK = leader != null && leader.peer.status == PeerStatus.connected
                 && oldGroupInfo.lastLeaderFailTime == null;
         boolean findInProgress = oldGroupInfo != null && oldGroupInfo.leaderFuture != null
                 && !oldGroupInfo.leaderFuture.isDone();
-        if (oldLeaderOK && !findInProgress) {
-            gi = new GroupInfo(groupId, unmodifiableList(managedServers), epoch, leader, false);
-            log.info("use old leader for group {}, leader={}", groupId, leader.nodeId);
-        } else {
-            gi = new GroupInfo(groupId, unmodifiableList(managedServers), epoch, leader, true);
+        boolean needFindLeader = !oldLeaderOK || findInProgress;
+        List<RaftNode> newServers = unmodifiableList(managedServers);
+        GroupInfo gi = oldGroupInfo == null
+                ? GroupInfo.newGroup(groupId, newServers)
+                : oldGroupInfo.replaceServers(newServers, leader, needFindLeader);
+        if (needFindLeader) {
             log.info("find leader for group {}", groupId);
+        } else {
+            log.info("use old leader for group {}, leader={}", groupId, leader.nodeId);
         }
         // Publish the new group before leader lookup. The queryRaftServerStatus() in findLeader()
         // may complete immediately and re-enter processLeaderQueryResult() in the current thread via CompletableFuture.
@@ -147,11 +147,10 @@ final class LeaderInfoManager {
         return false;
     }
 
-    private GroupInfo createAndPutGroupInfo(GroupInfo old, RaftNode leader, boolean createFuture) {
-        GroupInfo gi = new GroupInfo(old.groupId, old.servers, old.serversEpoch + 1, leader, createFuture);
-        groups.put(gi.groupId, gi);
-        finishOldGroupFutureIfNecessary(gi, old);
-        return gi;
+    private GroupInfo replaceGroupInfo(GroupInfo old, GroupInfo newGroupInfo) {
+        groups.put(newGroupInfo.groupId, newGroupInfo);
+        finishOldGroupFutureIfNecessary(newGroupInfo, old);
+        return newGroupInfo;
     }
 
     // The caller must ensure that groups.put() has been invoked before calling this method,
@@ -203,8 +202,7 @@ final class LeaderInfoManager {
             if (currentGroupInfo != oldGroupInfo || currentGroupInfo.lastLeaderFailTime != null) {
                 return;
             }
-            GroupInfo newGroupInfo = GroupInfo.createByLastLeaderFailTime(oldGroupInfo, new DtTime());
-            groups.put(oldGroupInfo.groupId, newGroupInfo);
+            groups.put(oldGroupInfo.groupId, oldGroupInfo.withLeaderFailTime());
         } finally {
             lock.unlock();
         }
@@ -240,7 +238,7 @@ final class LeaderInfoManager {
             }
             RaftNode leader = parseLeader(lastReqGroupInfo, suggestLeaderId);
             if (leader != null) {
-                return createAndPutGroupInfo(lastReqGroupInfo, leader, false);
+                return replaceGroupInfo(lastReqGroupInfo, lastReqGroupInfo.withLeader(leader));
             } else {
                 return null;
             }
@@ -267,7 +265,7 @@ final class LeaderInfoManager {
                     System.nanoTime() - gi.lastFindFailTime.createTimeNanos < 1_000_000_000) {
                 return DtUtil.failedFuture(new RaftException("find leader fail recently"));
             }
-            GroupInfo newGroupInfo = createAndPutGroupInfo(gi, gi.leader, true);
+            GroupInfo newGroupInfo = replaceGroupInfo(gi, gi.startFindLeader());
             ArrayList<RaftNode> servers = new ArrayList<>(newGroupInfo.servers);
             Collections.shuffle(servers);
             Iterator<RaftNode> it = servers.iterator();
@@ -283,8 +281,7 @@ final class LeaderInfoManager {
         if (!it.hasNext()) {
             log.error("can't find leader for group {}", gi.groupId);
             // set new group info, to trigger next find
-            GroupInfo newGroupInfo = GroupInfo.createByLastFindFailTime(gi, new DtTime());
-            groups.put(gi.groupId, newGroupInfo);
+            groups.put(gi.groupId, gi.withFindFailTime());
             //noinspection DataFlowIssue
             gi.leaderFuture.completeExceptionally(new RaftException("can't find leader for group " + gi.groupId));
             return;
@@ -333,7 +330,7 @@ final class LeaderInfoManager {
                         log.debug("find leader for group {}: {}", gi.groupId, leader);
                         if (leader.peer.status == PeerStatus.connected) {
                             log.info("group {} connected to leader: {}", gi.groupId, leader);
-                            createAndPutGroupInfo(gi, leader, false);
+                            replaceGroupInfo(gi, gi.withLeader(leader));
                         } else {
                             try {
                                 nioClient.connect(leader.peer)
@@ -371,12 +368,11 @@ final class LeaderInfoManager {
                 RaftException re = new RaftException("connect to leader " + leader + " fail", e);
                 // Publish fallback group info before completing the future. The completion callback
                 // may re-enter RaftClient immediately and should observe the updated map state.
-                GroupInfo newGroupInfo = new GroupInfo(gi.groupId, gi.servers, gi.serversEpoch + 1, null, false);
-                groups.put(gi.groupId, newGroupInfo);
+                groups.put(gi.groupId, gi.withoutLeader());
                 gi.leaderFuture.completeExceptionally(re);
             } else {
                 log.info("group {} connected to leader: {}", gi.groupId, leader);
-                createAndPutGroupInfo(gi, leader, false);
+                replaceGroupInfo(gi, gi.withLeader(leader));
             }
         } finally {
             lock.unlock();
