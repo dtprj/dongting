@@ -62,6 +62,7 @@ public class KvClient extends AbstractLifeCircle {
         this(config, new RaftClient(raftClientConfig, nioConfig), true);
     }
 
+    /** Share a RaftClient, e.g. with MqClient. The RaftClient and this client should have the same lifecycle. */
     public KvClient(KvClientConfig config, RaftClient raftClient) {
         this(config, raftClient, false);
     }
@@ -80,10 +81,11 @@ public class KvClient extends AbstractLifeCircle {
         // push processors take the manager locks, never run them in io thread (bizThreads may be 0)
         Executor pushExecutor = raftClient::executeInBizExecutor;
         NioClient nioClient = raftClient.getNioClient();
-        KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager);
+        KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager,
+                () -> getStatus() >= STATUS_PREPARE_STOP);
         nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, clientProcessor, pushExecutor);
         nioClient.register(Commands.DTKV_LOCK_PUSH, clientProcessor, pushExecutor);
-        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, clientProcessor, pushExecutor);
+        raftClient.addServerEventListener(watchManager);
         nioClient.getConfig().channelListeners.add(watchManager);
     }
 
@@ -733,6 +735,7 @@ public class KvClient extends AbstractLifeCircle {
                 raftClient.stop(timeout);
             }
         } finally {
+            raftClient.removeServerEventListener(watchManager);
             NioClient nioClient = raftClient.getNioClient();
             // list is not thread safe, remove only after io thread stopped; the listener is inert when stopped
             if (nioClient.getStatus() == STATUS_STOPPED) {

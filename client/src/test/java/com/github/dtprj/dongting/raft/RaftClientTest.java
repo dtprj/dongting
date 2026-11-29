@@ -19,17 +19,28 @@ import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.TestUtil;
 import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.Commands;
+import com.github.dtprj.dongting.net.DtChannel;
+import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
+import com.github.dtprj.dongting.net.NioClientConfig;
+import com.github.dtprj.dongting.net.NioServer;
+import com.github.dtprj.dongting.net.NioServerConfig;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
+import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.test.TestPorts;
 import com.github.dtprj.dongting.test.Tick;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -500,6 +511,61 @@ public class RaftClientTest extends RaftClientTestBase {
         assertThrows(IllegalStateException.class, () ->
                 client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
                         timeout, (result, ex) -> {}));
+    }
+
+    // ==================== Server Event Push ====================
+
+    @Test
+    public void testServerEventPush() throws Exception {
+        int port = TestPorts.getPort();
+        NioServerConfig serverConfig = new NioServerConfig();
+        serverConfig.port = port;
+        NioServer server = new NioServer(serverConfig);
+        NioClientConfig clientConfig = new NioClientConfig("RaftClientTest");
+        clientConfig.hostPorts = Collections.singletonList(new HostPort("127.0.0.1", port));
+        RaftClient raftClient = new RaftClient(new RaftClientConfig(), clientConfig);
+        LinkedBlockingQueue<RaftServerEventPush> events = new LinkedBlockingQueue<>();
+        AtomicInteger faultyCount = new AtomicInteger();
+        ServerEventListener faultyListener = ev -> {
+            faultyCount.incrementAndGet();
+            throw new RuntimeException("mock listener error");
+        };
+        raftClient.addServerEventListener(faultyListener);
+        raftClient.addServerEventListener(events::add);
+        // duplicate registration is rejected
+        assertFalse(raftClient.addServerEventListener(faultyListener));
+        try {
+            server.start();
+            raftClient.start();
+            raftClient.getNioClient().waitStart(new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS));
+            DtChannel dtc = server.getClients().values().iterator().next();
+            DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
+
+            RaftServerEventPush push = new RaftServerEventPush(1, 2, RaftServerEventPush.EVENT_GROUP_STOP);
+            server.sendOneWay(dtc, new SimpleWritePacket(Commands.RAFT_SERVER_EVENT_PUSH, push), timeout, (r, e) -> {});
+
+            RaftServerEventPush received = events.poll(Tick.tick(3000), TimeUnit.MILLISECONDS);
+            assertNotNull(received);
+            assertEquals(1, received.groupId);
+            assertEquals(2, received.nodeId);
+            assertEquals(RaftServerEventPush.EVENT_GROUP_STOP, received.eventType);
+            // the faulty listener is registered first, so faultyCount is visible once poll() returns
+            assertEquals(1, faultyCount.get());
+
+            assertTrue(raftClient.removeServerEventListener(faultyListener));
+            assertFalse(raftClient.removeServerEventListener(faultyListener));
+            RaftServerEventPush serverStop = new RaftServerEventPush(0, 3, RaftServerEventPush.EVENT_SERVER_STOP);
+            server.sendOneWay(dtc, new SimpleWritePacket(Commands.RAFT_SERVER_EVENT_PUSH, serverStop), timeout, (r, e) -> {});
+
+            received = events.poll(Tick.tick(3000), TimeUnit.MILLISECONDS);
+            assertNotNull(received);
+            assertEquals(0, received.groupId);
+            assertEquals(3, received.nodeId);
+            assertEquals(RaftServerEventPush.EVENT_SERVER_STOP, received.eventType);
+            assertEquals(1, faultyCount.get());
+        } finally {
+            TestUtil.stop(raftClient, server);
+        }
     }
 
     // ==================== MockWritePacket ====================

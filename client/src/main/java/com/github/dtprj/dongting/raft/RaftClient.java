@@ -15,6 +15,8 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.codec.DecodeContext;
+import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
 import com.github.dtprj.dongting.common.DtThreadFactory;
@@ -24,16 +26,20 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.Commands;
+import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
+import com.github.dtprj.dongting.net.PacketType;
 import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
+import com.github.dtprj.dongting.net.ReqContext;
+import com.github.dtprj.dongting.net.ReqProcessor;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 
@@ -44,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,6 +75,7 @@ public class RaftClient extends AbstractLifeCircle {
     // shared with LeaderInfoManager, guards nodes and groups
     private final ReentrantLock lock = new ReentrantLock();
     final LeaderInfoManager leaderInfoManager;
+    private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
         this(new RaftClientConfig(), new NioClientConfig("RaftClient"));
@@ -77,6 +85,8 @@ public class RaftClient extends AbstractLifeCircle {
         this.config = raftClientConfig;
         this.nioClient = new NioClient(nioClientConfig);
         this.leaderInfoManager = new LeaderInfoManager(this, nioClient, lock);
+        // listeners may take locks, never run them in io thread (bizThreads may be 0)
+        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
     }
 
     private void checkStatus() {
@@ -334,7 +344,7 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     protected <T> void sendRpcToPeer(Peer peer, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                      DtTime timeout, RpcCallback<T> callback) {
+                                     DtTime timeout, RpcCallback<T> callback) {
         nioClient.sendRequest(peer, request, decoder, timeout, callback);
     }
 
@@ -474,6 +484,16 @@ public class RaftClient extends AbstractLifeCircle {
         return allNodes.get(nodeId);
     }
 
+    public boolean addServerEventListener(ServerEventListener listener) {
+        requireNonNull(listener);
+        return serverEventListeners.addIfAbsent(listener);
+    }
+
+    public boolean removeServerEventListener(ServerEventListener listener) {
+        requireNonNull(listener);
+        return serverEventListeners.remove(listener);
+    }
+
     @Override
     protected void doStart() {
         nioClient.start();
@@ -541,5 +561,37 @@ public class RaftClient extends AbstractLifeCircle {
 
     public RaftClientConfig getConfig() {
         return config;
+    }
+
+    private class ServerEventProcessor extends ReqProcessor<RaftServerEventPush> {
+
+        @Override
+        public DecoderCallback<RaftServerEventPush> createDecoderCallback(int command, DecodeContext context) {
+            return context.toDecoderCallback(new RaftServerEventPush.Callback());
+        }
+
+        @Override
+        public WritePacket process(ReadPacket<RaftServerEventPush> packet, ReqContext reqContext) {
+            // nioClient stops last, pushes may still arrive while stopping
+            if (status >= STATUS_PREPARE_STOP) {
+                return packet.packetType == PacketType.TYPE_ONE_WAY ? null : new EmptyBodyRespPacket(CmdCodes.STOPPING);
+            }
+            RaftServerEventPush ev = packet.getBody();
+            for (ServerEventListener listener : serverEventListeners) {
+                try {
+                    listener.onServerEvent(ev);
+                } catch (Throwable e) {
+                    log.error("server event listener error, groupId={}, nodeId={}, eventType={}",
+                            ev.groupId, ev.nodeId, ev.eventType, e);
+                }
+            }
+            if (packet.packetType == PacketType.TYPE_ONE_WAY) {
+                return null;
+            } else {
+                // currently, server event push is always one-way,
+                // but we keep the code in case it changes in the future
+                return new EmptyBodyRespPacket(CmdCodes.SUCCESS);
+            }
+        }
     }
 }

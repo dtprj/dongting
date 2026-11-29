@@ -274,11 +274,6 @@ public class WatchManagerTest implements KvListener {
             lastNotifyNodeId = req.nodeId;
             return super.processNotify(req);
         }
-
-        @Override
-        protected void processServerEvent(RaftServerEventPush ev) {
-            super.processServerEvent(ev);
-        }
     }
 
     private static class MockRaftClient extends RaftClient {
@@ -568,7 +563,7 @@ public class WatchManagerTest implements KvListener {
         // reject all other candidates (the current server may report a real ok status),
         // so the switch target is deterministic regardless of candidate order
         mockQueryStatusExCount = new AtomicInteger(100);
-        manager.processServerEvent(event);
+        manager.onServerEvent(event);
         WaitUtil.waitUtil(() -> syncRespCount.get() > respBase && manager.lastSyncNode != current);
         assertSame(target, manager.lastSyncNode);
         return manager.lastSyncNode;

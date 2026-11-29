@@ -39,6 +39,7 @@ import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.RaftServerEventPush;
+import com.github.dtprj.dongting.raft.ServerEventListener;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -58,7 +59,7 @@ import java.util.function.Supplier;
 /**
  * @author huangli
  */
-public class WatchManager implements ChannelListener {
+public class WatchManager implements ChannelListener, ServerEventListener {
     private static final DtLog log = DtLogs.getLogger(WatchManager.class);
 
     private final RaftClient raftClient;
@@ -221,9 +222,10 @@ public class WatchManager implements ChannelListener {
         }, reRegisterJitterMillis <= 0 ? 0 : ThreadLocalRandom.current().nextLong(reRegisterJitterMillis));
     }
 
-    // push executor thread: the watched server or group is stopping, re-register watches on another server;
+    // biz executor thread: the watched server or group is stopping, re-register watches on another server;
     // jitter spreads mass re-register, same as onDisconnected
-    protected void processServerEvent(RaftServerEventPush ev) {
+    @Override
+    public void onServerEvent(RaftServerEventPush ev) {
         if (ev.eventType != RaftServerEventPush.EVENT_SERVER_STOP
                 && ev.eventType != RaftServerEventPush.EVENT_GROUP_STOP) {
             log.warn("ignore unknown server event, groupId={}, eventType={}, nodeId={}",

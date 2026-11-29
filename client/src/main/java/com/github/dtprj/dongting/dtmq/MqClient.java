@@ -56,7 +56,7 @@ public class MqClient extends AbstractLifeCircle {
         this(config, new RaftClient(raftConfig, nioConfig), true);
     }
 
-    /** Share an existing RaftClient. Its owner must start it before this client and stop it afterwards. */
+    /** Share a RaftClient, e.g. with KvClient. The RaftClient and this client should have the same lifecycle. */
     public MqClient(MqClientConfig config, RaftClient raftClient) {
         this(config, raftClient, false);
     }
