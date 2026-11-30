@@ -72,9 +72,9 @@ public class RaftClient extends AbstractLifeCircle {
     protected final NioClient nioClient;
     // key is nodeId
     final ConcurrentHashMap<Integer, RaftNode> allNodes = new ConcurrentHashMap<>();
-    // shared with LeaderInfoManager, guards nodes and groups
+    // shared with GroupInfoManager, guards nodes and groups
     private final ReentrantLock lock = new ReentrantLock();
-    final LeaderInfoManager leaderInfoManager;
+    final GroupInfoManager groupInfoManager;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -84,7 +84,7 @@ public class RaftClient extends AbstractLifeCircle {
     public RaftClient(RaftClientConfig raftClientConfig, NioClientConfig nioClientConfig) {
         this.config = raftClientConfig;
         this.nioClient = new NioClient(nioClientConfig);
-        this.leaderInfoManager = new LeaderInfoManager(this, nioClient, lock);
+        this.groupInfoManager = new GroupInfoManager(this, nioClient, lock);
         // listeners may take locks, never run them in io thread (bizThreads may be 0)
         nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
     }
@@ -167,7 +167,7 @@ public class RaftClient extends AbstractLifeCircle {
         lock.lock();
         try {
             for (int id : nodeIds) {
-                if (leaderInfoManager.isNodeInUseInLock(id)) {
+                if (groupInfoManager.isNodeInUseInLock(id)) {
                     throw new RaftException("node " + id + " is in use");
                 }
             }
@@ -199,12 +199,12 @@ public class RaftClient extends AbstractLifeCircle {
         }
         checkStatus();
         log.info("add or update group {}, serverIds={}", groupId, Arrays.toString(serverIds));
-        leaderInfoManager.addOrUpdateGroup(groupId, serverIds);
+        groupInfoManager.addOrUpdateGroup(groupId, serverIds);
     }
 
     public void clientRemoveGroup(int groupId) throws NetException {
         checkStatus();
-        leaderInfoManager.removeGroup(groupId);
+        groupInfoManager.removeGroup(groupId);
     }
 
     protected CompletableFuture<QueryStatusResp> queryRaftServerStatus(int nodeId, int groupId) {
@@ -272,7 +272,7 @@ public class RaftClient extends AbstractLifeCircle {
     public <T> void sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
                                 DtTime timeout, RpcCallback<T> callback) {
         checkStatus();
-        GroupInfo groupInfo = leaderInfoManager.getGroup(groupId);
+        GroupInfo groupInfo = groupInfoManager.getGroup(groupId);
         if (groupInfo == null) {
             invokeOriginCallback(callback, null, new NoSuchGroupException(groupId));
             return;
@@ -358,7 +358,7 @@ public class RaftClient extends AbstractLifeCircle {
                 NetCodeException ncEx = (NetCodeException) ex;
                 switch (ncEx.getCode()) {
                     case CmdCodes.NOT_RAFT_LEADER: {
-                        GroupInfo newGroupInfo = leaderInfoManager.updateLeaderFromExtra(ncEx.getExtra(), groupInfo);
+                        GroupInfo newGroupInfo = groupInfoManager.updateLeaderFromExtra(ncEx.getExtra(), groupInfo);
                         if (request.canRetry() && retry == 0) {
                             if (status == STATUS_RUNNING && newGroupInfo != null && newGroupInfo.leader != null
                                     && !timeout.isTimeout()) {
@@ -384,7 +384,7 @@ public class RaftClient extends AbstractLifeCircle {
                     case CmdCodes.RAFT_GROUP_NOT_INIT:
                     case CmdCodes.RAFT_GROUP_NOT_FOUND:
                     case CmdCodes.RAFT_GROUP_STOPPED: {
-                        leaderInfoManager.updateLeaderFailTime(groupInfo);
+                        groupInfoManager.updateLeaderFailTime(groupInfo);
                         if (request.canRetry() && retry == 0 && status == STATUS_RUNNING) {
                             try {
                                 request.prepareRetry();
@@ -405,17 +405,17 @@ public class RaftClient extends AbstractLifeCircle {
                     case CmdCodes.SYS_ERROR:
                     case CmdCodes.FLOW_CONTROL:
                     case CmdCodes.RAFT_GROUP_ERROR:
-                        leaderInfoManager.updateLeaderFailTime(groupInfo);
+                        groupInfoManager.updateLeaderFailTime(groupInfo);
                         break;
                     case CmdCodes.COMMAND_NOT_SUPPORT:
                     case CmdCodes.CLIENT_ERROR:
                         break;
                     default:
                         log.error("unknown error code: {}", ncEx.getCode());
-                        leaderInfoManager.updateLeaderFailTime(groupInfo);
+                        groupInfoManager.updateLeaderFailTime(groupInfo);
                 }
             } else if (ex != null) {
-                leaderInfoManager.updateLeaderFailTime(groupInfo);
+                groupInfoManager.updateLeaderFailTime(groupInfo);
             }
         } catch (Exception wrapperCallbackEx) {
             log.error("raft client callback error", wrapperCallbackEx);
@@ -473,11 +473,11 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     protected CompletableFuture<GroupInfo> updateLeaderInfo(Integer groupId, boolean force) {
-        return leaderInfoManager.updateLeaderInfo(groupId, force);
+        return groupInfoManager.updateLeaderInfo(groupId, force);
     }
 
     public GroupInfo getGroup(Integer groupId) {
-        return leaderInfoManager.getGroup(groupId);
+        return groupInfoManager.getGroup(groupId);
     }
 
     public RaftNode getNode(Integer nodeId) {

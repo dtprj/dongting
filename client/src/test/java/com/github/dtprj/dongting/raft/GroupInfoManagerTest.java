@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * @author huangli
  */
-public class LeaderInfoManagerTest extends RaftClientTestBase {
+public class GroupInfoManagerTest extends RaftClientTestBase {
 
     private static final Method CONNECT_TO_LEADER_CALLBACK = initConnectToLeaderCallbackMethod();
 
@@ -431,7 +431,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
         assertFalse(gi.leaderFuture.isDone());
 
         // metadata-only update, then the stale callback with the pre-update gi
-        client.leaderInfoManager.updateLeaderFailTime(gi);
+        client.groupInfoManager.updateLeaderFailTime(gi);
         GroupInfo updated = client.getGroup(1);
         assertNotSame(gi, updated);
         assertNotNull(updated.lastLeaderFailTime);
@@ -491,7 +491,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
 
     private static Method initConnectToLeaderCallbackMethod() {
         try {
-            Method method = LeaderInfoManager.class.getDeclaredMethod(
+            Method method = GroupInfoManager.class.getDeclaredMethod(
                     "connectToLeaderCallback", GroupInfo.class, RaftNode.class, Throwable.class);
             method.setAccessible(true);
             return method;
@@ -503,7 +503,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
     private static void invokeConnectToLeaderCallback(RaftClient client, GroupInfo gi,
                                                       RaftNode leader, Throwable ex) {
         try {
-            CONNECT_TO_LEADER_CALLBACK.invoke(client.leaderInfoManager, gi, leader, ex);
+            CONNECT_TO_LEADER_CALLBACK.invoke(client.groupInfoManager, gi, leader, ex);
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException(e);
         }

@@ -40,8 +40,8 @@ import static java.util.Objects.requireNonNull;
  *
  * @author huangli
  */
-final class LeaderInfoManager {
-    private static final DtLog log = DtLogs.getLogger(LeaderInfoManager.class);
+final class GroupInfoManager {
+    private static final DtLog log = DtLogs.getLogger(GroupInfoManager.class);
 
     private final RaftClient client;
     private final NioClient nioClient;
@@ -49,7 +49,7 @@ final class LeaderInfoManager {
     // key is groupId
     private final ConcurrentHashMap<Integer, GroupInfo> groups = new ConcurrentHashMap<>();
 
-    LeaderInfoManager(RaftClient client, NioClient nioClient, ReentrantLock lock) {
+    GroupInfoManager(RaftClient client, NioClient nioClient, ReentrantLock lock) {
         this.client = client;
         this.nioClient = nioClient;
         this.lock = lock;
