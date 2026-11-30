@@ -261,8 +261,8 @@ final class LeaderInfoManager {
             if (gi.leaderFuture != null && !force) {
                 return gi.leaderFuture;
             }
-            if (gi.lastFindFailTime != null && !force &&
-                    System.nanoTime() - gi.lastFindFailTime.createTimeNanos < 1_000_000_000) {
+            if (gi.lastFindLeaderFailTime != null && !force &&
+                    System.nanoTime() - gi.lastFindLeaderFailTime.createTimeNanos < 1_000_000_000) {
                 return DtUtil.failedFuture(new RaftException("find leader fail recently"));
             }
             GroupInfo newGroupInfo = replaceGroupInfo(gi, gi.startFindLeader());
@@ -281,8 +281,7 @@ final class LeaderInfoManager {
         if (!it.hasNext()) {
             log.error("can't find leader for group {}", gi.groupId);
             // set new group info, to trigger next find
-            groups.put(gi.groupId, gi.withFindFailTime());
-            //noinspection DataFlowIssue
+            groups.put(gi.groupId, gi.withFindLeaderFailTime());
             gi.leaderFuture.completeExceptionally(new RaftException("can't find leader for group " + gi.groupId));
             return;
         }

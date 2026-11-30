@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.common.DtTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * @author huangli
@@ -28,27 +29,29 @@ public class GroupInfo {
 
     public final int groupId;
     public final List<RaftNode> servers;
-    public final int serversEpoch; //overflow is allowed
+    // generation of (servers, leader, leaderFuture), overflow is allowed
+    public final int serversEpoch;
     public final RaftNode leader;
 
     final CompletableFuture<GroupInfo> leaderFuture;
     final DtTime lastLeaderFailTime;
-    final DtTime lastFindFailTime;
+    final DtTime lastFindLeaderFailTime;
 
     private GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime lastLeaderFailTime,
-                      DtTime lastFindFailTime) {
+                      DtTime lastFindLeaderFailTime) {
         this.groupId = groupId;
         this.servers = Objects.requireNonNull(servers, "servers");
         this.serversEpoch = serversEpoch;
         this.leader = leader;
         this.leaderFuture = leaderFuture;
         this.lastLeaderFailTime = lastLeaderFailTime;
-        this.lastFindFailTime = lastFindFailTime;
+        this.lastFindLeaderFailTime = lastFindLeaderFailTime;
     }
 
     static GroupInfo newGroup(int groupId, List<RaftNode> servers) {
-        return new GroupInfo(groupId, servers, 0, null, new CompletableFuture<>(), null, null);
+        return new GroupInfo(groupId, servers, ThreadLocalRandom.current().nextInt(), null,
+                new CompletableFuture<>(), null, null);
     }
 
     GroupInfo replaceServers(List<RaftNode> servers, RaftNode leader, boolean findLeader) {
@@ -69,10 +72,11 @@ public class GroupInfo {
     }
 
     GroupInfo withLeaderFailTime() {
+        // keep epoch and the same leaderFuture: this metadata-only update must not cancel an in-flight find
         return copyWith(serversEpoch, leader, leaderFuture, new DtTime(), null);
     }
 
-    GroupInfo withFindFailTime() {
+    GroupInfo withFindLeaderFailTime() {
         return copyWith(serversEpoch + 1, null, null, null, new DtTime());
     }
 

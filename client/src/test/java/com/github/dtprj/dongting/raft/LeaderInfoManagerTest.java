@@ -185,7 +185,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
         GroupInfo gi = client.getGroup(1);
         assertNull(gi.leader);
         assertNull(gi.leaderFuture);
-        assertNotNull(gi.lastFindFailTime);
+        assertNotNull(gi.lastFindLeaderFailTime);
     }
 
     @Test
@@ -355,7 +355,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
         GroupInfo gi = client.getGroup(1);
         assertNull(gi.leader);
         assertNull(gi.leaderFuture);
-        assertNotNull(gi.lastFindFailTime);
+        assertNotNull(gi.lastFindLeaderFailTime);
 
         // Try again quickly - should fast fail due to lastFindFailTime
         CompletableFuture<GroupInfo> f2 = client.updateLeaderInfo(1, false);
