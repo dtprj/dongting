@@ -294,17 +294,12 @@ final class LeaderInfoManager {
         }
     }
 
-    private void processLeaderQueryResult(GroupInfo gi, Iterator<RaftNode> it, QueryStatusResp status,
+    private void processLeaderQueryResult(GroupInfo findGi, Iterator<RaftNode> it, QueryStatusResp status,
                                           Throwable ex, RaftNode node) {
         lock.lock();
         try {
-            GroupInfo currentGroupInfo = groups.get(gi.groupId);
-            if (currentGroupInfo == null) {
-                requireNonNull(gi.leaderFuture).completeExceptionally(new RaftException("group id removed: " + gi.groupId));
-                return;
-            }
-            if (currentGroupInfo.serversEpoch != gi.serversEpoch) {
-                // group member changed, stop current find process, and wait new find action complete the future
+            GroupInfo gi = latestOfFind(findGi);
+            if (gi == null) {
                 return;
             }
             if (ex != null) {
@@ -349,17 +344,11 @@ final class LeaderInfoManager {
         }
     }
 
-    private void connectToLeaderCallback(GroupInfo gi, RaftNode leader, Throwable e) {
-        requireNonNull(gi.leaderFuture);
+    private void connectToLeaderCallback(GroupInfo findGi, RaftNode leader, Throwable e) {
         lock.lock();
         try {
-            GroupInfo currentGroupInfo = groups.get(gi.groupId);
-            if (currentGroupInfo == null) {
-                requireNonNull(gi.leaderFuture).completeExceptionally(new RaftException("group id removed: " + gi.groupId));
-                return;
-            }
-            if (currentGroupInfo.serversEpoch != gi.serversEpoch) {
-                // group member changed, stop current find process, and wait new find action complete the future
+            GroupInfo gi = latestOfFind(findGi);
+            if (gi == null) {
                 return;
             }
             if (e != null) {
@@ -376,6 +365,16 @@ final class LeaderInfoManager {
         } finally {
             lock.unlock();
         }
+    }
+
+    private GroupInfo latestOfFind(GroupInfo findGi) {
+        CompletableFuture<GroupInfo> f = requireNonNull(findGi.leaderFuture);
+        GroupInfo current = groups.get(findGi.groupId);
+        if (current == null) {
+            f.completeExceptionally(new RaftException("group id removed: " + findGi.groupId));
+            return null;
+        }
+        return current.leaderFuture == f ? current : null;
     }
 
     private RaftNode parseLeader(GroupInfo groupInfo, int leaderId) {

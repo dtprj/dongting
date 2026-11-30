@@ -338,7 +338,7 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
         assertEquals(queriesBefore, client.queryCount);
     }
 
-    // ==================== Additional Scenarios (5 tests) ====================
+    // ==================== Additional Scenarios (6 tests) ====================
 
     @Test
     public void testFindLeaderFastFail() {
@@ -414,6 +414,34 @@ public class LeaderInfoManagerTest extends RaftClientTestBase {
         pending1.complete(resp);
 
         assertTrue(f.isDone());
+    }
+
+    @Test
+    public void testUpdateLeaderFailTimeDuringFindLeader() {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+
+        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
+        client.queryResponses.add(pending);
+
+        client.clientAddOrUpdateGroup(1, new int[]{1, 2, 3});
+        GroupInfo gi = client.getGroup(1);
+        assertNotNull(gi.leaderFuture);
+        assertFalse(gi.leaderFuture.isDone());
+
+        // metadata-only update, then the stale callback with the pre-update gi
+        client.leaderInfoManager.updateLeaderFailTime(gi);
+        GroupInfo updated = client.getGroup(1);
+        assertNotSame(gi, updated);
+        assertNotNull(updated.lastLeaderFailTime);
+        assertSame(gi.leaderFuture, updated.leaderFuture);
+
+        pending.complete(createStatusResp(1, 2));
+
+        assertTrue(gi.leaderFuture.isDone());
+        assertEquals(2, gi.leaderFuture.join().leader.nodeId);
+        assertNull(client.getGroup(1).leaderFuture);
     }
 
     @Test

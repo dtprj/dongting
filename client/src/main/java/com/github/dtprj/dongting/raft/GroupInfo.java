@@ -60,30 +60,31 @@ public class GroupInfo {
     }
 
     GroupInfo withLeader(RaftNode leader) {
-        return copyWith(serversEpoch + 1, leader, null, null, null);
+        return copyWith(leader, null, null, null);
     }
 
     GroupInfo withoutLeader() {
-        return copyWith(serversEpoch + 1, null, null, null, null);
+        return copyWith(null, null, null, null);
     }
 
     GroupInfo startFindLeader() {
-        return copyWith(serversEpoch + 1, leader, new CompletableFuture<>(), null, null);
+        return copyWith(leader, new CompletableFuture<>(), null, null);
     }
 
     GroupInfo withLeaderFailTime() {
-        // keep epoch and the same leaderFuture: this metadata-only update must not cancel an in-flight find
-        return copyWith(serversEpoch, leader, leaderFuture, new DtTime(), null);
+        return copyWith(leader, leaderFuture, new DtTime(), null);
     }
 
     GroupInfo withFindLeaderFailTime() {
-        return copyWith(serversEpoch + 1, null, null, null, new DtTime());
+        return copyWith(null, null, null, new DtTime());
     }
 
-    private GroupInfo copyWith(int serversEpoch, RaftNode leader, CompletableFuture<GroupInfo> leaderFuture,
+    // servers never change here, so leader/leaderFuture identity decides the generation
+    private GroupInfo copyWith(RaftNode leader, CompletableFuture<GroupInfo> leaderFuture,
                                DtTime lastLeaderFailTime, DtTime lastFindFailTime) {
-        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
-                lastLeaderFailTime, lastFindFailTime);
+        boolean sameGeneration = leader == this.leader && leaderFuture == this.leaderFuture;
+        return new GroupInfo(groupId, servers, sameGeneration ? serversEpoch : serversEpoch + 1,
+                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime);
     }
 
     public boolean contains(RaftNode node) {
