@@ -125,8 +125,15 @@ public class KvClient extends AbstractLifeCircle {
         }
     }
 
+    private void checkStatus() {
+        if (getStatus() != STATUS_RUNNING) {
+            throw new IllegalStateException("KvClient is not running");
+        }
+    }
+
     protected <T> void sendAsync(int groupId, int cmd, KvReq req, FutureCallback<T> c,
                                  Function<ReadPacket<KvResp>, T> mapper) {
+        checkStatus();
         DtTime timeout = raftClient.createDefaultTimeout();
         EncodableBodyWritePacket wf = new EncodableBodyWritePacket(cmd, req);
         raftClient.sendRequest(groupId, wf, DECODER, timeout, (result, ex) ->
@@ -149,6 +156,7 @@ public class KvClient extends AbstractLifeCircle {
     }
 
     protected ReadPacket<KvResp> sendSync(int groupId, int cmd, KvReq req) {
+        checkStatus();
         DtTime timeout = raftClient.createDefaultTimeout();
         EncodableBodyWritePacket wf = new EncodableBodyWritePacket(cmd, req);
         ReadPacket<KvResp> p = raftClient.sendRequest(groupId, wf, DECODER, timeout);
@@ -675,6 +683,7 @@ public class KvClient extends AbstractLifeCircle {
      */
     public DistributedLock createLock(int groupId, byte[] key) throws IllegalStateException {
         checkKey(key, false);
+        checkStatus();
         return lockManager.createLock(groupId, key, null);
     }
 
@@ -692,6 +701,7 @@ public class KvClient extends AbstractLifeCircle {
      */
     public DistributedLock createLock(int groupId, byte[] key, Runnable expireListener) throws IllegalStateException {
         checkKey(key, false);
+        checkStatus();
         return lockManager.createLock(groupId, key, expireListener);
     }
 
@@ -715,6 +725,7 @@ public class KvClient extends AbstractLifeCircle {
         Objects.requireNonNull(listener);
         DtUtil.checkPositive(leaseMillis, "leaseMillis");
         checkKey(key, false);
+        checkStatus();
         return lockManager.createAutoRenewLock(groupId, key, leaseMillis, listener);
     }
 

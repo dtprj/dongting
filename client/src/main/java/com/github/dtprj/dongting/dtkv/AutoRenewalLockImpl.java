@@ -66,6 +66,12 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
 
     @Override
     public void doStart() {
+        if (currentTask == null) {
+            throw new IllegalStateException("lock is closed");
+        }
+        if (lockManager.kvClient.getStatus() != STATUS_RUNNING) {
+            throw new IllegalStateException("KvClient is not running");
+        }
         // the first run is immediate and run() clears scheduleFuture itself, don't assign it here
         lockManager.raftClient.executeInBizExecutor(currentTask);
     }
@@ -85,6 +91,10 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
                 return;
             }
             if (currentTask != this) {
+                return;
+            }
+            if (lockManager.raftClient.getStatus() != STATUS_RUNNING) {
+                log.warn("raft client is not running, stop auto renewal. key={}", key);
                 return;
             }
             scheduleFuture = null;
