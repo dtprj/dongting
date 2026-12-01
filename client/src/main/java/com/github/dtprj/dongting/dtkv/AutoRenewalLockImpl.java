@@ -66,7 +66,8 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
 
     @Override
     public void doStart() {
-        this.currentTask.scheduleFuture = lockManager.raftClient.submitInBizExecutor(currentTask);
+        // the first run is immediate and run() clears scheduleFuture itself, don't assign it here
+        lockManager.raftClient.executeInBizExecutor(currentTask);
     }
 
     private boolean isClosed() {
