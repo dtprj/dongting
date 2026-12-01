@@ -446,16 +446,15 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.syncAll = true;
     }
 
-    // in-flight callbacks hold busy; syncGroupInLock() only refreshes the group or restarts after a reset
-    private boolean isCurrentRequest(GroupWatches gw, int generation) {
-        if (stopped.get() || !gw.busy) {
-            return false;
-        }
+    // onGroupChanged is async, a callback may run before gw.servers is refreshed
+    private boolean serversChanged(GroupWatches gw) {
         GroupInfo current = raftClient.getGroup(gw.groupId);
-        if (current == null || current.servers != gw.servers) {
-            syncGroupInLock(gw);
-        }
-        return !gw.removedFromMap && generation == gw.generation;
+        return current == null || current.servers != gw.servers;
+    }
+
+    // in-flight callbacks hold busy
+    private boolean isStaleRequest(GroupWatches gw, int generation) {
+        return stopped.get() || !gw.busy || gw.removedFromMap || generation != gw.generation;
     }
 
     private void syncGroupInLock0(GroupWatches gw) {
@@ -532,7 +531,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         RpcCallback<Void> c = (frame, ex) -> {
             lock.lock();
             try {
-                if (!isCurrentRequest(gw, generation)) {
+                if (gw.busy && serversChanged(gw)) {
+                    syncGroupInLock(gw);
+                }
+                if (isStaleRequest(gw, generation)) {
                     return;
                 }
                 if (ex != null) {
@@ -633,7 +635,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         f.whenComplete((server, ex) -> dispatchToExecutor(() -> {
             lock.lock();
             try {
-                if (!isCurrentRequest(gw, generation)) {
+                if (gw.busy && serversChanged(gw)) {
+                    syncGroupInLock(gw);
+                }
+                if (isStaleRequest(gw, generation)) {
                     return;
                 }
                 gw.busy = false;
@@ -668,7 +673,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         sendQueryStatusReq(gw.server, gw.groupId, defer((frame, ex) -> {
             lock.lock();
             try {
-                if (!isCurrentRequest(gw, generation)) {
+                if (gw.busy && serversChanged(gw)) {
+                    syncGroupInLock(gw);
+                }
+                if (isStaleRequest(gw, generation)) {
                     return;
                 }
                 gw.busy = false;
