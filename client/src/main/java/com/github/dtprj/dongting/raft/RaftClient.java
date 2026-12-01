@@ -47,7 +47,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -73,8 +72,11 @@ public class RaftClient extends AbstractLifeCircle {
     protected final NioClient nioClient;
     // key is nodeId
     final ConcurrentHashMap<Integer, RaftNode> allNodes = new ConcurrentHashMap<>();
-    // shared with GroupInfoManager, guards nodes and groups
+    // shared with GroupInfoManager, guards nodes and groups; never held across a blocking operation,
+    // except inline callbacks and logging
     private final ReentrantLock lock = new ReentrantLock();
+    // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
+    private final ReentrantLock addNodeLock = new ReentrantLock();
     final GroupInfoManager groupInfoManager;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
@@ -111,11 +113,33 @@ public class RaftClient extends AbstractLifeCircle {
             throw new IllegalArgumentException("duplicated host port");
         }
         checkStatus();
+        // a leaderFuture callback runs under the raft lock, calling clientAddNode() there could deadlock with addNodeLock
+        if (lock.isHeldByCurrentThread()) {
+            throw new IllegalStateException("clientAddNode() must not be called inside raft client callbacks");
+        }
+        addNodeLock.lock();
+        try {
+            checkNodeConflict(nodes);
+            ArrayList<RaftNode> added = addPeers(nodes);
+            lock.lock();
+            try {
+                for (RaftNode n : added) {
+                    allNodes.put(n.nodeId, n);
+                }
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            addNodeLock.unlock();
+        }
+    }
+
+    private void checkNodeConflict(List<RaftNode> nodes) {
         lock.lock();
         try {
             HashSet<HostPort> existingHostPorts = new HashSet<>(allNodes.size() << 1);
-            for (Map.Entry<Integer, RaftNode> e : allNodes.entrySet()) {
-                existingHostPorts.add(e.getValue().hostPort);
+            for (RaftNode n : allNodes.values()) {
+                existingHostPorts.add(n.hostPort);
             }
             for (RaftNode newNode : nodes) {
                 if (allNodes.get(newNode.nodeId) != null) {
@@ -125,41 +149,44 @@ public class RaftClient extends AbstractLifeCircle {
                     throw new RaftException("node " + newNode.hostPort + " already exists");
                 }
             }
-            ArrayList<CompletableFuture<RaftNode>> futures = new ArrayList<>();
-            for (RaftNode n : nodes) {
-                // this operation should finish quickly
-                CompletableFuture<Peer> f = nioClient.addPeer(n.hostPort);
-                futures.add(f.thenApply(peer -> new RaftNode(n.nodeId, n.hostPort, peer)));
-            }
-            boolean success = false;
-            try {
-                DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
-                for (CompletableFuture<RaftNode> f : futures) {
-                    long rest = timeout.rest(TimeUnit.MILLISECONDS);
-                    if (rest > 0) {
-                        RaftNode n = f.get(rest, TimeUnit.MILLISECONDS);
-                        allNodes.put(n.nodeId, n);
-                    } else {
-                        throw new TimeoutException();
-                    }
-                }
-                success = true;
-            } catch (InterruptedException e) {
-                DtUtil.restoreInterruptStatus();
-                throw new NetException(e);
-            } catch (Exception e) {
-                throw new NetException(e);
-            } finally {
-                if (!success) {
-                    // all success or all fail
-                    for (RaftNode n : nodes) {
-                        nioClient.removePeer(n.hostPort);
-                        allNodes.remove(n.nodeId);
-                    }
-                }
-            }
         } finally {
             lock.unlock();
+        }
+    }
+
+    // the io worker completes these futures, so wait without the raft lock
+    private ArrayList<RaftNode> addPeers(List<RaftNode> nodes) {
+        ArrayList<CompletableFuture<RaftNode>> futures = new ArrayList<>(nodes.size());
+        for (RaftNode n : nodes) {
+            // this operation should finish quickly
+            CompletableFuture<Peer> f = nioClient.addPeer(n.hostPort);
+            futures.add(f.thenApply(peer -> new RaftNode(n.nodeId, n.hostPort, peer)));
+        }
+        ArrayList<RaftNode> added = new ArrayList<>(nodes.size());
+        boolean success = false;
+        try {
+            DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
+            for (CompletableFuture<RaftNode> f : futures) {
+                long rest = timeout.rest(TimeUnit.MILLISECONDS);
+                if (rest <= 0) {
+                    throw new TimeoutException();
+                }
+                added.add(f.get(rest, TimeUnit.MILLISECONDS));
+            }
+            success = true;
+            return added;
+        } catch (InterruptedException e) {
+            DtUtil.restoreInterruptStatus();
+            throw new NetException(e);
+        } catch (Exception e) {
+            throw new NetException(e);
+        } finally {
+            if (!success) {
+                // all success or all fail
+                for (RaftNode n : nodes) {
+                    nioClient.removePeer(n.hostPort);
+                }
+            }
         }
     }
 
@@ -215,6 +242,8 @@ public class RaftClient extends AbstractLifeCircle {
             return DtUtil.failedFuture(new RaftException("node not found: " + nodeId));
         }
         PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
+        // never wait for a permit: findLeader() sends it under the raft lock
+        req.acquirePermitNoWait = true;
         CompletableFuture<QueryStatusResp> f = new CompletableFuture<>();
         RpcCallback<QueryStatusResp> callback = RpcCallback.fromUnwrapFuture(f);
         nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, createDefaultTimeout(), callback);
@@ -468,6 +497,10 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
+    /**
+     * The future may complete in the io thread or inside the client lock, callbacks must not block;
+     * clientAddNode() is rejected there.
+     */
     public CompletableFuture<RaftNode> fetchLeader(int groupId) {
         checkStatus();
         return updateLeaderInfo(groupId, true).thenApply(gi -> gi.leader);
