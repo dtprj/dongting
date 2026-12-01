@@ -16,7 +16,7 @@
 package com.github.dtprj.dongting.raft;
 
 /**
- * Receive the events pushed from raft server, such as server stop or group stop.
+ * Receive server pushes and changes to the group membership managed by the client.
  * Register by {@link RaftClient#addServerEventListener(ServerEventListener)}.
  * <p>
  * The callback runs in bizExecutor of NioClient (or the fallback executor), it may be invoked concurrently
@@ -29,4 +29,8 @@ package com.github.dtprj.dongting.raft;
 public interface ServerEventListener {
 
     void onServerEvent(RaftServerEventPush event);
+
+    /** The server list of an existing group changed, or the group was removed; not fired when a group is added. */
+    default void onGroupChanged(int groupId) {
+    }
 }

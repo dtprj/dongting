@@ -59,6 +59,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 
 import static java.util.Objects.requireNonNull;
 
@@ -480,6 +481,17 @@ public class RaftClient extends AbstractLifeCircle {
         return groupInfoManager.getGroup(groupId);
     }
 
+    /**
+     * Probe the group's server list with a non-blocking status query and cache the ready node as
+     * {@link GroupInfo#readServer}. Connected nodes and the cached read server are preferred,
+     * failedServer (nullable) is tried last. A null result means the list changed or no server was
+     * suitable. A send permit failure fails the future; other node query failures try the next candidate.
+     */
+    public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failedServer,
+                                                      Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
+        return groupInfoManager.findReadServer(group, failedServer, query);
+    }
+
     public RaftNode getNode(Integer nodeId) {
         return allNodes.get(nodeId);
     }
@@ -492,6 +504,20 @@ public class RaftClient extends AbstractLifeCircle {
     public boolean removeServerEventListener(ServerEventListener listener) {
         requireNonNull(listener);
         return serverEventListeners.remove(listener);
+    }
+
+    void fireGroupChanged(int groupId) {
+        if (!serverEventListeners.isEmpty()) {
+            executeInBizExecutor(() -> {
+                for (ServerEventListener listener : serverEventListeners) {
+                    try {
+                        listener.onGroupChanged(groupId);
+                    } catch (Throwable e) {
+                        log.error("group change listener failed, groupId={}", groupId, e);
+                    }
+                }
+            });
+        }
     }
 
     @Override

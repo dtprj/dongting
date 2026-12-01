@@ -417,7 +417,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testUpdateLeaderFailTimeDuringFindLeader() {
+    public void testUpdateLeaderFailTimeDuringFindLeader() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
@@ -430,11 +430,22 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertNotNull(gi.leaderFuture);
         assertFalse(gi.leaderFuture.isDone());
 
-        // metadata-only update, then the stale callback with the pre-update gi
+        QueryStatusResp status = createStatusResp(1, 2);
+        status.role = RaftRole.follower.code;
+        RaftNode readServer = client.findReadServer(gi, gi.servers.get(0),
+                n -> CompletableFuture.completedFuture(status)).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertNotNull(readServer);
+        assertNull(gi.readServer);
+        assertSame(readServer, client.getGroup(1).readServer);
+        assertSame(readServer, client.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+
+        // The request predates the read-server update but still refers to the same leader lookup.
         client.groupInfoManager.updateLeaderFailTime(gi);
         GroupInfo updated = client.getGroup(1);
         assertNotSame(gi, updated);
         assertNotNull(updated.lastLeaderFailTime);
+        assertSame(readServer, updated.readServer);
         assertSame(gi.leaderFuture, updated.leaderFuture);
 
         pending.complete(createStatusResp(1, 2));

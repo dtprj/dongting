@@ -37,9 +37,12 @@ public class GroupInfo {
     final DtTime lastLeaderFailTime;
     final DtTime lastFindLeaderFailTime;
 
+    // best-effort cache of a node that was ready for local read, it may lag behind the real status
+    public final RaftNode readServer;
+
     private GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime lastLeaderFailTime,
-                      DtTime lastFindLeaderFailTime) {
+                      DtTime lastFindLeaderFailTime, RaftNode readServer) {
         this.groupId = groupId;
         this.servers = Objects.requireNonNull(servers, "servers");
         this.serversEpoch = serversEpoch;
@@ -47,16 +50,19 @@ public class GroupInfo {
         this.leaderFuture = leaderFuture;
         this.lastLeaderFailTime = lastLeaderFailTime;
         this.lastFindLeaderFailTime = lastFindLeaderFailTime;
+        this.readServer = readServer;
     }
 
     static GroupInfo newGroup(int groupId, List<RaftNode> servers) {
         return new GroupInfo(groupId, servers, ThreadLocalRandom.current().nextInt(), null,
-                new CompletableFuture<>(), null, null);
+                new CompletableFuture<>(), null, null, null);
     }
 
     GroupInfo replaceServers(List<RaftNode> servers, RaftNode leader, boolean findLeader) {
+        // a read server still in the list stays valid
+        RaftNode rs = servers.contains(readServer) ? readServer : null;
         return new GroupInfo(groupId, servers, serversEpoch + 1, leader,
-                findLeader ? new CompletableFuture<>() : null, null, null);
+                findLeader ? new CompletableFuture<>() : null, null, null, rs);
     }
 
     GroupInfo withLeader(RaftNode leader) {
@@ -84,7 +90,12 @@ public class GroupInfo {
                                DtTime lastLeaderFailTime, DtTime lastFindFailTime) {
         boolean sameGeneration = leader == this.leader && leaderFuture == this.leaderFuture;
         return new GroupInfo(groupId, servers, sameGeneration ? serversEpoch : serversEpoch + 1,
-                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime);
+                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime, readServer);
+    }
+
+    GroupInfo withReadServer(RaftNode node) {
+        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
+                lastLeaderFailTime, lastFindLeaderFailTime, node);
     }
 
     public boolean contains(RaftNode node) {

@@ -208,7 +208,9 @@ public class WatchManagerTest implements KvListener {
     private class MockWatchManager extends WatchManager {
 
         volatile RaftNode lastSyncNode;
+        volatile boolean lastSyncAll;
         volatile int lastNotifyNodeId;
+        CompletableFuture<RpcCallback<KvStatusResp>> pendingQueryOnNode1;
 
         protected MockWatchManager(KvClient kvClient, Supplier<Boolean> stopped, long heartbeatIntervalMillis,
                                    long reRegisterJitterMillis, long permitRetryMillis) {
@@ -217,6 +219,7 @@ public class WatchManagerTest implements KvListener {
 
         @Override
         protected void sendSyncReq(RaftNode n, WatchReq req, RpcCallback<Void> c) {
+            lastSyncAll = req.syncAll;
             lastSyncNode = n;
             syncReqCount.incrementAndGet();
             final RpcCallback<Void> orig = c;
@@ -241,6 +244,9 @@ public class WatchManagerTest implements KvListener {
 
         @Override
         protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> c) {
+            if (n.nodeId == 1 && pendingQueryOnNode1 != null && pendingQueryOnNode1.complete(c)) {
+                return;
+            }
             final RpcCallback<KvStatusResp> orig = c;
             c = (frame, ex) -> {
                 try {
@@ -520,6 +526,52 @@ public class WatchManagerTest implements KvListener {
         int count = syncReqCount.get();
         mockQueryStatusExCount = new AtomicInteger(1);
         WaitUtil.waitUtil(() -> syncReqCount.get() > count);
+    }
+
+    @Test
+    public void testClientMembershipChange() throws Exception {
+        init(10000, true);
+        String key = "testClientMembershipChange";
+        raftClient.clientAddOrUpdateGroup(groupId, new int[]{1});
+        manager.pendingQueryOnNode1 = new CompletableFuture<>();
+        manager.addWatch(groupId, key.getBytes());
+        RpcCallback<KvStatusResp> pending = manager.pendingQueryOnNode1.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+
+        // Do not wait for the old query (or the heartbeat) to register on the new server.
+        raftClient.clientAddOrUpdateGroup(groupId, new int[]{2});
+        waitForEvents(new PushEvent(-1, key, null));
+        assertSame(raftClient.getNode(2), manager.lastSyncNode);
+        KvStatusResp resp = new KvStatusResp();
+        resp.raftServerStatus = new QueryStatusResp();
+        resp.raftServerStatus.setInitFinished(true);
+        resp.raftServerStatus.role = RaftRole.follower.code;
+        ReadPacket<KvStatusResp> frame = new ReadPacket<>();
+        frame.setBody(resp);
+        pending.call(frame, null);
+        assertSame(raftClient.getNode(2), raftClient.getGroup(groupId).readServer);
+
+        // the current server is removed from the list: reset, find node 3 and re-register all watches
+        raftClient.clientAddOrUpdateGroup(groupId, new int[]{3});
+        WaitUtil.waitUtil(() -> manager.lastSyncNode == raftClient.getNode(3));
+        assertSame(raftClient.getNode(3), raftClient.getGroup(groupId).readServer);
+        assertTrue(manager.lastSyncAll);
+
+        // The current server is still a member: keep it and the cached read server,
+        // a new watch is synced incrementally.
+        int count = syncReqCount.get();
+        raftClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3});
+        assertSame(raftClient.getNode(3), raftClient.getGroup(groupId).readServer);
+        String key2 = key + "_2";
+        manager.addWatch(groupId, key2.getBytes());
+        WaitUtil.waitUtil(() -> syncReqCount.get() > count);
+        assertSame(raftClient.getNode(3), manager.lastSyncNode);
+        assertFalse(manager.lastSyncAll);
+        waitForEvents(new PushEvent(-1, key2, null));
+
+        raftClient.clientRemoveGroup(groupId);
+        WatchNotifyReq oldPush = new WatchNotifyReq(groupId, 3, List.of(new WatchNotify(
+                10000, WatchEvent.STATE_VALUE_EXISTS, key.getBytes(), null)));
+        assertEquals(KvCodes.REMOVE_ALL_WATCH, manager.processNotify(oldPush).bizCode);
     }
 
     @Test

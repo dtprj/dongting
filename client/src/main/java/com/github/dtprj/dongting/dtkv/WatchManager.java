@@ -30,7 +30,6 @@ import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.PeerStatus;
-import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.GroupInfo;
@@ -42,18 +41,17 @@ import com.github.dtprj.dongting.raft.RaftServerEventPush;
 import com.github.dtprj.dongting.raft.ServerEventListener;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -81,7 +79,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private static class GroupWatches {
         final int groupId;
         final HashMap<ByteArray, KeyWatch> watches = new HashMap<>();
+        List<RaftNode> servers;
         RaftNode server;
+        RaftNode failedServer;
+        int generation;
         boolean busy;
         boolean needSync;
         boolean syncAll;
@@ -91,8 +92,9 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         boolean removedFromMap;
         ScheduledFuture<?> scheduledFuture;
 
-        public GroupWatches(int groupId) {
-            this.groupId = groupId;
+        GroupWatches(GroupInfo group) {
+            this.groupId = group.groupId;
+            this.servers = group.servers;
         }
     }
 
@@ -123,7 +125,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         this.permitRetryMillis = permitRetryMillis;
     }
 
-    private void check(int groupId, byte[]... keys) {
+    private void checkKeys(byte[][] keys) {
         Objects.requireNonNull(keys);
         for (byte[] key : keys) {
             Objects.requireNonNull(key);
@@ -132,10 +134,14 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 throw new IllegalArgumentException(KvCodes.toStr(c));
             }
         }
+    }
 
-        if (raftClient.getGroup(groupId) == null) {
+    private GroupInfo requireGroup(int groupId) {
+        GroupInfo group = raftClient.getGroup(groupId);
+        if (group == null) {
             throw new RaftException("group not found: " + groupId);
         }
+        return group;
     }
 
     /**
@@ -146,16 +152,17 @@ public class WatchManager implements ChannelListener, ServerEventListener {
      * the keys.
      */
     public void addWatch(int groupId, byte[]... keys) {
-        check(groupId, keys);
+        checkKeys(keys);
         lock.lock();
         try {
             GroupWatches gw = watches.get(groupId);
+            GroupInfo group = requireGroup(groupId);
             int size = gw == null ? 0 : gw.watches.size();
             if (size + keys.length > WatchReq.MAX_SYNC_KEYS) {
                 throw new IllegalArgumentException("too many watches: " + (size + keys.length));
             }
             if (gw == null) {
-                gw = new GroupWatches(groupId);
+                gw = new GroupWatches(group);
                 watches.put(groupId, gw);
                 submitCheckTask(gw);
             }
@@ -209,8 +216,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     if (gw.server != null && gw.server.peer == peer) {
                         log.info("server disconnected, re-register watches, groupId={}, remote={}",
                                 gw.groupId, peer.endPoint);
-                        gw.needSync = true;
-                        gw.syncAll = true;
+                        resetServer(gw, gw.server);
                         syncGroupInLock(gw);
                     }
                 }
@@ -248,9 +254,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     }
                     log.info("server event received, re-register watches, groupId={}, eventType={}, nodeId={}, remote={}",
                             gw.groupId, ev.eventType, ev.nodeId, gw.server.peer.endPoint);
-                    gw.needSync = true;
-                    gw.syncAll = true;
-                    gw.server = null;
+                    resetServer(gw, gw.server);
                     syncGroupInLock(gw);
                 }
             } catch (Throwable e) {
@@ -259,6 +263,19 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 lock.unlock();
             }
         }, reRegisterJitterMillis <= 0 ? 0 : ThreadLocalRandom.current().nextLong(reRegisterJitterMillis));
+    }
+
+    @Override
+    public void onGroupChanged(int groupId) {
+        lock.lock();
+        try {
+            GroupWatches gw = watches.get(groupId);
+            if (gw != null) {
+                syncGroupInLock(gw);
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     // called in io thread; watches lost their server when all servers were unreachable,
@@ -344,9 +361,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     public void removeWatch(int groupId, byte[]... keys) {
-        check(groupId, keys);
+        checkKeys(keys);
         lock.lock();
         try {
+            requireGroup(groupId);
             GroupWatches gw = watches.get(groupId);
             if (gw == null) {
                 return;
@@ -373,22 +391,31 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 gw.busy = false;
                 return;
             }
-            if (gw.busy || gw.removedFromMap) {
+            if (gw.removedFromMap) {
                 return;
             }
-            gw.busy = true;
-
             GroupInfo gi = raftClient.getGroup(gw.groupId);
             if (gi == null) {
                 removeGroupWatches(gw);
                 return;
             }
-            if (gw.server == null || gw.server.peer.status != PeerStatus.connected || !gi.contains(gw.server)) {
+            if (gi.servers != gw.servers) {
+                gw.servers = gi.servers;
+                // a server still in the list keeps serving, in-flight requests stay valid
+                if (gw.server == null || !gi.contains(gw.server)) {
+                    resetServer(gw, gw.failedServer);
+                }
+            }
+            if (gw.busy) {
+                return;
+            }
+            gw.busy = true;
+            if (gw.server == null || gw.server.peer.status != PeerStatus.connected) {
                 if (isGroupWatchesValid(gw)) {
                     // watches may not be registered on the server to be found (e.g. after install snapshot)
                     gw.needSync = true;
                     gw.syncAll = true;
-                    findServer(gi, gw, null);
+                    findServer(gi, gw);
                 } else {
                     // not send sync request
                     removeGroupWatches(gw);
@@ -397,22 +424,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             }
             if (gw.needCheckServer) {
                 // periodic query (ping), ensure server status and prevent server remove idle client
-                sendQueryStatus(gw, gw.server, true, status -> {
-                    if (status == STATUS_OK) {
-                        // finished successfully
-                        gw.busy = false;
-                        gw.needCheckServer = false;
-                        if (gw.needSync) {
-                            syncGroupInLock(gw);
-                        }
-                    } else {
-                        if (isGroupWatchesValid(gw)) {
-                            gw.needSync = true;
-                            gw.syncAll = true;
-                        }
-                        findServer(gi, gw, null);
-                    }
-                });
+                checkWatchStatus(gw);
             } else if (gw.needSync) {
                 syncGroupInLock0(gw);
             } else {
@@ -423,6 +435,27 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             log.error("sync watches failed, groupId={}", gw.groupId, e);
             gw.busy = false;
         }
+    }
+
+    private void resetServer(GroupWatches gw, RaftNode failedServer) {
+        gw.generation++;
+        gw.failedServer = failedServer;
+        gw.server = null;
+        gw.busy = false;
+        gw.needSync = true;
+        gw.syncAll = true;
+    }
+
+    // in-flight callbacks hold busy; syncGroupInLock() only refreshes the group or restarts after a reset
+    private boolean isCurrentRequest(GroupWatches gw, int generation) {
+        if (stopped.get() || !gw.busy) {
+            return false;
+        }
+        GroupInfo current = raftClient.getGroup(gw.groupId);
+        if (current == null || current.servers != gw.servers) {
+            syncGroupInLock(gw);
+        }
+        return !gw.removedFromMap && generation == gw.generation;
     }
 
     private void syncGroupInLock0(GroupWatches gw) {
@@ -482,8 +515,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         return false;
     }
 
-    // exclude needRegister: watches not sent to server yet are not expected there, otherwise
-    // initial registration on a candidate server would be misjudged as lost
+    // Watches not sent yet are not expected on the server.
     private static int registeredWatchCount(GroupWatches gw) {
         int count = 0;
         for (KeyWatch w : gw.watches.values()) {
@@ -496,16 +528,11 @@ public class WatchManager implements ChannelListener, ServerEventListener {
 
     private void sendSyncReq(GroupWatches gw, boolean syncAll, List<ByteArray> keys, long[] knownRaftIndexes) {
         RaftNode server = gw.server;
+        int generation = gw.generation;
         RpcCallback<Void> c = (frame, ex) -> {
-            if (stopped.get()) {
-                gw.busy = false;
-                return;
-            }
             lock.lock();
             try {
-                GroupInfo gi = raftClient.getGroup(gw.groupId);
-                if (gi == null) {
-                    removeGroupWatches(gw);
+                if (!isCurrentRequest(gw, generation)) {
                     return;
                 }
                 if (ex != null) {
@@ -521,16 +548,12 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     }
                     log.warn("sync watches failed, groupId={}, remote={}, ex={}",
                             gw.groupId, server.peer.endPoint, ex.toString());
-                    gw.needSync = true;
-                    gw.syncAll = true;
-                    gw.server = null;
+                    resetServer(gw, server);
                 } else if (frame.bizCode == KvCodes.INSTALL_SNAPSHOT) {
                     // transient failure, re-register on another server
                     log.warn("sync watches failed, groupId={}, remote={}, bizCode={}",
                             gw.groupId, server.peer.endPoint, KvCodes.toStr(frame.bizCode));
-                    gw.needSync = true;
-                    gw.syncAll = true;
-                    gw.server = null;
+                    resetServer(gw, server);
                 } else if (frame.bizCode != KvCodes.SUCCESS) {
                     // persistent error: no immediate retry, the heartbeat count check retries slowly
                     log.error("sync watches rejected, groupId={}, remote={}, bizCode={}",
@@ -601,136 +624,97 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.watches.clear();
     }
 
-    private void findServer(GroupInfo gi, GroupWatches gw, List<RaftNode> list) {
-        try {
-            if (list == null) {
-                // init find server
-                gw.server = null;
-                list = new ArrayList<>(gi.servers);
-
-            }
-            if (list.isEmpty()) {
-                log.error("no server found for group {}", gi.groupId);
-                gw.busy = false;
-            } else {
-                list.sort(Comparator.comparingInt(o -> o.peer.connectRetryCount));
-                RaftNode node = list.remove(0);
-                checkServer(gi, gw, list, node);
-            }
-        } catch (Throwable e) {
-            log.error("unexpected error", e);
-            gw.busy = false;
-        }
-    }
-
-    private void checkServer(GroupInfo gi, GroupWatches gw, List<RaftNode> list, RaftNode node) {
-        try {
-            if (stopped.get() || gw.removedFromMap) {
-                gw.busy = false;
-                return;
-            }
-            if (node.peer.status == PeerStatus.connected) {
-                sendQueryStatus(gw, node, false, status -> {
-                    if (status == STATUS_OK) {
-                        gw.busy = false;
-                        gw.needCheckServer = false;
-                        if (gw.needSync) {
-                            syncGroupInLock(gw);
-                        }
-                    } else if (status == STATUS_TRY_NEXT) {
-                        findServer(gi, gw, list);
-                    } else if (status == STATUS_RESTART_FIND) {
-                        findServer(gi, gw, null);
-                    }
-                });
-            } else {
-                raftClient.getNioClient().connect(node.peer).whenComplete((v, ex) ->
-                        dispatchToExecutor(() -> {
-                            lock.lock();
-                            try {
-                                if (ex != null) {
-                                    // try next
-                                    findServer(gi, gw, list);
-                                } else {
-                                    checkServer(gi, gw, list, node);
-                                }
-                            } finally {
-                                lock.unlock();
-                            }
-                        }));
-            }
-        } catch (Throwable e) {
-            log.error("unexpected error", e);
-            gw.busy = false;
-        }
-    }
-
-    private static final int STATUS_OK = 0;
-    private static final int STATUS_TRY_NEXT = 1;
-    private static final int STATUS_RESTART_FIND = 2;
-
-    // checkWatchCount: true only for the currently registered server; candidate servers may
-    // have no watches registered yet, so zero watchCount must not reject them
-    private void sendQueryStatus(GroupWatches gw, RaftNode n, boolean checkWatchCount,
-                                 Consumer<Integer> callback) {
-        RpcCallback<KvStatusResp> rpcCallback = (frame, ex) -> {
-            if (stopped.get()) {
-                gw.busy = false;
-                return;
-            }
+    private void findServer(GroupInfo gi, GroupWatches gw) {
+        int generation = gw.generation;
+        RaftNode failed = gw.server == null ? gw.failedServer : gw.server;
+        gw.server = null;
+        CompletableFuture<RaftNode> f = raftClient.findReadServer(gi, failed,
+                n -> queryReadServerStatus(n, gi.groupId));
+        f.whenComplete((server, ex) -> dispatchToExecutor(() -> {
             lock.lock();
             try {
-                if (gw.removedFromMap) {
+                if (!isCurrentRequest(gw, generation)) {
                     return;
                 }
-                GroupInfo currentGroupInfo = raftClient.getGroup(gw.groupId);
-                if (currentGroupInfo == null) {
-                    removeGroupWatches(gw);
-                    return;
-                }
+                gw.busy = false;
                 if (ex instanceof NetPermitException) {
-                    // client-wide permit exhaustion, not a server failure: keep server, retry later
-                    log.warn("query status not sent, no permit, groupId={}, nodeId={}, retry in {}ms",
-                            gw.groupId, n.nodeId, permitRetryMillis);
-                    gw.busy = false;
                     schedulePermitRetry(gw);
-                    return;
-                }
-                boolean ok = isQueryStatusOk(gw.groupId, n, frame, ex);
-                if (ok && checkWatchCount) {
-                    int expected = registeredWatchCount(gw);
-                    int serverCount = frame.getBody().watchCount;
-                    if (serverCount < expected) {
-                        // watches lost on server, e.g. cleared by install snapshot
-                        log.warn("watches lost on server {}, groupId={}, expect {}, server {}, try to re-register",
-                                n.nodeId, gw.groupId, expected, serverCount);
-                        gw.needSync = true;
-                        gw.syncAll = true;
-                        ok = false;
-                    }
-                }
-                if (ok) {
-                    if (currentGroupInfo.contains(n)) {
-                        gw.server = n;
-                        callback.accept(STATUS_OK);
-                    } else {
-                        callback.accept(STATUS_RESTART_FIND);
-                    }
+                } else if (server == null) {
+                    // not-ready candidates and probe errors are logged by GroupInfoManager
+                    log.warn("no read server found for group {}", gi.groupId);
                 } else {
-                    if (currentGroupInfo.contains(n)) {
-                        callback.accept(STATUS_TRY_NEXT);
-                    } else {
-                        callback.accept(STATUS_RESTART_FIND);
-                    }
+                    gw.server = server;
+                    gw.failedServer = null;
+                    gw.needCheckServer = false;
+                    syncGroupInLock(gw);
                 }
             } catch (Throwable e) {
-                log.error("", e);
+                log.error("find watch server failed, groupId={}", gi.groupId, e);
                 gw.busy = false;
             } finally {
                 lock.unlock();
             }
-        };
-        sendQueryStatusReq(n, gw.groupId, defer(rpcCallback));
+        }));
+    }
+
+    private CompletableFuture<QueryStatusResp> queryReadServerStatus(RaftNode n, int groupId) {
+        CompletableFuture<KvStatusResp> f = new CompletableFuture<>();
+        sendQueryStatusReq(n, groupId, RpcCallback.fromUnwrapFuture(f));
+        return f.thenApply(resp -> resp == null || resp.watchCount < 0 ? null : resp.raftServerStatus);
+    }
+
+    private void checkWatchStatus(GroupWatches gw) {
+        int generation = gw.generation;
+        sendQueryStatusReq(gw.server, gw.groupId, defer((frame, ex) -> {
+            lock.lock();
+            try {
+                if (!isCurrentRequest(gw, generation)) {
+                    return;
+                }
+                gw.busy = false;
+                if (ex instanceof NetPermitException) {
+                    schedulePermitRetry(gw);
+                    return;
+                }
+                RaftNode server = gw.server;
+                KvStatusResp resp = frame == null || ex != null ? null : frame.getBody();
+                QueryStatusResp s = resp == null ? null : resp.raftServerStatus;
+                if (ex != null) {
+                    log.warn("query watch server failed, groupId={}, nodeId={}", gw.groupId, server.nodeId, ex);
+                    resetServer(gw, server);
+                } else if (s == null || resp.watchCount < 0) {
+                    log.warn("watch server unavailable, groupId={}, nodeId={}, watchCount={}",
+                            gw.groupId, server.nodeId, resp == null ? null : resp.watchCount);
+                    resetServer(gw, server);
+                } else if (!s.isReadyForLocalRead()) {
+                    // usually transient: replaying, installing snapshot, or the group is stopping
+                    log.info("watch server not ready, groupId={}, nodeId={}, shouldStop={}, fatalError={}, finished={}, "
+                                    + "installSnapshot={}, role={}, initFinished={}, initFailed={}, "
+                                    + "lastApplyTimeToNowMillis={}, applyLagMillis={}",
+                            gw.groupId, server.nodeId, s.isShouldStop(), s.isFatalError(), s.isFinished(),
+                            s.isInstallSnapshot(), s.role, s.isInitFinished(), s.isInitFailed(),
+                            s.lastApplyTimeToNowMillis, s.applyLagMillis);
+                    resetServer(gw, server);
+                } else {
+                    gw.needCheckServer = false;
+                    int expected = registeredWatchCount(gw);
+                    if (resp.watchCount < expected) {
+                        log.warn("watches lost, groupId={}, nodeId={}, expected={}, server={}",
+                                gw.groupId, server.nodeId, expected, resp.watchCount);
+                        gw.needSync = true;
+                        gw.syncAll = true;
+                    }
+                }
+                if (gw.needSync) {
+                    syncGroupInLock(gw);
+                }
+            } catch (Throwable e) {
+                log.error("check watch server failed, groupId={}", gw.groupId, e);
+                gw.busy = false;
+            } finally {
+                lock.unlock();
+            }
+        }));
     }
 
     protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> rpcCallback) {
@@ -738,38 +722,6 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         p.acquirePermitNoWait = true;
         DecoderCallbackCreator<KvStatusResp> d = ctx -> ctx.toDecoderCallback(new KvStatusResp());
         raftClient.getNioClient().sendRequest(n.peer, p, d, raftClient.createDefaultTimeout(), rpcCallback);
-    }
-
-    private boolean isQueryStatusOk(int groupId, RaftNode n, ReadPacket<KvStatusResp> frame, Throwable ex) {
-        if (ex != null) {
-            log.warn("query status failed, nodeId={}, groupId={},remote={}, ex={}",
-                    n.nodeId, groupId, n.peer.endPoint, ex.toString());
-            return false;
-        }
-        KvStatusResp resp = frame.getBody();
-        if (resp == null || resp.raftServerStatus == null) {
-            log.warn("query status body is null, nodeId={}, groupId={},remote={}", n.nodeId, groupId);
-            return false;
-        }
-        QueryStatusResp s = resp.raftServerStatus;
-        if (s.isStopped()) {
-            log.info("group is stopped on node {}, groupId={}, shouldStop={}, fatalError={}, finished={}",
-                    n.nodeId, groupId, s.isShouldStop(), s.isFatalError(), s.isFinished());
-            return false;
-        }
-        // watches only need eventual consistency; skip replaying nodes and nodes not in group config (role none)
-        if (!s.isReadyForLocalRead()) {
-            log.info("status of node {} for group {} is not ok, installingSnapshot={}, role={}, initFinished={}, initFailed={}, lastApplyTimeToNowMillis={}, applyLagMillis={}",
-                    n.nodeId, groupId, s.isInstallSnapshot(), s.role, s.isInitFinished(), s.isInitFailed(),
-                    s.lastApplyTimeToNowMillis, s.applyLagMillis);
-            return false;
-        }
-        if (resp.watchCount < 0) {
-            // watch status unknown: the group is stopping on this node and cannot serve watches
-            log.info("watch status unknown on node {}, groupId={}", n.nodeId, groupId);
-            return false;
-        }
-        return true;
     }
 
     protected WritePacket processNotify(WatchNotifyReq req) {
@@ -856,10 +808,8 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             lock.unlock();
         }
         try {
-            if (e != null) {
-                if (raftClient.getGroup(e.groupId) != null) {
-                    listener.onUpdate(e);
-                }
+            if (e != null && raftClient.getGroup(e.groupId) != null) {
+                listener.onUpdate(e);
             }
         } catch (Throwable ex) {
             log.error("watch listener task failed", ex);
@@ -903,7 +853,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private WatchEvent takeEventInLock() {
         KeyWatch w = notifyQueueHead;
         while (w != null && (w.event == null || w.gw.removedFromMap || w.needRemove
-                || w.gw.watches.get(w.key) != w)) {
+                || w.gw.watches.get(w.key) != w || raftClient.getGroup(w.gw.groupId) == null)) {
             KeyWatch next = w.next;
             w.event = null;
             w.next = null;
@@ -914,13 +864,13 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             notifyQueueTail = null;
             return null;
         }
-        WatchEvent e = w.event;
-        w.event = null;
         notifyQueueHead = w.next;
         w.next = null;
         if (notifyQueueHead == null) {
             notifyQueueTail = null;
         }
+        WatchEvent e = w.event;
+        w.event = null;
         return e;
     }
 

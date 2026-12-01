@@ -19,24 +19,27 @@ import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 
 import static java.util.Collections.unmodifiableList;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Holds the group/leader state of the client and is responsible for finding the leader of each group.
+ * Manages the client's groups and finds leaders and read servers.
  *
  * @author huangli
  */
@@ -116,6 +119,9 @@ final class GroupInfoManager {
         // Publish the new group before leader lookup. The queryRaftServerStatus() in findLeader()
         // may complete immediately and re-enter processLeaderQueryResult() in the current thread via CompletableFuture.
         groups.put(groupId, gi);
+        if (oldGroupInfo != null) {
+            client.fireGroupChanged(groupId);
+        }
         if (gi.leaderFuture != null) {
             findLeader(gi, gi.servers.iterator());
             finishOldGroupFutureIfNecessary(gi, oldGroupInfo);
@@ -127,6 +133,7 @@ final class GroupInfoManager {
         try {
             GroupInfo oldGroupInfo = groups.remove(groupId);
             if (oldGroupInfo != null) {
+                client.fireGroupChanged(groupId);
                 if (oldGroupInfo.leaderFuture != null) {
                     oldGroupInfo.leaderFuture.completeExceptionally(new RaftException("group removed " + groupId));
                 }
@@ -145,6 +152,108 @@ final class GroupInfoManager {
             }
         }
         return false;
+    }
+
+    CompletableFuture<RaftNode> findReadServer(GroupInfo gi, RaftNode failedServer,
+                                              Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
+        GroupInfo current = groups.get(gi.groupId);
+        if (current == null || current.servers != gi.servers) {
+            return CompletableFuture.completedFuture(null);
+        }
+        List<RaftNode> candidates = new ArrayList<>(gi.servers);
+        candidates.sort(Comparator.comparing((RaftNode n) -> n == failedServer)
+                .thenComparing(n -> n.peer.status != PeerStatus.connected)
+                .thenComparing(n -> n != current.readServer)
+                .thenComparingInt(n -> n.peer.connectRetryCount));
+        CompletableFuture<RaftNode> result = new CompletableFuture<>();
+        // The caller may hold the watch lock; only take the raft lock after dispatch.
+        client.executeInBizExecutor(() -> {
+            try {
+                if (failedServer != null) {
+                    updateReadServer(gi, failedServer, false);
+                }
+                probeReadServer(gi, candidates.iterator(), query, result);
+            } catch (Throwable e) {
+                log.error("find read server failed, groupId={}", gi.groupId, e);
+                result.completeExceptionally(e);
+            }
+        });
+        return result;
+    }
+
+    private void probeReadServer(GroupInfo gi, Iterator<RaftNode> candidates,
+                                 Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
+                                 CompletableFuture<RaftNode> result) {
+        GroupInfo current = groups.get(gi.groupId);
+        if (current == null || current.servers != gi.servers) {
+            result.complete(null);
+            return;
+        }
+        RaftNode node = candidates.next();
+        CompletableFuture<QueryStatusResp> f;
+        try {
+            // connect completes in io thread, keep the query off it
+            f = node.peer.status == PeerStatus.connected ? query.apply(node)
+                    : nioClient.connect(node.peer)
+                            .thenComposeAsync(v -> query.apply(node), client::executeInBizExecutor);
+        } catch (Exception e) {
+            f = DtUtil.failedFuture(e);
+        }
+        f.whenCompleteAsync((resp, ex) -> {
+            try {
+                if (ex == null && resp != null && resp.isReadyForLocalRead()) {
+                    result.complete(updateReadServer(gi, node, true) ? node : null);
+                } else if (ex != null && DtUtil.rootCause(ex) instanceof NetPermitException) {
+                    result.completeExceptionally(DtUtil.rootCause(ex));
+                } else {
+                    updateReadServer(gi, node, false);
+                    if (ex != null) {
+                        log.warn("query read server {} for group {} failed: {}", node, gi.groupId, ex.toString());
+                    } else if (resp != null) {
+                        log.info("read server {} for group {} not ready: shouldStop={}, fatalError={}, finished={}, "
+                                        + "installSnapshot={}, role={}, initFinished={}, initFailed={}, "
+                                        + "lastApplyTimeToNowMillis={}, applyLagMillis={}",
+                                node, gi.groupId, resp.isShouldStop(), resp.isFatalError(), resp.isFinished(),
+                                resp.isInstallSnapshot(), resp.role, resp.isInitFinished(), resp.isInitFailed(),
+                                resp.lastApplyTimeToNowMillis, resp.applyLagMillis);
+                    } else {
+                        log.info("read server {} for group {} status unavailable", node, gi.groupId);
+                    }
+                    if (candidates.hasNext()) {
+                        probeReadServer(gi, candidates, query, result);
+                    } else {
+                        result.complete(null);
+                    }
+                }
+            } catch (Throwable e) {
+                log.error("find read server failed, groupId={}", gi.groupId, e);
+                result.completeExceptionally(e);
+            }
+        }, client::executeInBizExecutor);
+    }
+
+    private boolean updateReadServer(GroupInfo gi, RaftNode node, boolean ready) {
+        lock.lock();
+        try {
+            GroupInfo current = groups.get(gi.groupId);
+            if (current == null || current.servers != gi.servers) {
+                return false;
+            }
+            if (ready || current.readServer == node) {
+                publishReadServer(current, ready ? node : null);
+            }
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private GroupInfo publishReadServer(GroupInfo gi, RaftNode node) {
+        if (gi.readServer != node) {
+            gi = gi.withReadServer(node);
+            groups.put(gi.groupId, gi);
+        }
+        return gi;
     }
 
     private GroupInfo replaceGroupInfo(GroupInfo old, GroupInfo newGroupInfo) {
@@ -192,17 +301,17 @@ final class GroupInfoManager {
     }
 
     void updateLeaderFailTime(GroupInfo oldGroupInfo) {
-        GroupInfo currentGroupInfo = groups.get(oldGroupInfo.groupId);
-        if (currentGroupInfo != oldGroupInfo || currentGroupInfo.lastLeaderFailTime != null) {
+        if (oldGroupInfo.lastLeaderFailTime != null) {
             return;
         }
         lock.lock();
         try {
-            currentGroupInfo = groups.get(oldGroupInfo.groupId);
-            if (currentGroupInfo != oldGroupInfo || currentGroupInfo.lastLeaderFailTime != null) {
+            GroupInfo current = groups.get(oldGroupInfo.groupId);
+            if (current == null || current.servers != oldGroupInfo.servers
+                    || current.serversEpoch != oldGroupInfo.serversEpoch || current.lastLeaderFailTime != null) {
                 return;
             }
-            groups.put(oldGroupInfo.groupId, oldGroupInfo.withLeaderFailTime());
+            groups.put(current.groupId, current.withLeaderFailTime());
         } finally {
             lock.unlock();
         }
@@ -227,7 +336,8 @@ final class GroupInfoManager {
                 log.error("group {} is removed", lastReqGroupInfo.groupId);
                 return null;
             }
-            if (currentGroupInfo.serversEpoch != lastReqGroupInfo.serversEpoch) {
+            if (currentGroupInfo.servers != lastReqGroupInfo.servers
+                    || currentGroupInfo.serversEpoch != lastReqGroupInfo.serversEpoch) {
                 if (currentGroupInfo.leader != null && currentGroupInfo.leader.nodeId == suggestLeaderId) {
                     return currentGroupInfo;
                 } else {
@@ -236,9 +346,9 @@ final class GroupInfoManager {
                     return null;
                 }
             }
-            RaftNode leader = parseLeader(lastReqGroupInfo, suggestLeaderId);
+            RaftNode leader = parseLeader(currentGroupInfo, suggestLeaderId);
             if (leader != null) {
-                return replaceGroupInfo(lastReqGroupInfo, lastReqGroupInfo.withLeader(leader));
+                return replaceGroupInfo(currentGroupInfo, currentGroupInfo.withLeader(leader));
             } else {
                 return null;
             }
@@ -302,6 +412,9 @@ final class GroupInfoManager {
             if (gi == null) {
                 return;
             }
+            if (ex == null && status != null && (gi.readServer == null || gi.readServer == node)) {
+                gi = publishReadServer(gi, status.isReadyForLocalRead() ? node : null);
+            }
             if (ex != null) {
                 log.warn("query leader from {} fail: {}", node, ex.toString());
                 findLeader(gi, it);
@@ -328,7 +441,7 @@ final class GroupInfoManager {
                         } else {
                             try {
                                 nioClient.connect(leader.peer)
-                                        .whenComplete((v, e) -> connectToLeaderCallback(gi, leader, e));
+                                        .whenComplete((v, e) -> connectToLeaderCallback(findGi, leader, e));
                             } catch (Exception e) {
                                 log.error("connect to leader error", e);
                                 connectToLeaderCallback(gi, leader, e);
