@@ -486,6 +486,7 @@ public class RaftClient extends AbstractLifeCircle {
      * {@link GroupInfo#readServer}. Connected nodes and the cached read server are preferred,
      * failedServer (nullable) is tried last. A null result means the list changed or no server was
      * suitable. A send permit failure fails the future; other node query failures try the next candidate.
+     * The future is always completed in the biz executor (or the fallback executor), never in the caller thread.
      */
     public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failedServer,
                                                       Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {

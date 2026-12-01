@@ -156,19 +156,20 @@ final class GroupInfoManager {
 
     CompletableFuture<RaftNode> findReadServer(GroupInfo gi, RaftNode failedServer,
                                               Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
-        GroupInfo current = groups.get(gi.groupId);
-        if (current == null || current.servers != gi.servers) {
-            return CompletableFuture.completedFuture(null);
-        }
-        List<RaftNode> candidates = new ArrayList<>(gi.servers);
-        candidates.sort(Comparator.comparing((RaftNode n) -> n == failedServer)
-                .thenComparing(n -> n.peer.status != PeerStatus.connected)
-                .thenComparing(n -> n != current.readServer)
-                .thenComparingInt(n -> n.peer.connectRetryCount));
         CompletableFuture<RaftNode> result = new CompletableFuture<>();
         // The caller may hold the watch lock; only take the raft lock after dispatch.
         client.executeInBizExecutor(() -> {
             try {
+                GroupInfo current = groups.get(gi.groupId);
+                if (current == null || current.servers != gi.servers) {
+                    result.complete(null);
+                    return;
+                }
+                List<RaftNode> candidates = new ArrayList<>(gi.servers);
+                candidates.sort(Comparator.comparingInt((RaftNode n) -> n != failedServer ? 0 : 1)
+                        .thenComparingInt(n -> n.peer.status == PeerStatus.connected ? 0 : 1)
+                        .thenComparingInt(n -> n == current.readServer ? 0 : 1)
+                        .thenComparingInt(n -> n.peer.connectRetryCount));
                 if (failedServer != null) {
                     updateReadServer(gi, failedServer, false);
                 }

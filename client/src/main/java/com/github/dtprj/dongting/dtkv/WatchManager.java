@@ -632,7 +632,8 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.server = null;
         CompletableFuture<RaftNode> f = raftClient.findReadServer(gi, failed,
                 n -> queryReadServerStatus(n, gi.groupId));
-        f.whenComplete((server, ex) -> dispatchToExecutor(() -> {
+        // the future may already be complete, Async keeps the callback off the caller's lock
+        f.whenCompleteAsync((server, ex) -> {
             lock.lock();
             try {
                 if (gw.busy && serversChanged(gw)) {
@@ -659,7 +660,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             } finally {
                 lock.unlock();
             }
-        }));
+        }, raftClient::executeInBizExecutor);
     }
 
     private CompletableFuture<QueryStatusResp> queryReadServerStatus(RaftNode n, int groupId) {
