@@ -631,8 +631,8 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
             DtUtil.JDK_OPS.fullFence();
         }
 
-        ci.peer.status = PeerStatus.connected;
         ci.peer.resetConnectRetry(workerStatus);
+        ci.peer.status = PeerStatus.connected;
         finishHandshake(dtc);
         ci.peer.enqueueAfterConnect(dtc);
         ci.future.complete(null);
