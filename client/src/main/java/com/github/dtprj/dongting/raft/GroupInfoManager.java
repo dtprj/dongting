@@ -245,21 +245,15 @@ final class GroupInfoManager {
             if (current == null || current.servers != gi.servers) {
                 return false;
             }
-            if (ready || current.readServer == node) {
-                publishReadServer(current, ready ? node : null);
+            if (ready && current.readServer != node) {
+                groups.put(current.groupId, current.withReadServer(node));
+            } else if (!ready && current.readServer == node) {
+                groups.put(current.groupId, current.withReadServer(null));
             }
             return true;
         } finally {
             lock.unlock();
         }
-    }
-
-    private GroupInfo publishReadServer(GroupInfo gi, RaftNode node) {
-        if (gi.readServer != node) {
-            gi = gi.withReadServer(node);
-            groups.put(gi.groupId, gi);
-        }
-        return gi;
     }
 
     private GroupInfo replaceGroupInfo(GroupInfo old, GroupInfo newGroupInfo) {
