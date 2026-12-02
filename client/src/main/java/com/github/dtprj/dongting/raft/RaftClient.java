@@ -241,12 +241,16 @@ public class RaftClient extends AbstractLifeCircle {
         if (n == null) {
             return DtUtil.failedFuture(new RaftException("node not found: " + nodeId));
         }
+        return queryRaftServerStatus(n, groupId, createDefaultTimeout());
+    }
+
+    public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout) {
         PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
-        // never wait for a permit: findLeader() sends it under the raft lock
+        // never wait for a permit: some callers hold the raft lock or run on the biz executor
         req.acquirePermitNoWait = true;
         CompletableFuture<QueryStatusResp> f = new CompletableFuture<>();
         RpcCallback<QueryStatusResp> callback = RpcCallback.fromUnwrapFuture(f);
-        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, createDefaultTimeout(), callback);
+        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, callback);
         return f;
     }
 
@@ -516,10 +520,11 @@ public class RaftClient extends AbstractLifeCircle {
 
     /**
      * Probe the group's server list with a non-blocking status query and cache the ready node as
-     * {@link GroupInfo#readServer}. Connected nodes and the cached read server are preferred,
-     * failedServer (nullable) is tried last. A null result means the list changed or no server was
-     * suitable. A send permit failure fails the future; other node query failures try the next candidate.
-     * The future is always completed in the biz executor (or the fallback executor), never in the caller thread.
+     * {@link GroupInfo#readServer}. Candidates are ordered by health (connected, fewer connect retries),
+     * then non-leaders before the known leader, then the cached read server; failedServer (nullable) is
+     * tried last. A null result means the list changed or no server was suitable. A send permit failure
+     * fails the future; other node query failures try the next candidate. The future is always completed
+     * in the biz executor (or the fallback executor), never in the caller thread.
      */
     public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failedServer,
                                                       Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {

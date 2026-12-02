@@ -16,6 +16,9 @@
 package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.common.FutureCallback;
+import com.github.dtprj.dongting.dtmq.MqClient;
+import com.github.dtprj.dongting.dtmq.MqClientConfig;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
 import com.github.dtprj.dongting.dtmq.codec.MqPullRespCallback;
 import com.github.dtprj.dongting.dtmq.proto.DtMq;
@@ -29,6 +32,8 @@ import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.raft.RaftClient;
+import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.raft.server.RaftCallback;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfig;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -131,7 +136,9 @@ class MqPullProcessorTest extends ServerTestBase {
         String servers = replicateServers(1, 2, 3);
         ServerInfo[] all = {createServer(1, servers, "1,2,3", ""),
                 createServer(2, servers, "1,2,3", ""), createServer(3, servers, "1,2,3", "")};
-        NioClient client = new NioClient(new NioClientConfig());
+        MqClientConfig config = new MqClientConfig();
+        config.leaderOnly = false;
+        MqClient client = new MqClient(config, new RaftClientConfig(), new NioClientConfig());
         try {
             for (ServerInfo server : all) {
                 MqServerUtil.initMqServer(server.raftServer);
@@ -143,12 +150,20 @@ class MqPullProcessorTest extends ServerTestBase {
             ServerInfo leader = waitLeaderElectAndGetLeaderId(1, all);
             ServerInfo follower = leader == all[0] ? all[1] : all[0];
             client.start();
-            Peer peer = client.addPeer(new HostPort("127.0.0.1", servicePort(follower.nodeId)))
-                    .get(tick(3000), TimeUnit.MILLISECONDS);
+            RaftClient raft = client.getRaftClient();
+            raft.clientAddNode(serviceServers(leader.nodeId, follower.nodeId));
+            Peer peer = raft.getNode(follower.nodeId).peer;
+            assertError(send(raft.getNioClient(), peer, request(11, 0, 0)), CmdCodes.NOT_RAFT_LEADER);
 
-            assertError(send(client, peer, request(11, 0, 0)), CmdCodes.NOT_RAFT_LEADER);
-            assertEquals(0, response(send(client, peer,
-                    request(11, 0, 0).toBuilder().setLeaderOnly(false).build())).count);
+            raft.clientAddOrUpdateGroup(1, new int[]{leader.nodeId});
+            assertEquals(0, client.pull(1, 11, 0, 1, 100, 0).count);
+            assertSame(raft.getNode(leader.nodeId), raft.getGroup(1).readServer);
+
+            raft.clientAddOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
+            CompletableFuture<MqPullResp> result = new CompletableFuture<>();
+            client.pull(1, 11, 0, 1, 100, 0, FutureCallback.fromFuture(result));
+            assertEquals(0, result.get(tick(3000), TimeUnit.MILLISECONDS).count);
+            assertSame(raft.getNode(follower.nodeId), raft.getGroup(1).readServer);
         } finally {
             TestUtil.stop(client);
             for (ServerInfo server : all) {

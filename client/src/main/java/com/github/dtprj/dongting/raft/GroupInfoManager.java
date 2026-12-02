@@ -166,10 +166,12 @@ final class GroupInfoManager {
                     return;
                 }
                 List<RaftNode> candidates = new ArrayList<>(gi.servers);
+                // health (connected, fewer connect retries) outranks the non-leader preference
                 candidates.sort(Comparator.comparingInt((RaftNode n) -> n != failedServer ? 0 : 1)
                         .thenComparingInt(n -> n.peer.status == PeerStatus.connected ? 0 : 1)
-                        .thenComparingInt(n -> n == current.readServer ? 0 : 1)
-                        .thenComparingInt(n -> n.peer.connectRetryCount));
+                        .thenComparingInt(n -> n.peer.connectRetryCount)
+                        .thenComparingInt(n -> n == current.leader ? 1 : 0)
+                        .thenComparingInt(n -> n == current.readServer ? 0 : 1));
                 if (failedServer != null) {
                     updateReadServer(gi, failedServer, false);
                 }
@@ -185,6 +187,9 @@ final class GroupInfoManager {
     private void probeReadServer(GroupInfo gi, Iterator<RaftNode> candidates,
                                  Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
                                  CompletableFuture<RaftNode> result) {
+        if (result.isDone()) {
+            return;
+        }
         GroupInfo current = groups.get(gi.groupId);
         if (current == null || current.servers != gi.servers) {
             result.complete(null);
@@ -412,9 +417,6 @@ final class GroupInfoManager {
             GroupInfo gi = latestOfFind(findGi);
             if (gi == null) {
                 return;
-            }
-            if (ex == null && status != null && (gi.readServer == null || gi.readServer == node)) {
-                gi = publishReadServer(gi, status.isReadyForLocalRead() ? node : null);
             }
             if (ex != null) {
                 log.warn("query leader from {} fail: {}", node, ex.toString());
