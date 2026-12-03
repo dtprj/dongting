@@ -90,7 +90,7 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
             return createWrongPortResp(packet, reqContext);
         }
         if (servicePort) {
-            if (!raftServer.isGroupReady()) {
+            if (!raftServer.isAllGroupReady()) {
                 packet.clean();
                 return new EmptyBodyRespPacket(CmdCodes.NOT_INIT, "raft server not ready");
             }

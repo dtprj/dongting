@@ -94,7 +94,7 @@ public class RaftServer extends AbstractLifeCircle implements ChannelListener {
     private final NioServer nioServer;
     private final NioClient nioClient;
 
-    private volatile boolean groupReady;
+    private volatile boolean allGroupReady;
 
     private final ConcurrentHashMap<Integer, RaftGroupImpl> raftGroups = new ConcurrentHashMap<>();
 
@@ -513,7 +513,7 @@ public class RaftServer extends AbstractLifeCircle implements ChannelListener {
                 if (ex2 != null) {
                     allGroupReadyFuture.completeExceptionally(ex2);
                 } else if (checkStartStatus()) {
-                    groupReady = true;
+                    allGroupReady = true;
                     log.info("all group ready");
                     allGroupReadyFuture.complete(null);
                 }
@@ -763,8 +763,8 @@ public class RaftServer extends AbstractLifeCircle implements ChannelListener {
         return nodeManager;
     }
 
-    public boolean isGroupReady() {
-        return groupReady;
+    public boolean isAllGroupReady() {
+        return allGroupReady;
     }
 
     public int[] getAllGroupIds() {
