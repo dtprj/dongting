@@ -315,8 +315,8 @@ public class RaftClient extends AbstractLifeCircle {
         try {
             getPermit = nioClient.acquirePermit(request, timeout);
             if (groupInfo.leader != null && groupInfo.leader.peer.status == PeerStatus.connected
-                    && (groupInfo.lastLeaderFailTime == null ||
-                    System.nanoTime() - groupInfo.lastLeaderFailTime.createTimeNanos < 1_000_000_000)) {
+                    && (groupInfo.leaderFailTime == null ||
+                    System.nanoTime() - groupInfo.leaderFailTime.createTimeNanos < 1_000_000_000)) {
                 // one raft group has only one leader, if leader rpc fails, don't trigger findLeader at once,
                 // the request still send to the current leader
                 send(groupInfo, request, decoder, timeout, callback, 0, getPermit);

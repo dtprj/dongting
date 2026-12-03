@@ -445,7 +445,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.groupInfoManager.updateLeaderFailTime(gi);
         GroupInfo updated = client.getGroup(1);
         assertNotSame(gi, updated);
-        assertNotNull(updated.lastLeaderFailTime);
+        assertNotNull(updated.leaderFailTime);
         assertSame(readServer, updated.readServer);
         assertSame(gi.leaderFuture, updated.leaderFuture);
 

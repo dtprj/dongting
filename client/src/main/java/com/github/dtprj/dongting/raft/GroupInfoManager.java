@@ -103,7 +103,7 @@ final class GroupInfoManager {
 
         Collections.shuffle(managedServers);
         boolean oldLeaderOK = leader != null && leader.peer.status == PeerStatus.connected
-                && oldGroupInfo.lastLeaderFailTime == null;
+                && oldGroupInfo.leaderFailTime == null;
         boolean findInProgress = oldGroupInfo != null && oldGroupInfo.leaderFuture != null
                 && !oldGroupInfo.leaderFuture.isDone();
         boolean needFindLeader = !oldLeaderOK || findInProgress;
@@ -301,14 +301,14 @@ final class GroupInfoManager {
     }
 
     void updateLeaderFailTime(GroupInfo oldGroupInfo) {
-        if (oldGroupInfo.lastLeaderFailTime != null) {
+        if (oldGroupInfo.leaderFailTime != null) {
             return;
         }
         lock.lock();
         try {
             GroupInfo current = groups.get(oldGroupInfo.groupId);
             if (current == null || current.servers != oldGroupInfo.servers
-                    || current.serversEpoch != oldGroupInfo.serversEpoch || current.lastLeaderFailTime != null) {
+                    || current.serversEpoch != oldGroupInfo.serversEpoch || current.leaderFailTime != null) {
                 return;
             }
             groups.put(current.groupId, current.withLeaderFailTime());
@@ -365,7 +365,7 @@ final class GroupInfoManager {
                 return DtUtil.failedFuture(new NoSuchGroupException(groupId));
             }
             if (gi.leader != null && gi.leader.peer.status == PeerStatus.connected
-                    && gi.lastLeaderFailTime == null && !force) {
+                    && gi.leaderFailTime == null && !force) {
                 return CompletableFuture.completedFuture(gi);
             }
             if (gi.leaderFuture != null && !force) {

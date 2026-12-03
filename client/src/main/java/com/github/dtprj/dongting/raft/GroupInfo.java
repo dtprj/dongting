@@ -34,21 +34,21 @@ public class GroupInfo {
     public final RaftNode leader;
 
     final CompletableFuture<GroupInfo> leaderFuture;
-    final DtTime lastLeaderFailTime;
+    final DtTime leaderFailTime;
     final DtTime lastFindLeaderFailTime;
 
     // best-effort cache of a node that was ready for local read, it may lag behind the real status
     public final RaftNode readServer;
 
     private GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader,
-                      CompletableFuture<GroupInfo> leaderFuture, DtTime lastLeaderFailTime,
+                      CompletableFuture<GroupInfo> leaderFuture, DtTime leaderFailTime,
                       DtTime lastFindLeaderFailTime, RaftNode readServer) {
         this.groupId = groupId;
         this.servers = Objects.requireNonNull(servers, "servers");
         this.serversEpoch = serversEpoch;
         this.leader = leader;
         this.leaderFuture = leaderFuture;
-        this.lastLeaderFailTime = lastLeaderFailTime;
+        this.leaderFailTime = leaderFailTime;
         this.lastFindLeaderFailTime = lastFindLeaderFailTime;
         this.readServer = readServer;
     }
@@ -95,7 +95,7 @@ public class GroupInfo {
 
     GroupInfo withReadServer(RaftNode node) {
         return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
-                lastLeaderFailTime, lastFindLeaderFailTime, node);
+                leaderFailTime, lastFindLeaderFailTime, node);
     }
 
     public boolean contains(RaftNode node) {
