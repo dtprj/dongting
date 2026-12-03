@@ -24,6 +24,7 @@ import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftRole;
+import com.github.dtprj.dongting.raft.impl.RaftMember;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 
@@ -31,6 +32,8 @@ import com.github.dtprj.dongting.raft.server.RaftServer;
  * @author huangli
  */
 public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
+
+    private static final long READY_FOR_LOCAL_READ_MAX_NANOS = 15_000_000_000L;
 
     public QueryStatusProcessor(RaftServer raftServer) {
         // query status enabled on replicate port and service port
@@ -70,7 +73,9 @@ public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
         resp.setFatalError(raftStatus.isFatalError());
         resp.setInstallSnapshot(raftStatus.installSnapshot);
         resp.setFinished(raftStatus.fiberGroup.isFinished());
-        resp.leaderId = raftStatus.getCurrentLeader() == null ? 0 : raftStatus.getCurrentLeader().nodeId;
+        resp.setReadyForLocalRead(isReadyForLocalRead(raftStatus));
+        RaftMember leader = raftStatus.getCurrentLeader();
+        resp.leaderId = leader == null ? 0 : leader.nodeId;
         resp.term = raftStatus.currentTerm;
         resp.commitIndex = raftStatus.commitIndex;
         resp.lastApplied = raftStatus.getLastApplied();
@@ -88,5 +93,13 @@ public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
         RaftRole role = raftStatus.getRole();
         resp.role = role == null ? RaftRole.none.code : role.code;
         return resp;
+    }
+
+    private static boolean isReadyForLocalRead(RaftStatusImpl raftStatus) {
+        return !raftStatus.isShouldStop() && !raftStatus.isFatalError()
+                && raftStatus.isInitFinished() && !raftStatus.initFailed && !raftStatus.installSnapshot
+                && raftStatus.getRole() != RaftRole.none
+                && raftStatus.ts.nanoTime - raftStatus.lastApplyNanos <= READY_FOR_LOCAL_READ_MAX_NANOS
+                && raftStatus.applyLagNanos <= READY_FOR_LOCAL_READ_MAX_NANOS;
     }
 }

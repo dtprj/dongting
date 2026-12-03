@@ -260,6 +260,7 @@ public class WatchManagerTest implements KvListener {
             if (mockWatchLost && mockWatchLostCount.getAndDecrement() > 0) {
                 QueryStatusResp s = new QueryStatusResp();
                 s.setInitFinished(true);
+                s.setReadyForLocalRead(true);
                 s.role = RaftRole.follower.code;
                 KvStatusResp resp = new KvStatusResp();
                 resp.raftServerStatus = s;
@@ -544,6 +545,7 @@ public class WatchManagerTest implements KvListener {
         KvStatusResp resp = new KvStatusResp();
         resp.raftServerStatus = new QueryStatusResp();
         resp.raftServerStatus.setInitFinished(true);
+        resp.raftServerStatus.setReadyForLocalRead(true);
         resp.raftServerStatus.role = RaftRole.follower.code;
         ReadPacket<KvStatusResp> frame = new ReadPacket<>();
         frame.setBody(resp);

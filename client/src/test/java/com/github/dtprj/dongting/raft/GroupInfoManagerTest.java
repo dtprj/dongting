@@ -433,6 +433,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         QueryStatusResp status = createStatusResp(1, 2);
         status.role = RaftRole.follower.code;
         status.setGroupReady(false);
+        status.setReadyForLocalRead(true);
         RaftNode readServer = client.findReadServer(gi, gi.servers.get(0),
                 n -> CompletableFuture.completedFuture(status)).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertNotNull(readServer);

@@ -100,6 +100,7 @@ public class QueryStatusResp extends RaftConfigRpcData implements Encodable {
     private static final int FLAG_MASK_FINISHED = 1 << 5;
     private static final int FLAG_MASK_FATAL_ERROR = 1 << 6;
     private static final int FLAG_MASK_INSTALL_SNAPSHOT = 1 << 7;
+    private static final int FLAG_MASK_READY_FOR_LOCAL_READ = 1 << 8;
 
     public QueryStatusResp() {
     }
@@ -134,6 +135,10 @@ public class QueryStatusResp extends RaftConfigRpcData implements Encodable {
 
     public void setInstallSnapshot(boolean v) {
         setFlag(FLAG_MASK_INSTALL_SNAPSHOT, v);
+    }
+
+    public void setReadyForLocalRead(boolean v) {
+        setFlag(FLAG_MASK_READY_FOR_LOCAL_READ, v);
     }
 
     private void setFlag(int mask, boolean v) {
@@ -176,14 +181,13 @@ public class QueryStatusResp extends RaftConfigRpcData implements Encodable {
         return (flag & FLAG_MASK_INSTALL_SNAPSHOT) != 0;
     }
 
-    public boolean isStopped() {
-        return isShouldStop() || isFatalError() || isFinished();
+    /** Whether this node can serve reads that tolerate stale data; computed by the server. */
+    public boolean isReadyForLocalRead() {
+        return (flag & FLAG_MASK_READY_FOR_LOCAL_READ) != 0;
     }
 
-    /** Whether this node can serve reads that tolerate stale data. */
-    public boolean isReadyForLocalRead() {
-        return !isStopped() && isInitFinished() && !isInitFailed() && !isInstallSnapshot()
-                && role != RaftRole.none.code && lastApplyTimeToNowMillis <= 15_000 && applyLagMillis <= 15_000;
+    public boolean isStopped() {
+        return isShouldStop() || isFatalError() || isFinished();
     }
 
     @Override
