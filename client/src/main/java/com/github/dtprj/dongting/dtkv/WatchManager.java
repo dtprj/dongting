@@ -705,6 +705,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                             s.lastApplyTimeToNowMillis, s.applyLagMillis);
                     resetServer(gw, server);
                 } else {
+                    raftClient.refreshReadServer(gw.groupId, server);
                     gw.needCheckServer = false;
                     int expected = registeredWatchCount(gw);
                     if (resp.watchCount < expected) {

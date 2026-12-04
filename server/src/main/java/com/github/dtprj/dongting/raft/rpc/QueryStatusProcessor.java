@@ -33,8 +33,6 @@ import com.github.dtprj.dongting.raft.server.RaftServer;
  */
 public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
 
-    private static final long READY_FOR_LOCAL_READ_MAX_NANOS = 15_000_000_000L;
-
     public QueryStatusProcessor(RaftServer raftServer) {
         // query status enabled on replicate port and service port
         super(raftServer, true, true);
@@ -73,7 +71,7 @@ public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
         resp.setFatalError(raftStatus.isFatalError());
         resp.setInstallSnapshot(raftStatus.installSnapshot);
         resp.setFinished(raftStatus.fiberGroup.isFinished());
-        resp.setReadyForLocalRead(isReadyForLocalRead(raftStatus));
+        resp.setReadyForLocalRead(raftStatus.isReadyForLocalRead());
         RaftMember leader = raftStatus.getCurrentLeader();
         resp.leaderId = leader == null ? 0 : leader.nodeId;
         resp.term = raftStatus.currentTerm;
@@ -93,13 +91,5 @@ public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
         RaftRole role = raftStatus.getRole();
         resp.role = role == null ? RaftRole.none.code : role.code;
         return resp;
-    }
-
-    private static boolean isReadyForLocalRead(RaftStatusImpl raftStatus) {
-        return !raftStatus.isShouldStop() && !raftStatus.isFatalError()
-                && raftStatus.isInitFinished() && !raftStatus.initFailed && !raftStatus.installSnapshot
-                && raftStatus.getRole() != RaftRole.none
-                && raftStatus.ts.nanoTime - raftStatus.lastApplyNanos <= READY_FOR_LOCAL_READ_MAX_NANOS
-                && raftStatus.applyLagNanos <= READY_FOR_LOCAL_READ_MAX_NANOS;
     }
 }

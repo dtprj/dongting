@@ -91,6 +91,8 @@ class MqPullProcessorTest extends ServerTestBase {
             assertEquals(11, first.queueId);
             assertEquals(1, first.count);
             assertEquals(0, first.fromSeq);
+            assertEquals(1, first.maxSeq);
+            assertTrue(first.readyForLocalRead);
             assertEquals(1, first.records.size());
             assertEquals(0, first.records.get(0).seq);
             assertEquals(0, first.records.get(0).header.length);
@@ -160,6 +162,13 @@ class MqPullProcessorTest extends ServerTestBase {
             assertSame(raft.getNode(leader.nodeId), raft.getGroup(1).readServer);
 
             raft.clientAddOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
+            long beforePull = System.currentTimeMillis();
+            raft.getGroup(1).readServerRefreshMillis = beforePull - 5_000;
+            assertEquals(-1, client.pull(1, 11, 0, 1, 100, 0).maxSeq);
+            assertSame(raft.getNode(leader.nodeId), raft.getGroup(1).readServer);
+            assertTrue(raft.getGroup(1).readServerRefreshMillis >= beforePull);
+
+            raft.getGroup(1).readServerRefreshMillis = beforePull - 15_000;
             CompletableFuture<MqPullResp> result = new CompletableFuture<>();
             client.pull(1, 11, 0, 1, 100, 0, FutureCallback.fromFuture(result));
             assertEquals(0, result.get(tick(3000), TimeUnit.MILLISECONDS).count);

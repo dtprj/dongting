@@ -244,9 +244,13 @@ final class GroupInfoManager {
             if (current == null || current.servers != gi.servers) {
                 return false;
             }
-            if (ready && current.readServer != node) {
-                groups.put(current.groupId, current.withReadServer(node));
-            } else if (!ready && current.readServer == node) {
+            if (ready) {
+                if (current.readServer == node) {
+                    current.readServerRefreshMillis = System.currentTimeMillis();
+                } else {
+                    groups.put(current.groupId, current.withReadServer(node));
+                }
+            } else if (current.readServer == node) {
                 groups.put(current.groupId, current.withReadServer(null));
             }
             return true;

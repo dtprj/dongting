@@ -25,6 +25,8 @@ public class MqPullResp {
     public static final int IDX_FROM_SEQ = 2;
     public static final int IDX_COUNT = 3;
     public static final int IDX_TRUNCATED = 4;
+    public static final int IDX_MAX_SEQ = 5;
+    public static final int IDX_READY_FOR_LOCAL_READ = 6;
     public static final int IDX_RECORDS = 15;
 
     // 1-based; 0 is reserved
@@ -35,5 +37,8 @@ public class MqPullResp {
     public int count;
     // no records; retry from fromSeq
     public boolean truncated;
+    // highest sequence known to the responding replica; -1 for an empty queue
+    public long maxSeq;
+    public boolean readyForLocalRead;
     public List<DtMsg> records;
 }

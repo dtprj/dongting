@@ -74,28 +74,40 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
 
     @Override
     public void readFix64(DecodeContext context, int index, long value) {
-        if (index == IDX_QUEUE_ID || index == IDX_FROM_SEQ) {
-            checkBeforeRecords();
-            if (index == IDX_QUEUE_ID) {
+        switch (index) {
+            case IDX_QUEUE_ID:
+                checkBeforeRecords();
                 queueId = value;
-            } else {
+                break;
+            case IDX_FROM_SEQ:
+                checkBeforeRecords();
                 fromSeq = value;
-            }
+                break;
+            case IDX_MAX_SEQ:
+                checkBeforeRecords();
+                maxSeq = value;
+                break;
         }
     }
 
     @Override
     public void readVarNumber(DecodeContext context, int index, long value) {
-        if (index == IDX_COUNT || index == IDX_TRUNCATED) {
-            checkBeforeRecords();
-            if (index == IDX_COUNT) {
+        switch (index) {
+            case IDX_COUNT:
+                checkBeforeRecords();
                 if (value < 0 || value > ParseUtil.MAX_COLLECTION_SIZE) {
                     throw new PbException("invalid count: " + value);
                 }
                 count = (int) value;
-            } else {
+                break;
+            case IDX_TRUNCATED:
+                checkBeforeRecords();
                 truncated = value != 0;
-            }
+                break;
+            case IDX_READY_FOR_LOCAL_READ:
+                checkBeforeRecords();
+                readyForLocalRead = value == 1;
+                break;
         }
     }
 

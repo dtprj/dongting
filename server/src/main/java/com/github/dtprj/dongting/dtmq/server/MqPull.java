@@ -411,7 +411,9 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         int count = this.count;
         int bytes = this.bytes;
         RefBuffer[] cached = this.cached;
-        int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, bytes);
+        long maxSeq = currentNextSeq() - 1;
+        boolean readyForLocalRead = mq.raftStatus.isReadyForLocalRead();
+        int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, maxSeq, readyForLocalRead, bytes);
         int bodySize = headerSize + bytes;
         // A single queue's FIFO caches leave all disk records before the first cache hit.
         int diskCount = 0;
@@ -423,7 +425,7 @@ public final class MqPull extends DtPriorityQueue.Node<MqPull> {
         this.buffer = buffer;
         ByteBuffer dest = buffer.getBuffer();
         dest.limit(bufferSize);
-        MqPullRespPacket.writeHeader(dest, queueId, fromSeq, count, truncated, bytes);
+        MqPullRespPacket.writeHeader(dest, queueId, fromSeq, count, truncated, maxSeq, readyForLocalRead, bytes);
         ArrayList<ByteBuffer> segs = null;
         int[] offsets = diskCount == 0 ? null : new int[diskCount];
         for (int i = 0; i < diskCount; i++) {

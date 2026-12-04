@@ -518,6 +518,13 @@ public class RaftClient extends AbstractLifeCircle {
         return groupInfoManager.getGroup(groupId);
     }
 
+    public void refreshReadServer(int groupId, RaftNode node) {
+        GroupInfo current = getGroup(groupId);
+        if (current != null && node != null && current.readServer == node) {
+            current.readServerRefreshMillis = System.currentTimeMillis();
+        }
+    }
+
     /**
      * Probe the group's server list with a non-blocking status query and cache the ready node as
      * {@link GroupInfo#readServer}. Candidates are ordered by health (connected, fewer connect retries),

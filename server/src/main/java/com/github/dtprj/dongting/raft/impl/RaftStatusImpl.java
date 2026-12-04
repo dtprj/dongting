@@ -37,6 +37,7 @@ import java.util.function.BiConsumer;
  * @author huangli
  */
 public final class RaftStatusImpl extends RaftStatus {
+    private static final long READY_FOR_LOCAL_READ_MAX_NANOS = 15_000_000_000L;
 
     public NioServer nioServer;
     public final Timestamp ts;
@@ -179,6 +180,12 @@ public final class RaftStatusImpl extends RaftStatus {
         this.initFinished = true;
         this.initFailed = initFailed;
         this.shareStatusUpdated = true;
+    }
+
+    public boolean isReadyForLocalRead() {
+        return !isShouldStop() && !isFatalError() && initFinished && !initFailed && !installSnapshot
+                && role != RaftRole.none && ts.nanoTime - lastApplyNanos <= READY_FOR_LOCAL_READ_MAX_NANOS
+                && applyLagNanos <= READY_FOR_LOCAL_READ_MAX_NANOS;
     }
 
     public RaftNode getCurrentLeaderNode() {

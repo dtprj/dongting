@@ -42,5 +42,7 @@ message MqPullResp {
   fixed64 from_seq = 2; // 0-based
   int32 count = 3; // next pull cursor = from_seq + count
   bool truncated = 4; // no records; retry from from_seq
+  sfixed64 max_seq = 5; // inclusive, -1 for an empty queue
+  bool ready_for_local_read = 6;
   bytes records = 15; // concatenated raw raft log records, delimited by each record's totalLen
 }

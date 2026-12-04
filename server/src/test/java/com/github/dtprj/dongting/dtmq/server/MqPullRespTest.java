@@ -64,16 +64,16 @@ class MqPullRespTest {
     @Test
     void testHeaderEncoding() throws Exception {
         byte[] record = record(11, 123, HEADER, new byte[]{1, 2, 3});
-        assertHeaderEncoding(11, 100, 1, false, record);
-        assertHeaderEncoding(11, 0, 0, false, new byte[0]);
-        assertHeaderEncoding(Long.MAX_VALUE, Long.MAX_VALUE, 0, true, new byte[0]);
+        assertHeaderEncoding(11, 100, 1, false, 105, true, record);
+        assertHeaderEncoding(11, 0, 0, false, -1, false, new byte[0]);
+        assertHeaderEncoding(Long.MAX_VALUE, Long.MAX_VALUE, 0, true, 0, false, new byte[0]);
     }
 
     private static void assertHeaderEncoding(long queueId, long fromSeq, int count,
-                                             boolean truncated, byte[] records) throws Exception {
-        int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, records.length);
+                                             boolean truncated, long maxSeq, boolean ready, byte[] records) throws Exception {
+        int headerSize = MqPullRespPacket.headerSize(queueId, fromSeq, count, truncated, maxSeq, ready, records.length);
         ByteBuffer buf = ByteBuffer.allocate(headerSize + records.length);
-        MqPullRespPacket.writeHeader(buf, queueId, fromSeq, count, truncated, records.length);
+        MqPullRespPacket.writeHeader(buf, queueId, fromSeq, count, truncated, maxSeq, ready, records.length);
         assertEquals(headerSize, buf.position());
         buf.put(records);
         DtMq.MqPullResp pb = DtMq.MqPullResp.parseFrom(buf.array());
@@ -81,8 +81,13 @@ class MqPullRespTest {
         assertEquals(fromSeq, pb.getFromSeq());
         assertEquals(count, pb.getCount());
         assertEquals(truncated, pb.getTruncated());
+        assertEquals(maxSeq, pb.getMaxSeq());
+        assertEquals(ready, pb.getReadyForLocalRead());
         assertArrayEquals(records, pb.getRecords().toByteArray());
-        assertArrayEquals(response(queueId, fromSeq, count, truncated, records), buf.array());
+        assertArrayEquals(pb.toByteArray(), buf.array());
+        MqPullResp decoded = decode(buf.array(), 1);
+        assertEquals(maxSeq, decoded.maxSeq);
+        assertEquals(ready, decoded.readyForLocalRead);
     }
 
     @Test

@@ -22,7 +22,6 @@ import com.github.dtprj.dongting.dtmq.codec.MqPullReq;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NetException;
-import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
@@ -32,9 +31,6 @@ import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftNode;
 
-import java.util.Collections;
-import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -44,10 +40,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 final class ReplicaPull {
+    private static final long READ_SERVER_TTL_MILLIS = 15_000;
+
     private final MqClient client;
     private final RaftClient raftClient;
     private final NioClient nioClient;
-    private final Map<GroupInfo, DtTime> validUntil = Collections.synchronizedMap(new WeakHashMap<>());
 
     ReplicaPull(MqClient client, RaftClient raftClient) {
         this.client = client;
@@ -103,9 +100,9 @@ final class ReplicaPull {
             return;
         }
         RaftNode cached = group.readServer;
-        DtTime expiry = validUntil.get(group);
-        if (cached != null && cached.peer.status == PeerStatus.connected && expiry != null && !expiry.isTimeout()) {
-            send(group, cached, expiry, req, timeout, callback, false);
+        long age = System.currentTimeMillis() - group.readServerRefreshMillis;
+        if (cached != null && cached.peer.status == PeerStatus.connected && age >= 0 && age < READ_SERVER_TTL_MILLIS) {
+            send(cached, req, timeout, callback, false);
             return;
         }
         CompletableFuture<RaftNode> lookup = raftClient.findReadServer(group, null, n -> {
@@ -134,24 +131,21 @@ final class ReplicaPull {
             } else if (node == null) {
                 callback.call(null, new RaftException("no readable replica for group " + req.groupId));
             } else {
-                DtTime valid = new DtTime(15, TimeUnit.SECONDS);
-                if (current.readServer == node) {
-                    validUntil.put(current, valid);
-                }
-                send(current, node, valid, req, timeout, callback, true);
+                send(node, req, timeout, callback, true);
             }
         });
     }
 
-    private void send(GroupInfo group, RaftNode node, DtTime expiry, MqPullReq req, DtTime timeout,
+    private void send(RaftNode node, MqPullReq req, DtTime timeout,
                       FutureCallback<MqPullResp> callback, boolean noWait) {
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTMQ_PULL, req);
         packet.acquirePermitNoWait = noWait;
         nioClient.sendRequest(node.peer, packet, MqClient.PULL_DECODER, timeout, (result, ex) -> {
-            if (ex != null && !(ex instanceof NetPermitException)) {
-                validUntil.remove(group, expiry);
+            MqPullResp resp = ex == null ? result.getBody() : null;
+            if (resp != null && resp.readyForLocalRead) {
+                raftClient.refreshReadServer(req.groupId, node);
             }
-            callback.call(ex == null ? result.getBody() : null, ex);
+            callback.call(resp, ex);
         });
     }
 }

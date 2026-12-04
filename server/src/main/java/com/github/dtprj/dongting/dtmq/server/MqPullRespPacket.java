@@ -43,19 +43,25 @@ public final class MqPullRespPacket extends PreEncodedWritePacket {
         this.totalPreEncodedSize = bodySize;
     }
 
-    static int headerSize(long queueId, long fromSeq, int count, boolean truncated, int bytes) {
+    static int headerSize(long queueId, long fromSeq, int count, boolean truncated,
+                          long maxSeq, boolean readyForLocalRead, int bytes) {
         return PbUtil.sizeOfFix64Field(MqPullResp.IDX_QUEUE_ID, queueId)
                 + PbUtil.sizeOfFix64Field(MqPullResp.IDX_FROM_SEQ, fromSeq)
                 + PbUtil.sizeOfInt32Field(MqPullResp.IDX_COUNT, count)
                 + PbUtil.sizeOfInt32Field(MqPullResp.IDX_TRUNCATED, truncated ? 1 : 0)
+                + PbUtil.sizeOfFix64Field(MqPullResp.IDX_MAX_SEQ, maxSeq)
+                + PbUtil.sizeOfInt32Field(MqPullResp.IDX_READY_FOR_LOCAL_READ, readyForLocalRead ? 1 : 0)
                 + (bytes == 0 ? 0 : PbUtil.sizeOfLenFieldPrefix(MqPullResp.IDX_RECORDS, bytes));
     }
 
-    static void writeHeader(ByteBuffer dest, long queueId, long fromSeq, int count, boolean truncated, int bytes) {
+    static void writeHeader(ByteBuffer dest, long queueId, long fromSeq, int count, boolean truncated,
+                            long maxSeq, boolean readyForLocalRead, int bytes) {
         PbUtil.writeFix64Field(dest, MqPullResp.IDX_QUEUE_ID, queueId);
         PbUtil.writeFix64Field(dest, MqPullResp.IDX_FROM_SEQ, fromSeq);
         PbUtil.writeInt32Field(dest, MqPullResp.IDX_COUNT, count);
         PbUtil.writeInt32Field(dest, MqPullResp.IDX_TRUNCATED, truncated ? 1 : 0);
+        PbUtil.writeFix64Field(dest, MqPullResp.IDX_MAX_SEQ, maxSeq);
+        PbUtil.writeInt32Field(dest, MqPullResp.IDX_READY_FOR_LOCAL_READ, readyForLocalRead ? 1 : 0);
         if (bytes > 0) {
             PbUtil.writeLenFieldPrefix(dest, MqPullResp.IDX_RECORDS, bytes);
         }
