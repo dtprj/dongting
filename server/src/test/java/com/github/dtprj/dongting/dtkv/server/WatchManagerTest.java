@@ -32,6 +32,7 @@ import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.GroupInfo;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -604,9 +605,9 @@ public class WatchManagerTest implements KvListener {
         int respBase = syncRespCount.get();
         // pin deterministic switch target server
         RaftNode target = null;
-        for (RaftNode n : client.getRaftClient().getGroup(groupId).servers) {
-            if (n != current) {
-                target = n;
+        for (GroupInfo.Server s : client.getRaftClient().getGroup(groupId).servers) {
+            if (s.node != current) {
+                target = s.node;
                 break;
             }
         }
@@ -671,9 +672,9 @@ public class WatchManagerTest implements KvListener {
         mockWatchLostCount = new AtomicInteger(1);
         mockWatchLostWatchCount = 100;
         Peer other = null;
-        for (RaftNode n : client.getRaftClient().getGroup(groupId).servers) {
-            if (n != current) {
-                other = n.peer;
+        for (GroupInfo.Server s : client.getRaftClient().getGroup(groupId).servers) {
+            if (s.node != current) {
+                other = s.node.peer;
                 break;
             }
         }
@@ -803,9 +804,9 @@ public class WatchManagerTest implements KvListener {
         // the real push goes through KvClientProcessor, lock in the server nodeId assumption
         assertEquals(current.nodeId, manager.lastNotifyNodeId);
         int oldNodeId = 0;
-        for (RaftNode n : client.getRaftClient().getGroup(groupId).servers) {
-            if (n != current) {
-                oldNodeId = n.nodeId;
+        for (GroupInfo.Server s : client.getRaftClient().getGroup(groupId).servers) {
+            if (s.node != current) {
+                oldNodeId = s.node.nodeId;
                 break;
             }
         }

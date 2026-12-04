@@ -79,7 +79,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private static class GroupWatches {
         final int groupId;
         final HashMap<ByteArray, KeyWatch> watches = new HashMap<>();
-        List<RaftNode> servers;
+        List<GroupInfo.Server> servers;
         RaftNode server;
         int generation;
         boolean busy;
@@ -304,8 +304,8 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private boolean groupContainsPeer(int groupId, Peer peer) {
         GroupInfo gi = raftClient.getGroup(groupId);
         if (gi != null) {
-            for (RaftNode n : gi.servers) {
-                if (n.peer == peer) {
+            for (GroupInfo.Server s : gi.servers) {
+                if (s.node.peer == peer) {
                     return true;
                 }
             }

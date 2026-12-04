@@ -179,7 +179,6 @@ class MqPullProcessorTest extends ServerTestBase {
             try {
                 assertFalse(client.pull(1, 11, 0, 1, 100, 0).readyForLocalRead);
                 assertNull(raft.getGroup(1).readServer);
-                assertSame(raft.getNode(follower.nodeId), raft.getGroup(1).lastFailedReadServer);
             } finally {
                 CompletableFuture.runAsync(() -> follower.group.raftStatus.initFailed = false,
                         follower.gc.fiberGroup.getExecutor()).get(tick(3000), TimeUnit.MILLISECONDS);

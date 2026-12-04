@@ -27,6 +27,7 @@ import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.GroupInfo;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
@@ -79,8 +80,8 @@ public class AdminRaftClient extends RaftClient {
                 throw new RaftException("old leader not match");
             }
             boolean foundNewLeader = false;
-            for (RaftNode n : leaderGroup.servers) {
-                if (n.nodeId == newLeader) {
+            for (GroupInfo.Server s : leaderGroup.servers) {
+                if (s.node.nodeId == newLeader) {
                     foundNewLeader = true;
                     break;
                 }

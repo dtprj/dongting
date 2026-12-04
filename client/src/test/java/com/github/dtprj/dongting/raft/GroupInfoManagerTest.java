@@ -417,6 +417,25 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
+    public void testReadServerFailuresArePerMemberAndGroup() throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        setupGroupWithLeader();
+        client.clientAddOrUpdateGroup(2, new int[]{1, 2, 3});
+        client.markReadServerFailed(1, client.getNode(1));
+        client.markReadServerFailed(1, client.getNode(3));
+
+        QueryStatusResp ready = createStatusResp(1, 2);
+        ready.setReadyForLocalRead(true);
+        RaftNode leader = client.getNode(2);
+        assertSame(leader, client.findReadServer(client.getGroup(1), null, n -> CompletableFuture.completedFuture(ready))
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertNotSame(leader, client.findReadServer(client.getGroup(2), null, n -> CompletableFuture.completedFuture(ready))
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+    }
+
+    @Test
     public void testUpdateLeaderFailTimeDuringFindLeader() throws Exception {
         client = new TestRaftClient();
         client.start();
@@ -434,7 +453,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         status.role = RaftRole.follower.code;
         status.setGroupReady(false);
         status.setReadyForLocalRead(true);
-        RaftNode readServer = client.findReadServer(gi, gi.servers.get(0),
+        RaftNode readServer = client.findReadServer(gi, gi.servers.get(0).node,
                 n -> CompletableFuture.completedFuture(status)).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertNotNull(readServer);
         assertNull(gi.readServer);

@@ -444,12 +444,13 @@ public class RaftClient extends AbstractLifeCircle {
                         break;
                     case CmdCodes.COMMAND_NOT_SUPPORT:
                     case CmdCodes.CLIENT_ERROR:
+                    case CmdCodes.DECODE_ERROR:
                         break;
                     default:
                         log.error("unknown error code: {}", ncEx.getCode());
                         groupInfoManager.updateLeaderFailTime(groupInfo);
                 }
-            } else if (ex != null) {
+            } else if (ex != null && !isClientRpcError(ex)) {
                 groupInfoManager.updateLeaderFailTime(groupInfo);
             }
         } catch (Exception wrapperCallbackEx) {

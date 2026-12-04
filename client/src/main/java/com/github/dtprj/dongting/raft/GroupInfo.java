@@ -17,6 +17,8 @@ package com.github.dtprj.dongting.raft;
 
 import com.github.dtprj.dongting.common.DtTime;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -29,7 +31,7 @@ public class GroupInfo {
     public static final long READ_SERVER_TTL_MILLIS = 15_000;
 
     public final int groupId;
-    public final List<RaftNode> servers;
+    public final List<Server> servers;
     // generation of (servers, leader, leaderFuture), overflow is allowed
     public final int serversEpoch;
     public final RaftNode leader;
@@ -41,13 +43,19 @@ public class GroupInfo {
     // best-effort cache of a node that was ready for local read, it may lag behind the real status
     public final RaftNode readServer;
     public volatile long readServerRefreshMillis;
-    public final RaftNode lastFailedReadServer;
-    public final long lastReadServerFailMillis;
 
-    private GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader,
+    public static final class Server {
+        public final RaftNode node;
+        long lastFailureMillis; // guarded by the RaftClient lock
+
+        private Server(RaftNode node) {
+            this.node = node;
+        }
+    }
+
+    private GroupInfo(int groupId, List<Server> servers, int serversEpoch, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime leaderFailTime,
-                      DtTime lastFindLeaderFailTime, RaftNode readServer, long readServerRefreshMillis,
-                      RaftNode lastFailedReadServer, long lastReadServerFailMillis) {
+                      DtTime lastFindLeaderFailTime, RaftNode readServer, long readServerRefreshMillis) {
         this.groupId = groupId;
         this.servers = Objects.requireNonNull(servers, "servers");
         this.serversEpoch = serversEpoch;
@@ -56,25 +64,29 @@ public class GroupInfo {
         this.leaderFailTime = leaderFailTime;
         this.lastFindLeaderFailTime = lastFindLeaderFailTime;
         this.readServer = readServer;
-        this.lastFailedReadServer = lastFailedReadServer;
-        this.lastReadServerFailMillis = lastReadServerFailMillis;
         if (readServerRefreshMillis != 0) {
             this.readServerRefreshMillis = readServerRefreshMillis;
         }
     }
 
-    static GroupInfo newGroup(int groupId, List<RaftNode> servers) {
-        return new GroupInfo(groupId, servers, ThreadLocalRandom.current().nextInt(), null,
-                new CompletableFuture<>(), null, null, null, 0, null, 0);
+    private static List<Server> buildServers(List<RaftNode> nodes, GroupInfo previous) {
+        List<Server> servers = new ArrayList<>(nodes.size());
+        for (RaftNode node : nodes) {
+            Server existing = previous == null ? null : previous.server(node);
+            servers.add(existing == null ? new Server(node) : existing);
+        }
+        return Collections.unmodifiableList(servers);
     }
 
-    GroupInfo replaceServers(List<RaftNode> servers, RaftNode leader, boolean findLeader) {
-        // a read server still in the list stays valid
-        RaftNode rs = servers.contains(readServer) ? readServer : null;
-        RaftNode failed = servers.contains(lastFailedReadServer) ? lastFailedReadServer : null;
-        return new GroupInfo(groupId, servers, serversEpoch + 1, leader,
-                findLeader ? new CompletableFuture<>() : null, null, null, rs, rs == null ? 0 : readServerRefreshMillis,
-                failed, failed == null ? 0 : lastReadServerFailMillis);
+    static GroupInfo newGroup(int groupId, List<RaftNode> nodes) {
+        return new GroupInfo(groupId, buildServers(nodes, null), ThreadLocalRandom.current().nextInt(), null,
+                new CompletableFuture<>(), null, null, null, 0);
+    }
+
+    GroupInfo replaceServers(List<RaftNode> nodes, RaftNode leader, boolean findLeader) {
+        RaftNode rs = readServer != null && nodes.contains(readServer) ? readServer : null;
+        return new GroupInfo(groupId, buildServers(nodes, this), serversEpoch + 1, leader,
+                findLeader ? new CompletableFuture<>() : null, null, null, rs, rs == null ? 0 : readServerRefreshMillis);
     }
 
     GroupInfo withLeader(RaftNode leader) {
@@ -102,29 +114,25 @@ public class GroupInfo {
                                DtTime lastLeaderFailTime, DtTime lastFindFailTime) {
         boolean sameGeneration = leader == this.leader && leaderFuture == this.leaderFuture;
         return new GroupInfo(groupId, servers, sameGeneration ? serversEpoch : serversEpoch + 1,
-                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime, readServer, readServerRefreshMillis,
-                lastFailedReadServer, lastReadServerFailMillis);
+                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime, readServer, readServerRefreshMillis);
     }
 
     GroupInfo withReadServer(RaftNode node) {
         return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
-                leaderFailTime, lastFindLeaderFailTime, node, System.currentTimeMillis(),
-                lastFailedReadServer == node ? null : lastFailedReadServer,
-                lastFailedReadServer == node ? 0 : lastReadServerFailMillis);
+                leaderFailTime, lastFindLeaderFailTime, node, node == null ? 0 : System.currentTimeMillis());
     }
 
-    GroupInfo withReadServerFailure(RaftNode node) {
-        RaftNode rs = readServer == node ? null : readServer;
-        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture, leaderFailTime,
-                lastFindLeaderFailTime, rs, rs == null ? 0 : readServerRefreshMillis, node, System.currentTimeMillis());
+    Server server(RaftNode node) {
+        for (int size = servers.size(), i = 0; i < size; i++) {
+            Server server = servers.get(i);
+            if (server.node == node) {
+                return server;
+            }
+        }
+        return null;
     }
 
     public boolean contains(RaftNode node) {
-        for (int size = servers.size(), i = 0; i < size; i++) {
-            if (servers.get(i).nodeId == node.nodeId && servers.get(i).hostPort.equals(node.hostPort)) {
-                return true;
-            }
-        }
-        return false;
+        return server(node) != null;
     }
 }
