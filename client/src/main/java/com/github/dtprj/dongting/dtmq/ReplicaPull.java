@@ -40,8 +40,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 final class ReplicaPull {
-    private static final long READ_SERVER_TTL_MILLIS = 15_000;
-
     private final MqClient client;
     private final RaftClient raftClient;
     private final NioClient nioClient;
@@ -101,13 +99,14 @@ final class ReplicaPull {
         }
         RaftNode cached = group.readServer;
         long age = System.currentTimeMillis() - group.readServerRefreshMillis;
-        if (cached != null && cached.peer.status == PeerStatus.connected && age >= 0 && age < READ_SERVER_TTL_MILLIS) {
+        if (cached != null && cached.peer.status == PeerStatus.connected
+                && age >= 0 && age < GroupInfo.READ_SERVER_TTL_MILLIS) {
             send(cached, req, timeout, callback, false);
             return;
         }
         CompletableFuture<RaftNode> lookup = raftClient.findReadServer(group, null, n -> {
             if (timeout.isTimeout()) {
-                return CompletableFuture.completedFuture(null);
+                return DtUtil.failedFuture(new TimeoutException("pull deadline expired before status query"));
             }
             DtTime rpcTimeout = raftClient.createDefaultTimeout();
             return raftClient.queryRaftServerStatus(n, req.groupId,
@@ -144,6 +143,13 @@ final class ReplicaPull {
             MqPullResp resp = ex == null ? result.getBody() : null;
             if (resp != null && resp.readyForLocalRead) {
                 raftClient.refreshReadServer(req.groupId, node);
+            } else if (!RaftClient.isClientRpcError(ex)) {
+                // Updating GroupInfo takes the raft lock; complete the pull after invalidation, off the I/O thread.
+                raftClient.executeInBizExecutor(() -> {
+                    raftClient.markReadServerFailed(req.groupId, node);
+                    callback.call(resp, ex);
+                });
+                return;
             }
             callback.call(resp, ex);
         });

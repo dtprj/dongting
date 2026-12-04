@@ -26,6 +26,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * @author huangli
  */
 public class GroupInfo {
+    public static final long READ_SERVER_TTL_MILLIS = 15_000;
 
     public final int groupId;
     public final List<RaftNode> servers;
@@ -40,10 +41,13 @@ public class GroupInfo {
     // best-effort cache of a node that was ready for local read, it may lag behind the real status
     public final RaftNode readServer;
     public volatile long readServerRefreshMillis;
+    public final RaftNode lastFailedReadServer;
+    public final long lastReadServerFailMillis;
 
     private GroupInfo(int groupId, List<RaftNode> servers, int serversEpoch, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime leaderFailTime,
-                      DtTime lastFindLeaderFailTime, RaftNode readServer, long readServerRefreshMillis) {
+                      DtTime lastFindLeaderFailTime, RaftNode readServer, long readServerRefreshMillis,
+                      RaftNode lastFailedReadServer, long lastReadServerFailMillis) {
         this.groupId = groupId;
         this.servers = Objects.requireNonNull(servers, "servers");
         this.serversEpoch = serversEpoch;
@@ -52,6 +56,8 @@ public class GroupInfo {
         this.leaderFailTime = leaderFailTime;
         this.lastFindLeaderFailTime = lastFindLeaderFailTime;
         this.readServer = readServer;
+        this.lastFailedReadServer = lastFailedReadServer;
+        this.lastReadServerFailMillis = lastReadServerFailMillis;
         if (readServerRefreshMillis != 0) {
             this.readServerRefreshMillis = readServerRefreshMillis;
         }
@@ -59,14 +65,16 @@ public class GroupInfo {
 
     static GroupInfo newGroup(int groupId, List<RaftNode> servers) {
         return new GroupInfo(groupId, servers, ThreadLocalRandom.current().nextInt(), null,
-                new CompletableFuture<>(), null, null, null, 0);
+                new CompletableFuture<>(), null, null, null, 0, null, 0);
     }
 
     GroupInfo replaceServers(List<RaftNode> servers, RaftNode leader, boolean findLeader) {
         // a read server still in the list stays valid
         RaftNode rs = servers.contains(readServer) ? readServer : null;
+        RaftNode failed = servers.contains(lastFailedReadServer) ? lastFailedReadServer : null;
         return new GroupInfo(groupId, servers, serversEpoch + 1, leader,
-                findLeader ? new CompletableFuture<>() : null, null, null, rs, rs == null ? 0 : readServerRefreshMillis);
+                findLeader ? new CompletableFuture<>() : null, null, null, rs, rs == null ? 0 : readServerRefreshMillis,
+                failed, failed == null ? 0 : lastReadServerFailMillis);
     }
 
     GroupInfo withLeader(RaftNode leader) {
@@ -94,12 +102,21 @@ public class GroupInfo {
                                DtTime lastLeaderFailTime, DtTime lastFindFailTime) {
         boolean sameGeneration = leader == this.leader && leaderFuture == this.leaderFuture;
         return new GroupInfo(groupId, servers, sameGeneration ? serversEpoch : serversEpoch + 1,
-                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime, readServer, readServerRefreshMillis);
+                leader, leaderFuture, lastLeaderFailTime, lastFindFailTime, readServer, readServerRefreshMillis,
+                lastFailedReadServer, lastReadServerFailMillis);
     }
 
     GroupInfo withReadServer(RaftNode node) {
         return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
-                leaderFailTime, lastFindLeaderFailTime, node, node == null ? 0 : System.currentTimeMillis());
+                leaderFailTime, lastFindLeaderFailTime, node, System.currentTimeMillis(),
+                lastFailedReadServer == node ? null : lastFailedReadServer,
+                lastFailedReadServer == node ? 0 : lastReadServerFailMillis);
+    }
+
+    GroupInfo withReadServerFailure(RaftNode node) {
+        RaftNode rs = readServer == node ? null : readServer;
+        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture, leaderFailTime,
+                lastFindLeaderFailTime, rs, rs == null ? 0 : readServerRefreshMillis, node, System.currentTimeMillis());
     }
 
     public boolean contains(RaftNode node) {

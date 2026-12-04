@@ -30,6 +30,7 @@ import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
@@ -525,13 +526,21 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
+    public void markReadServerFailed(int groupId, RaftNode node) {
+        groupInfoManager.markReadServerFailed(groupId, node);
+    }
+
+    public static boolean isClientRpcError(Throwable ex) {
+        if (ex instanceof NetCodeException) {
+            int code = ((NetCodeException) ex).getCode();
+            return code == CmdCodes.CLIENT_ERROR || code == CmdCodes.DECODE_ERROR;
+        }
+        return ex instanceof NetPermitException || ex instanceof InterruptedException || ex instanceof TimeoutException;
+    }
+
     /**
-     * Probe the group's server list with a non-blocking status query and cache the ready node as
-     * {@link GroupInfo#readServer}. Candidates are ordered by health (connected, fewer connect retries),
-     * then non-leaders before the known leader, then the cached read server; failedServer (nullable) is
-     * tried last. A null result means the list changed or no server was suitable. A send permit failure
-     * fails the future; other node query failures try the next candidate. The future is always completed
-     * in the biz executor (or the fallback executor), never in the caller thread.
+     * Records a failure if {@code failedServer} is non-null, then probes for and caches a node ready for local reads.
+     * The future returns null if the server list changes or no node is ready.
      */
     public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failedServer,
                                                       Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {

@@ -19,7 +19,6 @@ import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.NetException;
-import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
 
@@ -159,21 +158,23 @@ final class GroupInfoManager {
         // The caller may hold the watch lock; only take the raft lock after dispatch.
         client.executeInBizExecutor(() -> {
             try {
+                if (failedServer != null) {
+                    markReadServerFailed(gi.groupId, failedServer);
+                }
                 GroupInfo current = groups.get(gi.groupId);
                 if (current == null || current.servers != gi.servers) {
                     result.complete(null);
                     return;
                 }
                 List<RaftNode> candidates = new ArrayList<>(gi.servers);
+                long age = System.currentTimeMillis() - current.lastReadServerFailMillis;
+                RaftNode failed = age >= 0 && age < GroupInfo.READ_SERVER_TTL_MILLIS ? current.lastFailedReadServer : null;
                 // health (connected, fewer connect retries) outranks the non-leader preference
-                candidates.sort(Comparator.comparingInt((RaftNode n) -> n != failedServer ? 0 : 1)
+                candidates.sort(Comparator.comparingInt((RaftNode n) -> n == failed ? 1 : 0)
                         .thenComparingInt(n -> n.peer.status == PeerStatus.connected ? 0 : 1)
                         .thenComparingInt(n -> n.peer.connectRetryCount)
                         .thenComparingInt(n -> n == current.leader ? 1 : 0)
                         .thenComparingInt(n -> n == current.readServer ? 0 : 1));
-                if (failedServer != null) {
-                    updateReadServer(gi, failedServer, false);
-                }
                 probeReadServer(gi, candidates.iterator(), query, result);
             } catch (Throwable e) {
                 log.error("find read server failed, groupId={}", gi.groupId, e);
@@ -206,9 +207,12 @@ final class GroupInfoManager {
         }
         f.whenCompleteAsync((resp, ex) -> {
             try {
+                if (result.isDone()) {
+                    return;
+                }
                 if (ex == null && resp != null && resp.isReadyForLocalRead()) {
                     result.complete(updateReadServer(gi, node, true) ? node : null);
-                } else if (ex != null && DtUtil.rootCause(ex) instanceof NetPermitException) {
+                } else if (ex != null && RaftClient.isClientRpcError(DtUtil.rootCause(ex))) {
                     result.completeExceptionally(DtUtil.rootCause(ex));
                 } else {
                     updateReadServer(gi, node, false);
@@ -250,10 +254,22 @@ final class GroupInfoManager {
                 } else {
                     groups.put(current.groupId, current.withReadServer(node));
                 }
-            } else if (current.readServer == node) {
-                groups.put(current.groupId, current.withReadServer(null));
+            } else {
+                groups.put(current.groupId, current.withReadServerFailure(node));
             }
             return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    void markReadServerFailed(int groupId, RaftNode node) {
+        lock.lock();
+        try {
+            GroupInfo current = groups.get(groupId);
+            if (current != null && current.servers.contains(node)) {
+                groups.put(groupId, current.withReadServerFailure(node));
+            }
         } finally {
             lock.unlock();
         }
