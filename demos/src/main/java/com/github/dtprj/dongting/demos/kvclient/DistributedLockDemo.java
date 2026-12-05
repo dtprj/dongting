@@ -50,7 +50,7 @@ public class DistributedLockDemo {
 
         try {
             kvClient.getRaftClient().clientAddNode(SERVERS);
-            kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, MEMBERS);
+            kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, MEMBERS);
 
             kvClient.mkdir(GROUP_ID, DIR_NAME.getBytes());
 

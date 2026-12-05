@@ -209,7 +209,7 @@ public class DtAdmin {
                     int[] allIds = new int[memberIds.length + observerIds.length];
                     System.arraycopy(memberIds, 0, allIds, 0, memberIds.length);
                     System.arraycopy(observerIds, 0, allIds, memberIds.length, observerIds.length);
-                    client.clientAddOrUpdateGroup(groupId, allIds);
+                    client.getGroupInfoManager().addOrUpdateGroup(groupId, allIds);
                 }
             }
 
@@ -300,7 +300,7 @@ public class DtAdmin {
 
         // Step 1: Get leader and query status to validate prepareIndex
         System.out.println("Getting leader info for group " + groupId + "...");
-        RaftNode leader = client.fetchLeader(groupId).get();
+        RaftNode leader = client.getGroupInfoManager().fetchLeader(groupId).get().leader;
         if (leader == null) {
             throw new RuntimeException("No leader found for group " + groupId);
         }

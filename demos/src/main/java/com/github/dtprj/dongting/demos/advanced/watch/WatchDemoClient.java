@@ -38,7 +38,7 @@ public class WatchDemoClient extends DemoClientBase implements GroupId {
         kvClient.getWatchManager().setListener(WatchDemoClient::onUpdate, Executors.newSingleThreadExecutor());
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1});
 
         // init data key1, and dir1(without sub keys)
         kvClient.put(GROUP_ID, "key1".getBytes(), "key1_v1".getBytes());

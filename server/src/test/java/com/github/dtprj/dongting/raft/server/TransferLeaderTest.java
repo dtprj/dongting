@@ -52,11 +52,11 @@ public class TransferLeaderTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(serviceServers(1, 2, 3));
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
 
             adminClient.start();
             adminClient.clientAddNode(replicateServers(1, 2, 3));
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
             client.put(groupId, "key".getBytes(), "value".getBytes());
 
             // the leader may have changed since election, re-query before transfer

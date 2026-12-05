@@ -75,7 +75,7 @@ public class AdminRaftClient extends RaftClient {
             return CompletableFuture.failedFuture(new IllegalArgumentException(
                     "old and new leader id equals: " + oldLeader));
         }
-        return updateLeaderInfo(groupId, true).thenCompose(leaderGroup -> {
+        return getGroupInfoManager().fetchLeader(groupId).thenCompose(leaderGroup -> {
             if (leaderGroup.leader.nodeId != oldLeader) {
                 throw new RaftException("old leader not match");
             }

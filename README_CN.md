@@ -208,7 +208,7 @@ kvClient.start();
 kvClient.getRaftClient().clientAddNode("1,127.0.0.1:9332");
 // kvClient.getRaftClient().clientAddNode("1,192.168.0.1:9332;2,192.168.0.2:9332;3,192.168.0.3:9332");
 // 在运行时添加group定义，这里添加一个 groupId 为 1 的组，包含 id 为 1、2、3 的 3 个节点
-kvClient.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1,2,3});
+kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1,2,3});
 ```
 
 请确保指定正确的端口。每个raft node开放两个端口：

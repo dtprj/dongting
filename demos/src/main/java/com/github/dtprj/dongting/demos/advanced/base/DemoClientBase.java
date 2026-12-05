@@ -38,8 +38,8 @@ public abstract class DemoClientBase {
         List<RaftNode> nodes = RaftNode.parseServers(servers);
         kvClient.getRaftClient().clientAddNode(servers);
         int[] nodeIds = nodes.stream().mapToInt(n -> n.nodeId).toArray();
-        kvClient.getRaftClient().clientAddOrUpdateGroup(groupId, nodeIds);
-        kvClient.getRaftClient().fetchLeader(groupId).get();
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, nodeIds);
+        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(groupId).get();
 
         long t1 = System.currentTimeMillis();
         CountDownLatch latch1 = new CountDownLatch(loopCount);

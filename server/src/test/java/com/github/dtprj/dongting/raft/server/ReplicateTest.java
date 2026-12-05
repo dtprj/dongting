@@ -57,7 +57,7 @@ public class ReplicateTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(serviceServers(1, 2, 3));
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
 
             HashMap<String, byte[]> expectMap = new HashMap<>();
             InstallTest.putValues(groupId, client, "beforeInstallKey",
@@ -77,7 +77,7 @@ public class ReplicateTest extends ServerTestBase {
 
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
             transferLeaderTo(adminClient, 3, s1, s2, s3);
 
             InstallTest.check(groupId, client, expectMap);

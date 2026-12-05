@@ -57,7 +57,7 @@ public class LockManager {
     }
 
     DistributedLock createLock(int groupId, byte[] key, Runnable expireListener) {
-        if (raftClient.getGroup(groupId) == null) {
+        if (raftClient.getGroupInfoManager().getGroup(groupId) == null) {
             throw new RaftException("group not found: " + groupId);
         }
 
@@ -80,7 +80,7 @@ public class LockManager {
     }
 
     AutoRenewalLock createAutoRenewLock(int groupId, byte[] key, long leaseMillis, AutoRenewalLockListener listener) {
-        if (raftClient.getGroup(groupId) == null) {
+        if (raftClient.getGroupInfoManager().getGroup(groupId) == null) {
             throw new RaftException("group not found: " + groupId);
         }
 

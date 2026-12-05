@@ -449,7 +449,7 @@ public class FaultInjector extends Thread {
     private QueryStatusResp getLeaderStatus() {
         AdminRaftClient adminClient = clusterValidator.getAdminClient();
         try {
-            RaftNode leaderNode = adminClient.fetchLeader(groupId).get(5, TimeUnit.SECONDS);
+            RaftNode leaderNode = adminClient.getGroupInfoManager().fetchLeader(groupId).get(5, TimeUnit.SECONDS).leader;
             if (leaderNode == null) {
                 log.warn("No leader found for group {}", groupId);
                 return null;

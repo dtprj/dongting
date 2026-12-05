@@ -83,7 +83,7 @@ public class InstallTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(serviceServers(1, 2, 3));
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
 
             HashMap<String, byte[]> expectMap = new HashMap<>();
             long raftIndex1 = putValues(groupId, client, "beforeInstallKey", count, bodySize, expectMap);
@@ -91,7 +91,7 @@ public class InstallTest extends ServerTestBase {
             // transfer leader make nextIndex to lastLogIndex + 1, then trigger install
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
             ServerInfo leader = waitLeaderElectAndGetLeaderId(groupId, s1, s2);
             adminClient.transferLeader(groupId, leader.nodeId, leader.nodeId == 1 ? 2 : 1,
                     new DtTime(5, TimeUnit.SECONDS)).get(5, TimeUnit.SECONDS);
@@ -192,11 +192,11 @@ public class InstallTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(serviceServers(1, 2, 3));
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
 
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
 
             // s3 is stopped later, so leader must not be 3
             if (waitLeaderElectAndGetLeaderId(groupId, s1, s2, s3).nodeId == 3) {

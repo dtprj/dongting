@@ -32,7 +32,7 @@ public class TtlDemoClient extends DemoClientBase implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1});
 
         System.out.println("--------------------------------------------");
 

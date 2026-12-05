@@ -66,7 +66,7 @@ public class AutoRenewalLockDemo {
         kvClient.start();
 
         kvClient.getRaftClient().clientAddNode(SERVERS);
-        kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, MEMBERS);
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, MEMBERS);
 
         // idempotent
         kvClient.mkdir(GROUP_ID, DIR_NAME.getBytes());

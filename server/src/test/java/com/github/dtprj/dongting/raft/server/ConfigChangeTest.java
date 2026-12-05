@@ -52,8 +52,8 @@ public class ConfigChangeTest extends ServerTestBase {
 
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3});
-            adminClient.fetchLeader(groupId).get(2, TimeUnit.SECONDS);
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3});
+            adminClient.getGroupInfoManager().fetchLeader(groupId).get(2, TimeUnit.SECONDS);
 
             // prepare config change, remove one member
             CompletableFuture<Long> f = adminClient.prepareChange(groupId, Set.of(2, 3), Set.of(), Set.of(2), Set.of(), timeout);
@@ -76,7 +76,7 @@ public class ConfigChangeTest extends ServerTestBase {
             f = adminClient.commitChange(groupId, prepareIndex, timeout);
             f.get(5, TimeUnit.SECONDS);
 
-            int leaderId = adminClient.getGroup(groupId).leader.nodeId;
+            int leaderId = adminClient.getGroupInfoManager().getGroup(groupId).leader.nodeId;
             CompletableFuture<QueryStatusResp> queryStatusFuture = adminClient.queryRaftServerStatus(leaderId, groupId);
             assertEquals(3, queryStatusFuture.get(5, TimeUnit.SECONDS).members.size());
 
@@ -85,7 +85,7 @@ public class ConfigChangeTest extends ServerTestBase {
             waitStart(s4);
 
             adminClient.clientAddNode(replicateServers(4));
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3, 4});
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3, 4});
 
             // mark sure the new node has catch up
             long commitIndex = f.get();
@@ -113,7 +113,7 @@ public class ConfigChangeTest extends ServerTestBase {
             f1.get(5, TimeUnit.SECONDS);
             f2.get(5, TimeUnit.SECONDS);
 
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{4});
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{4});
             adminClient.clientRemoveNode(2, 3);
         } finally {
             TestUtil.stop(adminClient);

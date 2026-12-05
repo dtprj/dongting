@@ -31,8 +31,8 @@ public class PeriodPutClient implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
-        kvClient.getRaftClient().fetchLeader(GROUP_ID).get();
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
+        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(GROUP_ID).get();
 
         long count = 1;
         while (true) {

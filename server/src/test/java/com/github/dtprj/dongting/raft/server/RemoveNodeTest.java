@@ -58,12 +58,12 @@ public class RemoveNodeTest extends ServerTestBase {
 
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3});
-            adminClient.fetchLeader(groupId).get(2, TimeUnit.SECONDS);
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3});
+            adminClient.getGroupInfoManager().fetchLeader(groupId).get(2, TimeUnit.SECONDS);
 
             kvClient.start();
             kvClient.getRaftClient().clientAddNode(serviceServers(2, 3));
-            kvClient.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{2, 3});
+            kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3});
 
             // data before all config changes, server 2 must replay it from the beginning of the log
             kvClient.put(groupId, "key1".getBytes(), "value1".getBytes());
@@ -148,8 +148,8 @@ public class RemoveNodeTest extends ServerTestBase {
 
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3});
-            adminClient.fetchLeader(groupId).get(2, TimeUnit.SECONDS);
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3});
+            adminClient.getGroupInfoManager().fetchLeader(groupId).get(2, TimeUnit.SECONDS);
 
             GroupComponents gc = leader.gc;
             Executor groupExecutor = gc.fiberGroup.getExecutor();
@@ -195,8 +195,8 @@ public class RemoveNodeTest extends ServerTestBase {
 
             adminClient.start();
             adminClient.clientAddNode(servers);
-            adminClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3});
-            adminClient.fetchLeader(groupId).get(2, TimeUnit.SECONDS);
+            adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3});
+            adminClient.getGroupInfoManager().fetchLeader(groupId).get(2, TimeUnit.SECONDS);
 
             DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
 

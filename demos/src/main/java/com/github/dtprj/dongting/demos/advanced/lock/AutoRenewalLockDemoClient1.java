@@ -45,7 +45,7 @@ public class AutoRenewalLockDemoClient1 extends DemoClientBase implements GroupI
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1});
 
         AutoRenewalLock lock = kvClient.createAutoRenewalLock(GROUP_ID, "autoRenewalLock1".getBytes(),
                 30000, listener);

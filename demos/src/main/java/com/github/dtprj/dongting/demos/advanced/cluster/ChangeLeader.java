@@ -33,8 +33,8 @@ public class ChangeLeader implements GroupId {
         AdminRaftClient adminClient = new AdminRaftClient();
         adminClient.start();
         adminClient.clientAddNode(servers);
-        adminClient.clientAddOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
-        RaftNode leader = adminClient.fetchLeader(GROUP_ID).get();
+        adminClient.getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
+        RaftNode leader = adminClient.getGroupInfoManager().fetchLeader(GROUP_ID).get().leader;
 
         System.out.println("current leader is node " + leader.nodeId);
         int newLeaderNodeId = leader.nodeId == 1 ? 2 : 1;

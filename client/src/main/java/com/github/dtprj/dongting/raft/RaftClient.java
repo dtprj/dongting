@@ -45,7 +45,6 @@ import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -59,7 +58,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Function;
 
 import static java.util.Objects.requireNonNull;
 
@@ -78,7 +76,7 @@ public class RaftClient extends AbstractLifeCircle {
     private final ReentrantLock lock = new ReentrantLock();
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();
-    final GroupInfoManager groupInfoManager;
+    private final GroupInfoManager groupInfoManager;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -93,7 +91,7 @@ public class RaftClient extends AbstractLifeCircle {
         nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
     }
 
-    private void checkStatus() {
+    void checkStatus() {
         if (status != AbstractLifeCircle.STATUS_RUNNING) {
             throw new IllegalStateException("RaftClient is not running");
         }
@@ -211,29 +209,8 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
-    public void clientAddOrUpdateGroup(int groupId, int[] serverIds) throws NetException {
-        requireNonNull(serverIds);
-        DtUtil.checkPositive(groupId, "groupId");
-        int len = serverIds.length;
-        if (len == 0) {
-            throw new IllegalArgumentException("servers is empty");
-        }
-        for (int i = 0; i < len; i++) {
-            DtUtil.checkPositive(serverIds[i], "serverIds");
-            for (int j = 0; j < len; j++) {
-                if (i != j && serverIds[i] == serverIds[j]) {
-                    throw new IllegalArgumentException("duplicated server id: " + serverIds[i]);
-                }
-            }
-        }
-        checkStatus();
-        log.info("add or update group {}, serverIds={}", groupId, Arrays.toString(serverIds));
-        groupInfoManager.addOrUpdateGroup(groupId, serverIds);
-    }
-
-    public void clientRemoveGroup(int groupId) throws NetException {
-        checkStatus();
-        groupInfoManager.removeGroup(groupId);
+    public GroupInfoManager getGroupInfoManager() {
+        return groupInfoManager;
     }
 
     protected CompletableFuture<QueryStatusResp> queryRaftServerStatus(int nodeId, int groupId) {
@@ -334,7 +311,7 @@ public class RaftClient extends AbstractLifeCircle {
                                            boolean getPermit) {
         CompletableFuture<GroupInfo> leaderFuture;
         if (groupInfo.leaderFuture == null) {
-            leaderFuture = updateLeaderInfo(groupId, false);
+            leaderFuture = groupInfoManager.updateLeaderInfo(groupId, false);
         } else {
             leaderFuture = groupInfo.leaderFuture;
         }
@@ -503,68 +480,12 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
-    /**
-     * The future may complete in the io thread or inside the client lock, callbacks must not block;
-     * clientAddNode() is rejected there.
-     */
-    public CompletableFuture<RaftNode> fetchLeader(int groupId) {
-        checkStatus();
-        return updateLeaderInfo(groupId, true).thenApply(gi -> gi.leader);
-    }
-
-    protected CompletableFuture<GroupInfo> updateLeaderInfo(Integer groupId, boolean force) {
-        return groupInfoManager.updateLeaderInfo(groupId, force);
-    }
-
-    public GroupInfo getGroup(Integer groupId) {
-        return groupInfoManager.getGroup(groupId);
-    }
-
-    public void refreshReadServer(int groupId, RaftNode node) {
-        GroupInfo current = getGroup(groupId);
-        if (current != null && node != null && current.readServer == node) {
-            current.readServerRefreshMillis = System.currentTimeMillis();
-        }
-    }
-
-    public void markReadServerFailed(GroupInfo group, RaftNode node) {
-        groupInfoManager.markReadServerFailed(group, node);
-    }
-
     public static boolean isClientRpcError(Throwable ex) {
         if (ex instanceof NetCodeException) {
             int code = ((NetCodeException) ex).getCode();
             return code == CmdCodes.CLIENT_ERROR || code == CmdCodes.DECODE_ERROR;
         }
         return ex instanceof NetPermitException || ex instanceof InterruptedException || ex instanceof TimeoutException;
-    }
-
-    /**
-     * Probes for and caches a node ready for local reads.
-     * The future returns null if the server list changes or no node is ready.
-     */
-    public CompletableFuture<RaftNode> findReadServer(GroupInfo group,
-                                                      Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
-        return findReadServer(group, null, query);
-    }
-
-    /** Records the failed node, if any, before selecting a read server. */
-    public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failed,
-                                                      Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
-        CompletableFuture<RaftNode> result = new CompletableFuture<>();
-        // Watch callers hold their own lock; take the raft lock only after dispatch.
-        executeInBizExecutor(() -> {
-            try {
-                if (failed != null) {
-                    groupInfoManager.markReadServerFailed(group, failed);
-                }
-                groupInfoManager.findReadServer(group, query, result);
-            } catch (Throwable e) {
-                log.error("find read server failed, groupId={}", group.groupId, e);
-                result.completeExceptionally(e);
-            }
-        });
-        return result;
     }
 
     public RaftNode getNode(Integer nodeId) {

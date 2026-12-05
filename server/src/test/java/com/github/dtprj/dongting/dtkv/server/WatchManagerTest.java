@@ -320,7 +320,7 @@ public class WatchManagerTest implements KvListener {
         raftClient.start();
         client.start();
         raftClient.clientAddNode(serviceServersStr);
-        raftClient.clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+        raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
         manager = (MockWatchManager) client.getWatchManager();
         if (setListener) {
             manager.setListener(this, MockExecutors.ioExecutor());
@@ -534,13 +534,13 @@ public class WatchManagerTest implements KvListener {
     public void testClientMembershipChange() throws Exception {
         init(10000, true);
         String key = "testClientMembershipChange";
-        raftClient.clientAddOrUpdateGroup(groupId, new int[]{1});
+        raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
         manager.pendingQueryOnNode1 = new CompletableFuture<>();
         manager.addWatch(groupId, key.getBytes());
         RpcCallback<KvStatusResp> pending = manager.pendingQueryOnNode1.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
 
         // Do not wait for the old query (or the heartbeat) to register on the new server.
-        raftClient.clientAddOrUpdateGroup(groupId, new int[]{2});
+        raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2});
         waitForEvents(new PushEvent(-1, key, null));
         assertSame(raftClient.getNode(2), manager.lastSyncNode);
         KvStatusResp resp = new KvStatusResp();
@@ -551,19 +551,19 @@ public class WatchManagerTest implements KvListener {
         ReadPacket<KvStatusResp> frame = new ReadPacket<>();
         frame.setBody(resp);
         pending.call(frame, null);
-        assertSame(raftClient.getNode(2), raftClient.getGroup(groupId).readServer);
+        assertSame(raftClient.getNode(2), raftClient.getGroupInfoManager().getGroup(groupId).readServer);
 
         // the current server is removed from the list: reset, find node 3 and re-register all watches
-        raftClient.clientAddOrUpdateGroup(groupId, new int[]{3});
+        raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{3});
         WaitUtil.waitUtil(() -> manager.lastSyncNode == raftClient.getNode(3));
-        assertSame(raftClient.getNode(3), raftClient.getGroup(groupId).readServer);
+        assertSame(raftClient.getNode(3), raftClient.getGroupInfoManager().getGroup(groupId).readServer);
         assertTrue(manager.lastSyncAll);
 
         // The current server is still a member: keep it and the cached read server,
         // a new watch is synced incrementally.
         int count = syncReqCount.get();
-        raftClient.clientAddOrUpdateGroup(groupId, new int[]{2, 3});
-        assertSame(raftClient.getNode(3), raftClient.getGroup(groupId).readServer);
+        raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2, 3});
+        assertSame(raftClient.getNode(3), raftClient.getGroupInfoManager().getGroup(groupId).readServer);
         String key2 = key + "_2";
         manager.addWatch(groupId, key2.getBytes());
         WaitUtil.waitUtil(() -> syncReqCount.get() > count);
@@ -571,7 +571,7 @@ public class WatchManagerTest implements KvListener {
         assertFalse(manager.lastSyncAll);
         waitForEvents(new PushEvent(-1, key2, null));
 
-        raftClient.clientRemoveGroup(groupId);
+        raftClient.getGroupInfoManager().removeGroup(groupId);
         WatchNotifyReq oldPush = new WatchNotifyReq(groupId, 3, List.of(new WatchNotify(
                 10000, WatchEvent.STATE_VALUE_EXISTS, key.getBytes(), null)));
         assertEquals(KvCodes.REMOVE_ALL_WATCH, manager.processNotify(oldPush).bizCode);
@@ -595,8 +595,8 @@ public class WatchManagerTest implements KvListener {
         waitEventAndSwitch(switched,
                 new RaftServerEventPush(0, switched.nodeId, RaftServerEventPush.EVENT_SERVER_STOP));
 
-        WaitUtil.waitUtil(() -> client.getRaftClient().getGroup(groupId).leader != null);
-        int leaderId = client.getRaftClient().getGroup(groupId).leader.nodeId;
+        WaitUtil.waitUtil(() -> client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader != null);
+        int leaderId = client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader.nodeId;
         long idx = server.put(leaderId, key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
@@ -605,7 +605,7 @@ public class WatchManagerTest implements KvListener {
         int respBase = syncRespCount.get();
         // pin deterministic switch target server
         RaftNode target = null;
-        for (GroupInfo.Server s : client.getRaftClient().getGroup(groupId).servers) {
+        for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
             if (s.node != current) {
                 target = s.node;
                 break;
@@ -645,8 +645,8 @@ public class WatchManagerTest implements KvListener {
         assertNotSame(current, manager.lastSyncNode);
 
         // the removed peer may be the leader, so put via server side linear task
-        WaitUtil.waitUtil(() -> client.getRaftClient().getGroup(groupId).leader != null);
-        int leaderId = client.getRaftClient().getGroup(groupId).leader.nodeId;
+        WaitUtil.waitUtil(() -> client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader != null);
+        int leaderId = client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader.nodeId;
         long idx = server.put(leaderId, key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
@@ -672,7 +672,7 @@ public class WatchManagerTest implements KvListener {
         mockWatchLostCount = new AtomicInteger(1);
         mockWatchLostWatchCount = 100;
         Peer other = null;
-        for (GroupInfo.Server s : client.getRaftClient().getGroup(groupId).servers) {
+        for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
             if (s.node != current) {
                 other = s.node.peer;
                 break;
@@ -684,8 +684,8 @@ public class WatchManagerTest implements KvListener {
         client.getRaftClient().getNioClient().connect(other).get(5, TimeUnit.SECONDS);
         WaitUtil.waitUtil(() -> syncRespCount.get() > respBase);
 
-        WaitUtil.waitUtil(() -> client.getRaftClient().getGroup(groupId).leader != null);
-        int leaderId = client.getRaftClient().getGroup(groupId).leader.nodeId;
+        WaitUtil.waitUtil(() -> client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader != null);
+        int leaderId = client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader.nodeId;
         long idx = server.put(leaderId, key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
@@ -804,7 +804,7 @@ public class WatchManagerTest implements KvListener {
         // the real push goes through KvClientProcessor, lock in the server nodeId assumption
         assertEquals(current.nodeId, manager.lastNotifyNodeId);
         int oldNodeId = 0;
-        for (GroupInfo.Server s : client.getRaftClient().getGroup(groupId).servers) {
+        for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
             if (s.node != current) {
                 oldNodeId = s.node.nodeId;
                 break;

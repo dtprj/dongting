@@ -386,7 +386,7 @@ public class StressIT {
 
             String serversStr = ItUtil.formatServiceServers(MEMBER_IDS);
             client.getRaftClient().clientAddNode(serversStr);
-            client.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, MEMBER_IDS);
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, MEMBER_IDS);
             return client;
         } catch (IllegalAccessException e) {
             throw new RuntimeException(e);

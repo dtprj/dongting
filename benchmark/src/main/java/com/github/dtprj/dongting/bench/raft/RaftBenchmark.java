@@ -161,14 +161,14 @@ public class RaftBenchmark extends BenchBase {
             c.getRaftClient().getNioClient().getConfig().maxOutRequests = CLIENT_MAX_OUT_REQUESTS / threadCount;
             c.start();
             c.getRaftClient().clientAddNode(serverNodes);
-            c.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, serverNodes.stream().mapToInt(n -> n.nodeId).toArray());
+            c.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, serverNodes.stream().mapToInt(n -> n.nodeId).toArray());
             clients[i] = c;
         }
 
         //noinspection rawtypes
         CompletableFuture[] futures = new CompletableFuture[threadCount];
         for (int i = 0; i < threadCount; i++) {
-            futures[i] = clients[i].getRaftClient().fetchLeader(GROUP_ID);
+            futures[i] = clients[i].getRaftClient().getGroupInfoManager().fetchLeader(GROUP_ID);
         }
         CompletableFuture.allOf(futures).get();
     }

@@ -43,7 +43,7 @@ abstract class RaftClientTestBase {
 
     protected void setupGroupWithLeader() {
         // queryRaftServerStatus default returns leaderId=2
-        client.clientAddOrUpdateGroup(1, new int[]{1, 2, 3});
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
     }
 
     protected static QueryStatusResp createStatusResp(int groupId, int leaderId) {

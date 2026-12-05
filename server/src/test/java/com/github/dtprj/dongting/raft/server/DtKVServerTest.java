@@ -84,7 +84,7 @@ public class DtKVServerTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(serviceServers(1));
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
 
             testSimple(client);
             testTtl(client);
@@ -119,7 +119,7 @@ public class DtKVServerTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(servServers);
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
 
             testSimple(client);
             testTtl(client);

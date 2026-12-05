@@ -33,6 +33,7 @@ import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.GroupInfo;
+import com.github.dtprj.dongting.raft.GroupInfoManager;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -61,6 +62,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private static final DtLog log = DtLogs.getLogger(WatchManager.class);
 
     private final RaftClient raftClient;
+    private final GroupInfoManager groupInfoManager;
     private final Supplier<Boolean> stopped;
     private final long heartbeatIntervalMillis;
     private final long reRegisterJitterMillis;
@@ -118,6 +120,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     protected WatchManager(KvClient kvClient, Supplier<Boolean> stopped, long heartbeatIntervalMillis,
                            long reRegisterJitterMillis, long permitRetryMillis) {
         this.raftClient = kvClient.getRaftClient();
+        this.groupInfoManager = raftClient.getGroupInfoManager();
         this.stopped = stopped;
         this.heartbeatIntervalMillis = heartbeatIntervalMillis;
         this.reRegisterJitterMillis = reRegisterJitterMillis;
@@ -136,7 +139,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     private GroupInfo requireGroup(int groupId) {
-        GroupInfo group = raftClient.getGroup(groupId);
+        GroupInfo group = groupInfoManager.getGroup(groupId);
         if (group == null) {
             throw new RaftException("group not found: " + groupId);
         }
@@ -302,7 +305,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     private boolean groupContainsPeer(int groupId, Peer peer) {
-        GroupInfo gi = raftClient.getGroup(groupId);
+        GroupInfo gi = groupInfoManager.getGroup(groupId);
         if (gi != null) {
             for (GroupInfo.Server s : gi.servers) {
                 if (s.node.peer == peer) {
@@ -391,7 +394,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             if (gw.removedFromMap) {
                 return;
             }
-            GroupInfo gi = raftClient.getGroup(gw.groupId);
+            GroupInfo gi = groupInfoManager.getGroup(gw.groupId);
             if (gi == null) {
                 removeGroupWatches(gw);
                 return;
@@ -425,7 +428,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
 
     // onGroupChanged is async, a callback may run before gw.group is refreshed
     private boolean serversChanged(GroupWatches gw) {
-        GroupInfo current = raftClient.getGroup(gw.groupId);
+        GroupInfo current = groupInfoManager.getGroup(gw.groupId);
         return current == null || current.servers != gw.group.servers;
     }
 
@@ -619,7 +622,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         if (!hasActiveWatches(gw)) {
             removeGroupWatches(gw);
             if (failed != null) {
-                raftClient.executeInBizExecutor(() -> raftClient.markReadServerFailed(gi, failed));
+                raftClient.executeInBizExecutor(() -> groupInfoManager.markReadServerFailed(gi, failed));
             }
             return;
         }
@@ -627,7 +630,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.busy = true;
         gw.needSync = true;
         gw.syncAll = true;
-        CompletableFuture<RaftNode> f = raftClient.findReadServer(gi, failed, n -> queryReadServerStatus(n, gi.groupId));
+        CompletableFuture<RaftNode> f = groupInfoManager.findReadServer(gi, failed, n -> queryReadServerStatus(n, gi.groupId));
         // the future may already be complete, Async keeps the callback off the caller's lock
         f.whenCompleteAsync((server, ex) -> {
             lock.lock();
@@ -706,7 +709,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     findWatchServer(gw);
                     return;
                 } else {
-                    raftClient.refreshReadServer(gw.groupId, server);
+                    groupInfoManager.refreshReadServer(gw.groupId, server);
                     gw.needCheckServer = false;
                     int expected = registeredWatchCount(gw);
                     if (resp.watchCount < expected) {
@@ -739,7 +742,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         lock.lock();
         try {
             GroupWatches watch = watches.get(req.groupId);
-            if (watch == null || raftClient.getGroup(req.groupId) == null) {
+            if (watch == null || groupInfoManager.getGroup(req.groupId) == null) {
                 if (watch == null) {
                     log.warn("watch group not found, groupId={}, serverNodeId={}", req.groupId, req.nodeId);
                 } else {
@@ -819,7 +822,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             lock.unlock();
         }
         try {
-            if (e != null && raftClient.getGroup(e.groupId) != null) {
+            if (e != null && groupInfoManager.getGroup(e.groupId) != null) {
                 listener.onUpdate(e);
             }
         } catch (Throwable ex) {
@@ -864,7 +867,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private WatchEvent takeEventInLock() {
         KeyWatch w = notifyQueueHead;
         while (w != null && (w.event == null || w.gw.removedFromMap || w.needRemove
-                || w.gw.watches.get(w.key) != w || raftClient.getGroup(w.gw.groupId) == null)) {
+                || w.gw.watches.get(w.key) != w || groupInfoManager.getGroup(w.gw.groupId) == null)) {
             KeyWatch next = w.next;
             w.event = null;
             w.next = null;

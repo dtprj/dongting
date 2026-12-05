@@ -26,6 +26,7 @@ import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.raft.GroupInfo;
+import com.github.dtprj.dongting.raft.GroupInfoManager;
 import com.github.dtprj.dongting.raft.NoSuchGroupException;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -42,11 +43,13 @@ import java.util.concurrent.TimeoutException;
 final class ReplicaPull {
     private final MqClient client;
     private final RaftClient raftClient;
+    private final GroupInfoManager groupInfoManager;
     private final NioClient nioClient;
 
     ReplicaPull(MqClient client, RaftClient raftClient) {
         this.client = client;
         this.raftClient = raftClient;
+        this.groupInfoManager = raftClient.getGroupInfoManager();
         this.nioClient = raftClient.getNioClient();
     }
 
@@ -92,7 +95,7 @@ final class ReplicaPull {
     }
 
     private void start(MqPullReq req, DtTime timeout, FutureCallback<MqPullResp> callback) {
-        GroupInfo group = raftClient.getGroup(req.groupId);
+        GroupInfo group = groupInfoManager.getGroup(req.groupId);
         if (group == null) {
             callback.call(null, new NoSuchGroupException(req.groupId));
             return;
@@ -104,7 +107,7 @@ final class ReplicaPull {
             send(group, cached, req, timeout, callback, false);
             return;
         }
-        CompletableFuture<RaftNode> lookup = raftClient.findReadServer(group, n -> {
+        CompletableFuture<RaftNode> lookup = groupInfoManager.findReadServer(group, n -> {
             if (timeout.isTimeout()) {
                 return DtUtil.failedFuture(new TimeoutException("pull deadline expired before status query"));
             }
@@ -118,7 +121,7 @@ final class ReplicaPull {
                 timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         lookup.whenComplete((node, ex) -> {
             timer.cancel(false);
-            GroupInfo current = raftClient.getGroup(req.groupId);
+            GroupInfo current = groupInfoManager.getGroup(req.groupId);
             if (client.getStatus() != MqClient.STATUS_RUNNING) {
                 callback.call(null, new NetException("MqClient is not running"));
             } else if (current == null || current.servers != group.servers) {
@@ -142,11 +145,11 @@ final class ReplicaPull {
         nioClient.sendRequest(node.peer, packet, MqClient.PULL_DECODER, timeout, (result, ex) -> {
             MqPullResp resp = ex == null ? result.getBody() : null;
             if (resp != null && resp.readyForLocalRead) {
-                raftClient.refreshReadServer(req.groupId, node);
+                groupInfoManager.refreshReadServer(req.groupId, node);
             } else if (!RaftClient.isClientRpcError(ex)) {
                 // Updating GroupInfo takes the raft lock; complete the pull after invalidation, off the I/O thread.
                 raftClient.executeInBizExecutor(() -> {
-                    raftClient.markReadServerFailed(group, node);
+                    groupInfoManager.markReadServerFailed(group, node);
                     callback.call(resp, ex);
                 });
                 return;

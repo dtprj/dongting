@@ -40,7 +40,7 @@ public class CasDemo {
 
         try {
             kvClient.getRaftClient().clientAddNode(SERVERS);
-            kvClient.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, MEMBERS);
+            kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, MEMBERS);
 
             System.out.println("Connected to " + SERVERS);
             System.out.println();

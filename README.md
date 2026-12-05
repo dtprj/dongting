@@ -210,7 +210,7 @@ kvClient.start();
 kvClient.getRaftClient().clientAddNode("1,127.0.0.1:9332");
 // kvClient.getRaftClient().clientAddNode("1,192.168.0.1:9332;2,192.168.0.2:9332;3,192.168.0.3:9332");
 // add group definition at runtime, here we add a group with groupId 1 and 3 nodes with ids 1, 2, and 3
-kvClient.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1,2,3});
+kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1,2,3});
 ```
 
 Make sure to specify the correct port. Each raft node exposes two ports:

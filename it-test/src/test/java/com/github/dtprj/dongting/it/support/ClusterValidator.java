@@ -59,7 +59,7 @@ public class ClusterValidator {
         adminClient.clientAddNode(servers);
 
         // Add group information
-        adminClient.clientAddOrUpdateGroup(groupId, nodeIds);
+        adminClient.getGroupInfoManager().addOrUpdateGroup(groupId, nodeIds);
 
         log.info("AdminRaftClient initialized successfully");
     }
@@ -169,7 +169,7 @@ public class ClusterValidator {
      */
     private Set<Integer> discoverCurrentNodes(int groupId) {
         try {
-            RaftNode leaderNode = adminClient.fetchLeader(groupId).get(5, TimeUnit.SECONDS);
+            RaftNode leaderNode = adminClient.getGroupInfoManager().fetchLeader(groupId).get(5, TimeUnit.SECONDS).leader;
             if (leaderNode == null) {
                 log.debug("No leader found for group {}", groupId);
                 return null;

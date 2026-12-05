@@ -92,7 +92,7 @@ public class DtKvValidator {
         client.start();
 
         client.getRaftClient().clientAddNode(serversStr);
-        client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2, 3});
+        client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
         client.mkdir(groupId, PREFIX.getBytes(StandardCharsets.UTF_8));
         return client;
     }

@@ -112,7 +112,7 @@ public class RaftClientTest extends RaftClientTestBase {
         client = new TestRaftClient();
         client.start();
         setupNodes();
-        client.clientAddOrUpdateGroup(1, new int[]{1, 2, 3});
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
 
         assertThrows(RaftException.class, () -> client.clientRemoveNode(1));
     }
@@ -216,7 +216,7 @@ public class RaftClientTest extends RaftClientTestBase {
         assertNotNull(resultRef.get());
 
         // Verify the group now has leader = node 3
-        GroupInfo gi = client.getGroup(1);
+        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertEquals(3, gi.leader.nodeId);
     }
 
@@ -301,8 +301,8 @@ public class RaftClientTest extends RaftClientTestBase {
         CompletableFuture<QueryStatusResp> pending1 = new CompletableFuture<>();
         client.queryResponses.add(pending1);
 
-        client.clientAddOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi = client.getGroup(1);
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
+        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertNotNull(gi.leaderFuture);
         assertFalse(gi.leaderFuture.isDone());
         assertNull(gi.leader);
@@ -427,7 +427,7 @@ public class RaftClientTest extends RaftClientTestBase {
                     }
                 });
 
-        GroupInfo giBefore = client.getGroup(1);
+        GroupInfo giBefore = client.getGroupInfoManager().getGroup(1);
         assertNull(giBefore.leaderFailTime);
 
         NetCodeException nce = new NetCodeException(CmdCodes.SYS_ERROR, "sys error");
@@ -435,7 +435,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         assertNotNull(exRef.get());
         // lastLeaderFailTime should be set
-        GroupInfo giAfter = client.getGroup(1);
+        GroupInfo giAfter = client.getGroupInfoManager().getGroup(1);
         assertNotNull(giAfter.leaderFailTime);
         assertEquals(1, client.sendCount);
     }
@@ -463,7 +463,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         assertNotNull(exRef.get());
         // CLIENT_ERROR should NOT set lastLeaderFailTime
-        GroupInfo gi = client.getGroup(1);
+        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertNull(gi.leaderFailTime);
         assertEquals(1, client.sendCount);
     }
@@ -491,7 +491,7 @@ public class RaftClientTest extends RaftClientTestBase {
         client.failLastSend(ex);
 
         assertNotNull(exRef.get());
-        GroupInfo gi = client.getGroup(1);
+        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertNotNull(gi.leaderFailTime);
         assertEquals(1, client.sendCount);
     }

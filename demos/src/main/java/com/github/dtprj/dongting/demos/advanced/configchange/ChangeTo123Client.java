@@ -37,8 +37,8 @@ public class ChangeTo123Client implements GroupId {
         AdminRaftClient adminClient = new AdminRaftClient();
         adminClient.start();
         adminClient.clientAddNode(servers);
-        adminClient.clientAddOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3, 4});
-        RaftNode leader = adminClient.fetchLeader(GROUP_ID).get();
+        adminClient.getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3, 4});
+        RaftNode leader = adminClient.getGroupInfoManager().fetchLeader(GROUP_ID).get().leader;
 
         DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
         QueryStatusResp status = adminClient.queryRaftServerStatus(

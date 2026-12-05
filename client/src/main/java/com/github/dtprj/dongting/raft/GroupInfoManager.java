@@ -25,11 +25,13 @@ import com.github.dtprj.dongting.raft.GroupInfo.Server;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -40,7 +42,7 @@ import java.util.function.Function;
  *
  * @author huangli
  */
-final class GroupInfoManager {
+public final class GroupInfoManager {
     private static final DtLog log = DtLogs.getLogger(GroupInfoManager.class);
 
     private final RaftClient client;
@@ -55,11 +57,27 @@ final class GroupInfoManager {
         this.lock = lock;
     }
 
-    GroupInfo getGroup(Integer groupId) {
+    public GroupInfo getGroup(Integer groupId) {
         return groups.get(groupId);
     }
 
-    void addOrUpdateGroup(int groupId, int[] serverIds) throws NetException {
+    public void addOrUpdateGroup(int groupId, int[] serverIds) throws NetException {
+        Objects.requireNonNull(serverIds);
+        DtUtil.checkPositive(groupId, "groupId");
+        int len = serverIds.length;
+        if (len == 0) {
+            throw new IllegalArgumentException("servers is empty");
+        }
+        for (int i = 0; i < len; i++) {
+            DtUtil.checkPositive(serverIds[i], "serverIds");
+            for (int j = i + 1; j < len; j++) {
+                if (serverIds[i] == serverIds[j]) {
+                    throw new IllegalArgumentException("duplicated server id: " + serverIds[i]);
+                }
+            }
+        }
+        client.checkStatus();
+        log.info("add or update group {}, serverIds={}", groupId, Arrays.toString(serverIds));
         lock.lock();
         try {
             addOrUpdateGroupInLock(groupId, serverIds);
@@ -124,7 +142,8 @@ final class GroupInfoManager {
         }
     }
 
-    void removeGroup(int groupId) {
+    public void removeGroup(int groupId) {
+        client.checkStatus();
         lock.lock();
         try {
             GroupInfo oldGroupInfo = groups.remove(groupId);
@@ -150,8 +169,36 @@ final class GroupInfoManager {
         return false;
     }
 
-    void findReadServer(GroupInfo gi, Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
-                        CompletableFuture<RaftNode> result) {
+    /**
+     * Probes for and caches a node ready for local reads.
+     * The future returns null if the server list changes or no node is ready.
+     */
+    public CompletableFuture<RaftNode> findReadServer(GroupInfo group,
+                                                      Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
+        return findReadServer(group, null, query);
+    }
+
+    /** Records the failed node, if any, before selecting a read server. */
+    public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failed,
+                                                      Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
+        CompletableFuture<RaftNode> result = new CompletableFuture<>();
+        // Watch callers hold their own lock; take the raft lock only after dispatch.
+        client.executeInBizExecutor(() -> {
+            try {
+                if (failed != null) {
+                    markReadServerFailed(group, failed);
+                }
+                findReadServerCandidates(group, query, result);
+            } catch (Throwable e) {
+                log.error("find read server failed, groupId={}", group.groupId, e);
+                result.completeExceptionally(e);
+            }
+        });
+        return result;
+    }
+
+    private void findReadServerCandidates(GroupInfo gi, Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
+                                          CompletableFuture<RaftNode> result) {
         Iterator<Server> candidates;
         lock.lock();
         try {
@@ -263,7 +310,14 @@ final class GroupInfoManager {
         }
     }
 
-    void markReadServerFailed(GroupInfo gi, RaftNode node) {
+    public void refreshReadServer(int groupId, RaftNode node) {
+        GroupInfo current = getGroup(groupId);
+        if (current != null && node != null && current.readServer == node) {
+            current.readServerRefreshMillis = System.currentTimeMillis();
+        }
+    }
+
+    public void markReadServerFailed(GroupInfo gi, RaftNode node) {
         Server server = gi.server(node);
         if (server != null) {
             updateReadServer(gi, server, false);
@@ -368,6 +422,16 @@ final class GroupInfoManager {
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Looks up the leader and returns the group snapshot containing it. Callbacks must not block:
+     * the future may complete in the io thread or inside the client lock.
+     */
+    public CompletableFuture<GroupInfo> fetchLeader(int groupId) {
+        client.checkStatus();
+        // Keep cancellation or completion by the caller off the shared leader future.
+        return updateLeaderInfo(groupId, true).thenApply(Function.identity());
     }
 
     CompletableFuture<GroupInfo> updateLeaderInfo(Integer groupId, boolean force) {

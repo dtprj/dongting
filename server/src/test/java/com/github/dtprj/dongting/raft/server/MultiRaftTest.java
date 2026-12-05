@@ -65,8 +65,8 @@ public class MultiRaftTest extends ServerTestBase {
 
             client.start();
             client.getRaftClient().clientAddNode(serviceServers(1, 2));
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1, 2});
-            client.getRaftClient().clientAddOrUpdateGroup(groupId2, new int[]{1, 2});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2});
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId2, new int[]{1, 2});
             client.put(groupId, "key".getBytes(), "value1".getBytes());
             client.put(groupId2, "key".getBytes(), "value2".getBytes());
             KvNode n1 = client.get(groupId, "key".getBytes());
@@ -89,7 +89,7 @@ public class MultiRaftTest extends ServerTestBase {
             f1.get(5, TimeUnit.SECONDS);
             f2.get(5, TimeUnit.SECONDS);
 
-            client.getRaftClient().clientRemoveGroup(groupId2);
+            client.getRaftClient().getGroupInfoManager().removeGroup(groupId2);
         } finally {
             TestUtil.stop(adminClient);
             TestUtil.stop(client);

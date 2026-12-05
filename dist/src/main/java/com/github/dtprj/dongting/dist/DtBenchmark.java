@@ -320,8 +320,8 @@ public class DtBenchmark {
             client.getRaftClient().getNioClient().getConfig().maxOutRequests = maxPending / clientCount;
             client.start();
             client.getRaftClient().clientAddNode(nodes);
-            client.getRaftClient().clientAddOrUpdateGroup(groupId, nodeIds);
-            client.getRaftClient().fetchLeader(groupId).get();
+            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, nodeIds);
+            client.getRaftClient().getGroupInfoManager().fetchLeader(groupId).get();
             clients.add(client);
         }
     }

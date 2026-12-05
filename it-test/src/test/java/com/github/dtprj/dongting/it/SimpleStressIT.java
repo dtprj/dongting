@@ -209,7 +209,7 @@ public class SimpleStressIT {
 
         String serversStr = ItUtil.formatServiceServers(ALL_NODE_IDS);
         client.getRaftClient().clientAddNode(serversStr);
-        client.getRaftClient().clientAddOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
+        client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
         return client;
     }
 

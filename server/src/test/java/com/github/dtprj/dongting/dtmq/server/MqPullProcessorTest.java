@@ -157,35 +157,35 @@ class MqPullProcessorTest extends ServerTestBase {
             Peer peer = raft.getNode(follower.nodeId).peer;
             assertError(send(raft.getNioClient(), peer, request(11, 0, 0)), CmdCodes.NOT_RAFT_LEADER);
 
-            raft.clientAddOrUpdateGroup(1, new int[]{leader.nodeId});
+            raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId});
             assertEquals(0, client.pull(1, 11, 0, 1, 100, 0).count);
-            assertSame(raft.getNode(leader.nodeId), raft.getGroup(1).readServer);
+            assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
-            raft.clientAddOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
+            raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
             long beforePull = System.currentTimeMillis();
-            raft.getGroup(1).readServerRefreshMillis = beforePull - 5_000;
+            raft.getGroupInfoManager().getGroup(1).readServerRefreshMillis = beforePull - 5_000;
             assertEquals(-1, client.pull(1, 11, 0, 1, 100, 0).maxSeq);
-            assertSame(raft.getNode(leader.nodeId), raft.getGroup(1).readServer);
-            assertTrue(raft.getGroup(1).readServerRefreshMillis >= beforePull);
+            assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
+            assertTrue(raft.getGroupInfoManager().getGroup(1).readServerRefreshMillis >= beforePull);
 
-            raft.getGroup(1).readServerRefreshMillis = beforePull - 15_000;
+            raft.getGroupInfoManager().getGroup(1).readServerRefreshMillis = beforePull - 15_000;
             CompletableFuture<MqPullResp> result = new CompletableFuture<>();
             client.pull(1, 11, 0, 1, 100, 0, FutureCallback.fromFuture(result));
             assertEquals(0, result.get(tick(3000), TimeUnit.MILLISECONDS).count);
-            assertSame(raft.getNode(follower.nodeId), raft.getGroup(1).readServer);
+            assertSame(raft.getNode(follower.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
             CompletableFuture.runAsync(() -> follower.group.raftStatus.initFailed = true,
                     follower.gc.fiberGroup.getExecutor()).get(tick(3000), TimeUnit.MILLISECONDS);
             try {
                 assertFalse(client.pull(1, 11, 0, 1, 100, 0).readyForLocalRead);
-                assertNull(raft.getGroup(1).readServer);
+                assertNull(raft.getGroupInfoManager().getGroup(1).readServer);
             } finally {
                 CompletableFuture.runAsync(() -> follower.group.raftStatus.initFailed = false,
                         follower.gc.fiberGroup.getExecutor()).get(tick(3000), TimeUnit.MILLISECONDS);
             }
             // The follower is ready again, but the recent failure makes the next lookup prefer the leader.
             assertTrue(client.pull(1, 11, 0, 1, 100, 0).readyForLocalRead);
-            assertSame(raft.getNode(leader.nodeId), raft.getGroup(1).readServer);
+            assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
         } finally {
             TestUtil.stop(client);
             for (ServerInfo server : all) {

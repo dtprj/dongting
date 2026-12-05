@@ -152,7 +152,7 @@ public class ServerClientLockTest {
         Client client = new Client(c, new RaftClientConfig(), new NioClientConfig());
         client.start();
         client.getRaftClient().clientAddNode(serviceServersStr);
-        client.getRaftClient().clientAddOrUpdateGroup(groupId, new int[]{1});
+        client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
         return client;
     }
 
