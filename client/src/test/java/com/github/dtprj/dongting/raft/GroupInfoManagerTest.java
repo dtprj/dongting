@@ -423,15 +423,15 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         setupNodes();
         setupGroupWithLeader();
         client.clientAddOrUpdateGroup(2, new int[]{1, 2, 3});
-        client.markReadServerFailed(1, client.getNode(1));
-        client.markReadServerFailed(1, client.getNode(3));
+        GroupInfo group = client.getGroup(1);
+        client.markReadServerFailed(group, client.getNode(1));
 
         QueryStatusResp ready = createStatusResp(1, 2);
         ready.setReadyForLocalRead(true);
         RaftNode leader = client.getNode(2);
-        assertSame(leader, client.findReadServer(client.getGroup(1), null, n -> CompletableFuture.completedFuture(ready))
+        assertSame(leader, client.findReadServer(group, client.getNode(3), n -> CompletableFuture.completedFuture(ready))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
-        assertNotSame(leader, client.findReadServer(client.getGroup(2), null, n -> CompletableFuture.completedFuture(ready))
+        assertNotSame(leader, client.findReadServer(client.getGroup(2), n -> CompletableFuture.completedFuture(ready))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
     }
 
@@ -453,12 +453,12 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         status.role = RaftRole.follower.code;
         status.setGroupReady(false);
         status.setReadyForLocalRead(true);
-        RaftNode readServer = client.findReadServer(gi, gi.servers.get(0).node,
-                n -> CompletableFuture.completedFuture(status)).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        RaftNode readServer = client.findReadServer(gi, n -> CompletableFuture.completedFuture(status))
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertNotNull(readServer);
         assertNull(gi.readServer);
         assertSame(readServer, client.getGroup(1).readServer);
-        assertSame(readServer, client.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
+        assertSame(readServer, client.findReadServer(gi, n -> CompletableFuture.completedFuture(status))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
 
         // The request predates the read-server update but still refers to the same leader lookup.

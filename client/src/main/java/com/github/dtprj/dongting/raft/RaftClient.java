@@ -527,8 +527,8 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
-    public void markReadServerFailed(int groupId, RaftNode node) {
-        groupInfoManager.markReadServerFailed(groupId, node);
+    public void markReadServerFailed(GroupInfo group, RaftNode node) {
+        groupInfoManager.markReadServerFailed(group, node);
     }
 
     public static boolean isClientRpcError(Throwable ex) {
@@ -540,12 +540,31 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     /**
-     * Records a failure if {@code failedServer} is non-null, then probes for and caches a node ready for local reads.
+     * Probes for and caches a node ready for local reads.
      * The future returns null if the server list changes or no node is ready.
      */
-    public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failedServer,
+    public CompletableFuture<RaftNode> findReadServer(GroupInfo group,
                                                       Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
-        return groupInfoManager.findReadServer(group, failedServer, query);
+        return findReadServer(group, null, query);
+    }
+
+    /** Records the failed node, if any, before selecting a read server. */
+    public CompletableFuture<RaftNode> findReadServer(GroupInfo group, RaftNode failed,
+                                                      Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
+        CompletableFuture<RaftNode> result = new CompletableFuture<>();
+        // Watch callers hold their own lock; take the raft lock only after dispatch.
+        executeInBizExecutor(() -> {
+            try {
+                if (failed != null) {
+                    groupInfoManager.markReadServerFailed(group, failed);
+                }
+                groupInfoManager.findReadServer(group, query, result);
+            } catch (Throwable e) {
+                log.error("find read server failed, groupId={}", group.groupId, e);
+                result.completeExceptionally(e);
+            }
+        });
+        return result;
     }
 
     public RaftNode getNode(Integer nodeId) {

@@ -150,36 +150,18 @@ final class GroupInfoManager {
         return false;
     }
 
-    CompletableFuture<RaftNode> findReadServer(GroupInfo gi, RaftNode failedServer,
-                                              Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
-        CompletableFuture<RaftNode> result = new CompletableFuture<>();
-        // The caller may hold the watch lock; only take the raft lock after dispatch.
-        client.executeInBizExecutor(() -> {
-            try {
-                Iterator<Server> candidates = null;
-                lock.lock();
-                try {
-                    GroupInfo current = groups.get(gi.groupId);
-                    if (current != null && current.servers == gi.servers) {
-                        if (failedServer != null) {
-                            recordReadFailure(current, current.server(failedServer));
-                        }
-                        candidates = orderedCandidates(current, true);
-                    }
-                } finally {
-                    lock.unlock();
-                }
-                if (candidates == null) {
-                    result.complete(null);
-                } else {
-                    probeReadServer(gi, candidates, query, result);
-                }
-            } catch (Throwable e) {
-                log.error("find read server failed, groupId={}", gi.groupId, e);
-                result.completeExceptionally(e);
-            }
-        });
-        return result;
+    void findReadServer(GroupInfo gi, Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
+                        CompletableFuture<RaftNode> result) {
+        Iterator<Server> candidates;
+        lock.lock();
+        try {
+            GroupInfo current = groups.get(gi.groupId);
+            candidates = current == null || current.servers != gi.servers
+                    ? Collections.emptyIterator() : orderedCandidates(current, true);
+        } finally {
+            lock.unlock();
+        }
+        probeReadServer(gi, candidates, query, result);
     }
 
     private Iterator<Server> orderedCandidates(GroupInfo gi, boolean forRead) {
@@ -208,7 +190,7 @@ final class GroupInfoManager {
             return;
         }
         GroupInfo current = groups.get(gi.groupId);
-        if (current == null || current.servers != gi.servers) {
+        if (!candidates.hasNext() || current == null || current.servers != gi.servers) {
             result.complete(null);
             return;
         }
@@ -246,11 +228,7 @@ final class GroupInfoManager {
                     } else {
                         log.info("read server {} for group {} status unavailable", node, gi.groupId);
                     }
-                    if (candidates.hasNext()) {
-                        probeReadServer(gi, candidates, query, result);
-                    } else {
-                        result.complete(null);
-                    }
+                    probeReadServer(gi, candidates, query, result);
                 }
             } catch (Throwable e) {
                 log.error("find read server failed, groupId={}", gi.groupId, e);
@@ -274,7 +252,10 @@ final class GroupInfoManager {
                     groups.put(current.groupId, current.withReadServer(node));
                 }
             } else {
-                recordReadFailure(current, server);
+                server.lastFailureMillis = System.currentTimeMillis();
+                if (current.readServer == server.node) {
+                    groups.put(current.groupId, current.withReadServer(null));
+                }
             }
             return true;
         } finally {
@@ -282,24 +263,10 @@ final class GroupInfoManager {
         }
     }
 
-    void markReadServerFailed(int groupId, RaftNode node) {
-        lock.lock();
-        try {
-            GroupInfo current = groups.get(groupId);
-            if (current != null) {
-                recordReadFailure(current, current.server(node));
-            }
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void recordReadFailure(GroupInfo gi, Server server) {
+    void markReadServerFailed(GroupInfo gi, RaftNode node) {
+        Server server = gi.server(node);
         if (server != null) {
-            server.lastFailureMillis = System.currentTimeMillis();
-            if (gi.readServer == server.node) {
-                groups.put(gi.groupId, gi.withReadServer(null));
-            }
+            updateReadServer(gi, server, false);
         }
     }
 

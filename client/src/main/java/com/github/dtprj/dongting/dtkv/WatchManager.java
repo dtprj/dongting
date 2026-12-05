@@ -79,7 +79,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private static class GroupWatches {
         final int groupId;
         final HashMap<ByteArray, KeyWatch> watches = new HashMap<>();
-        List<GroupInfo.Server> servers;
+        GroupInfo group;
         RaftNode server;
         int generation;
         boolean busy;
@@ -93,7 +93,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
 
         GroupWatches(GroupInfo group) {
             this.groupId = group.groupId;
-            this.servers = group.servers;
+            this.group = group;
         }
     }
 
@@ -215,7 +215,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     if (gw.server != null && gw.server.peer == peer) {
                         log.info("server disconnected, re-register watches, groupId={}, remote={}",
                                 gw.groupId, peer.endPoint);
-                        retryAfterServerFailure(gw);
+                        findWatchServer(gw);
                     }
                 }
             } catch (Throwable e) {
@@ -252,7 +252,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     }
                     log.info("server event received, re-register watches, groupId={}, eventType={}, nodeId={}, remote={}",
                             gw.groupId, ev.eventType, ev.nodeId, gw.server.peer.endPoint);
-                    retryAfterServerFailure(gw);
+                    findWatchServer(gw);
                 }
             } catch (Throwable e) {
                 log.error("re-register watches after server event failed", e);
@@ -383,10 +383,6 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     private void syncGroupInLock(GroupWatches gw) {
-        syncGroupInLock(gw, null);
-    }
-
-    private void syncGroupInLock(GroupWatches gw, RaftNode failedServer) {
         try {
             if (stopped.get()) {
                 gw.busy = false;
@@ -400,40 +396,26 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 removeGroupWatches(gw);
                 return;
             }
-            if (gi.servers != gw.servers) {
-                gw.servers = gi.servers;
+            if (gi.servers != gw.group.servers) {
+                gw.group = gi;
                 // a server still in the list keeps serving, in-flight requests stay valid
                 if (gw.server == null || !gi.contains(gw.server)) {
-                    resetServer(gw);
+                    gw.server = null;
+                    gw.busy = false;
                 }
             }
             if (gw.busy) {
                 return;
             }
-            gw.busy = true;
             if (gw.server == null || gw.server.peer.status != PeerStatus.connected) {
-                if (isGroupWatchesValid(gw)) {
-                    // watches may not be registered on the server to be found (e.g. after install snapshot)
-                    gw.needSync = true;
-                    gw.syncAll = true;
-                    findServer(gi, gw, gw.server == null ? failedServer : gw.server);
-                } else {
-                    if (failedServer != null) {
-                        raftClient.executeInBizExecutor(() -> raftClient.markReadServerFailed(gw.groupId, failedServer));
-                    }
-                    // not send sync request
-                    removeGroupWatches(gw);
-                }
-                return;
-            }
-            if (gw.needCheckServer) {
+                findWatchServer(gw);
+            } else if (gw.needCheckServer) {
                 // periodic query (ping), ensure server status and prevent server remove idle client
+                gw.busy = true;
                 checkWatchStatus(gw);
             } else if (gw.needSync) {
+                gw.busy = true;
                 syncGroupInLock0(gw);
-            } else {
-                // No operation needed, reset busy flag
-                gw.busy = false;
             }
         } catch (Throwable e) {
             log.error("sync watches failed, groupId={}", gw.groupId, e);
@@ -441,24 +423,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         }
     }
 
-    private void retryAfterServerFailure(GroupWatches gw) {
-        RaftNode failed = gw.server;
-        resetServer(gw);
-        syncGroupInLock(gw, failed);
-    }
-
-    private void resetServer(GroupWatches gw) {
-        gw.generation++;
-        gw.server = null;
-        gw.busy = false;
-        gw.needSync = true;
-        gw.syncAll = true;
-    }
-
-    // onGroupChanged is async, a callback may run before gw.servers is refreshed
+    // onGroupChanged is async, a callback may run before gw.group is refreshed
     private boolean serversChanged(GroupWatches gw) {
         GroupInfo current = raftClient.getGroup(gw.groupId);
-        return current == null || current.servers != gw.servers;
+        return current == null || current.servers != gw.group.servers;
     }
 
     // in-flight callbacks hold busy
@@ -514,7 +482,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         sendSyncReq(gw, syncAll, keys, knownRaftIndexes);
     }
 
-    private boolean isGroupWatchesValid(GroupWatches gw) {
+    private boolean hasActiveWatches(GroupWatches gw) {
         for (KeyWatch kw : gw.watches.values()) {
             if (!kw.needRemove) {
                 return true;
@@ -565,13 +533,13 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                         gw.busy = false;
                         return;
                     }
-                    retryAfterServerFailure(gw);
+                    findWatchServer(gw);
                     return;
                 } else if (frame.bizCode == KvCodes.INSTALL_SNAPSHOT) {
                     // transient failure, re-register on another server
                     log.warn("sync watches failed, groupId={}, remote={}, bizCode={}",
                             gw.groupId, server.peer.endPoint, KvCodes.toStr(frame.bizCode));
-                    retryAfterServerFailure(gw);
+                    findWatchServer(gw);
                     return;
                 } else if (frame.bizCode != KvCodes.SUCCESS) {
                     // persistent error: no immediate retry, the heartbeat count check retries slowly
@@ -643,11 +611,23 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.watches.clear();
     }
 
-    private void findServer(GroupInfo gi, GroupWatches gw, RaftNode failed) {
-        int generation = gw.generation;
+    private void findWatchServer(GroupWatches gw) {
+        GroupInfo gi = gw.group;
+        // A non-null server is the one that just failed.
+        RaftNode failed = gw.server;
         gw.server = null;
-        CompletableFuture<RaftNode> f = raftClient.findReadServer(gi, failed,
-                n -> queryReadServerStatus(n, gi.groupId));
+        if (!hasActiveWatches(gw)) {
+            removeGroupWatches(gw);
+            if (failed != null) {
+                raftClient.executeInBizExecutor(() -> raftClient.markReadServerFailed(gi, failed));
+            }
+            return;
+        }
+        int generation = ++gw.generation;
+        gw.busy = true;
+        gw.needSync = true;
+        gw.syncAll = true;
+        CompletableFuture<RaftNode> f = raftClient.findReadServer(gi, failed, n -> queryReadServerStatus(n, gi.groupId));
         // the future may already be complete, Async keeps the callback off the caller's lock
         f.whenCompleteAsync((server, ex) -> {
             lock.lock();
@@ -708,12 +688,12 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     if (RaftClient.isClientRpcError(ex)) {
                         return;
                     }
-                    retryAfterServerFailure(gw);
+                    findWatchServer(gw);
                     return;
                 } else if (s == null || resp.watchCount < 0) {
                     log.warn("watch server unavailable, groupId={}, nodeId={}, watchCount={}",
                             gw.groupId, server.nodeId, resp == null ? null : resp.watchCount);
-                    retryAfterServerFailure(gw);
+                    findWatchServer(gw);
                     return;
                 } else if (!s.isReadyForLocalRead()) {
                     // usually transient: replaying, installing snapshot, or the group is stopping
@@ -723,7 +703,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                             gw.groupId, server.nodeId, s.isShouldStop(), s.isFatalError(), s.isFinished(),
                             s.isInstallSnapshot(), s.role, s.isInitFinished(), s.isInitFailed(),
                             s.lastApplyTimeToNowMillis, s.applyLagMillis);
-                    retryAfterServerFailure(gw);
+                    findWatchServer(gw);
                     return;
                 } else {
                     raftClient.refreshReadServer(gw.groupId, server);
