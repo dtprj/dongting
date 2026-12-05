@@ -331,7 +331,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         int queriesBefore = client.queryCount;
 
         // updateLeaderInfo with force=false should return immediately since leader is known
-        CompletableFuture<GroupInfo> f = client.getGroupInfoManager().updateLeaderInfo(1, false);
+        CompletableFuture<GroupInfo> f = client.groupInfoManager.updateLeaderInfo(1, false);
         assertTrue(f.isDone());
         assertFalse(f.isCompletedExceptionally());
         // No new queries should have been made
@@ -358,7 +358,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertNotNull(gi.lastFindLeaderFailTime);
 
         // Try again quickly - should fast fail due to lastFindFailTime
-        CompletableFuture<GroupInfo> f2 = client.getGroupInfoManager().updateLeaderInfo(1, false);
+        CompletableFuture<GroupInfo> f2 = client.groupInfoManager.updateLeaderInfo(1, false);
         assertTrue(f2.isCompletedExceptionally());
     }
 
@@ -403,7 +403,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         int queriesBefore = client.queryCount;
 
         // Call updateLeaderInfo again - should reuse the existing future
-        CompletableFuture<GroupInfo> f = client.getGroupInfoManager().updateLeaderInfo(1, false);
+        CompletableFuture<GroupInfo> f = client.groupInfoManager.updateLeaderInfo(1, false);
         assertSame(gi.leaderFuture, f);
 
         // No new queries yet (the first is still pending)
@@ -424,14 +424,20 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         setupGroupWithLeader();
         client.getGroupInfoManager().addOrUpdateGroup(2, new int[]{1, 2, 3});
         GroupInfo group = client.getGroupInfoManager().getGroup(1);
-        client.getGroupInfoManager().markReadServerFailed(group, client.getNode(1));
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        manager.markReadServerFailed(group, client.getNode(1));
 
         QueryStatusResp ready = createStatusResp(1, 2);
         ready.setReadyForLocalRead(true);
         RaftNode leader = client.getNode(2);
-        assertSame(leader, client.getGroupInfoManager().findReadServer(group, client.getNode(3), n -> CompletableFuture.completedFuture(ready))
+        assertSame(leader, manager.findReadServer(group, client.getNode(3), n -> CompletableFuture.completedFuture(ready))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
-        assertNotSame(leader, client.getGroupInfoManager().findReadServer(client.getGroupInfoManager().getGroup(2), n -> CompletableFuture.completedFuture(ready))
+        GroupInfo cached = manager.getGroup(1);
+        cached.readServerRefreshMillis = System.currentTimeMillis() - GroupInfo.READ_SERVER_TTL_MILLIS;
+        assertNull(manager.getCachedReadServer(cached));
+        manager.refreshReadServer(1, leader);
+        assertSame(leader, manager.getCachedReadServer(cached));
+        assertNotSame(leader, manager.findReadServer(manager.getGroup(2), null, n -> CompletableFuture.completedFuture(ready))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
     }
 
@@ -453,16 +459,17 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         status.role = RaftRole.follower.code;
         status.setGroupReady(false);
         status.setReadyForLocalRead(true);
-        RaftNode readServer = client.getGroupInfoManager().findReadServer(gi, n -> CompletableFuture.completedFuture(status))
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        RaftNode readServer = manager.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertNotNull(readServer);
         assertNull(gi.readServer);
         assertSame(readServer, client.getGroupInfoManager().getGroup(1).readServer);
-        assertSame(readServer, client.getGroupInfoManager().findReadServer(gi, n -> CompletableFuture.completedFuture(status))
+        assertSame(readServer, manager.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
 
         // The request predates the read-server update but still refers to the same leader lookup.
-        client.getGroupInfoManager().updateLeaderFailTime(gi);
+        manager.updateLeaderFailTime(gi);
         GroupInfo updated = client.getGroupInfoManager().getGroup(1);
         assertNotSame(gi, updated);
         assertNotNull(updated.leaderFailTime);
@@ -523,7 +530,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
     private static Method initConnectToLeaderCallbackMethod() {
         try {
-            Method method = GroupInfoManager.class.getDeclaredMethod(
+            Method method = GroupInfoManagerImpl.class.getDeclaredMethod(
                     "connectToLeaderCallback", GroupInfo.class, RaftNode.class, Throwable.class);
             method.setAccessible(true);
             return method;

@@ -76,7 +76,7 @@ public class RaftClient extends AbstractLifeCircle {
     private final ReentrantLock lock = new ReentrantLock();
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();
-    private final GroupInfoManager groupInfoManager;
+    final GroupInfoManagerImpl groupInfoManager;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -86,7 +86,7 @@ public class RaftClient extends AbstractLifeCircle {
     public RaftClient(RaftClientConfig raftClientConfig, NioClientConfig nioClientConfig) {
         this.config = raftClientConfig;
         this.nioClient = new NioClient(nioClientConfig);
-        this.groupInfoManager = new GroupInfoManager(this, nioClient, lock);
+        this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
         // listeners may take locks, never run them in io thread (bizThreads may be 0)
         nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
     }
@@ -209,7 +209,7 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
-    public GroupInfoManager getGroupInfoManager() {
+    public final GroupInfoManager getGroupInfoManager() {
         return groupInfoManager;
     }
 

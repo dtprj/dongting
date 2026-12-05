@@ -33,7 +33,7 @@ import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.GroupInfo;
-import com.github.dtprj.dongting.raft.GroupInfoManager;
+import com.github.dtprj.dongting.raft.GroupInfoManagerImpl;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -62,7 +62,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private static final DtLog log = DtLogs.getLogger(WatchManager.class);
 
     private final RaftClient raftClient;
-    private final GroupInfoManager groupInfoManager;
+    private final GroupInfoManagerImpl groupInfoManager;
     private final Supplier<Boolean> stopped;
     private final long heartbeatIntervalMillis;
     private final long reRegisterJitterMillis;
@@ -120,7 +120,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     protected WatchManager(KvClient kvClient, Supplier<Boolean> stopped, long heartbeatIntervalMillis,
                            long reRegisterJitterMillis, long permitRetryMillis) {
         this.raftClient = kvClient.getRaftClient();
-        this.groupInfoManager = raftClient.getGroupInfoManager();
+        this.groupInfoManager = (GroupInfoManagerImpl) raftClient.getGroupInfoManager();
         this.stopped = stopped;
         this.heartbeatIntervalMillis = heartbeatIntervalMillis;
         this.reRegisterJitterMillis = reRegisterJitterMillis;

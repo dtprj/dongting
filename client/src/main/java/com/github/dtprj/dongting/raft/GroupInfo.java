@@ -28,7 +28,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * @author huangli
  */
 public class GroupInfo {
-    public static final long READ_SERVER_TTL_MILLIS = 15_000;
+    static final long READ_SERVER_TTL_MILLIS = 15_000;
 
     public final int groupId;
     public final List<Server> servers;
@@ -42,7 +42,7 @@ public class GroupInfo {
 
     // best-effort cache of a node that was ready for local read, it may lag behind the real status
     public final RaftNode readServer;
-    public volatile long readServerRefreshMillis;
+    volatile long readServerRefreshMillis;
 
     public static final class Server {
         public final RaftNode node;

@@ -24,9 +24,8 @@ import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
-import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.raft.GroupInfo;
-import com.github.dtprj.dongting.raft.GroupInfoManager;
+import com.github.dtprj.dongting.raft.GroupInfoManagerImpl;
 import com.github.dtprj.dongting.raft.NoSuchGroupException;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -43,13 +42,13 @@ import java.util.concurrent.TimeoutException;
 final class ReplicaPull {
     private final MqClient client;
     private final RaftClient raftClient;
-    private final GroupInfoManager groupInfoManager;
+    private final GroupInfoManagerImpl groupInfoManager;
     private final NioClient nioClient;
 
     ReplicaPull(MqClient client, RaftClient raftClient) {
         this.client = client;
         this.raftClient = raftClient;
-        this.groupInfoManager = raftClient.getGroupInfoManager();
+        this.groupInfoManager = (GroupInfoManagerImpl) raftClient.getGroupInfoManager();
         this.nioClient = raftClient.getNioClient();
     }
 
@@ -100,14 +99,12 @@ final class ReplicaPull {
             callback.call(null, new NoSuchGroupException(req.groupId));
             return;
         }
-        RaftNode cached = group.readServer;
-        long age = System.currentTimeMillis() - group.readServerRefreshMillis;
-        if (cached != null && cached.peer.status == PeerStatus.connected
-                && age >= 0 && age < GroupInfo.READ_SERVER_TTL_MILLIS) {
+        RaftNode cached = groupInfoManager.getCachedReadServer(group);
+        if (cached != null) {
             send(group, cached, req, timeout, callback, false);
             return;
         }
-        CompletableFuture<RaftNode> lookup = groupInfoManager.findReadServer(group, n -> {
+        CompletableFuture<RaftNode> lookup = groupInfoManager.findReadServer(group, null, n -> {
             if (timeout.isTimeout()) {
                 return DtUtil.failedFuture(new TimeoutException("pull deadline expired before status query"));
             }

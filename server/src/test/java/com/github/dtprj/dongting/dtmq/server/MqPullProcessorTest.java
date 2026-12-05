@@ -162,18 +162,16 @@ class MqPullProcessorTest extends ServerTestBase {
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
-            long beforePull = System.currentTimeMillis();
-            raft.getGroupInfoManager().getGroup(1).readServerRefreshMillis = beforePull - 5_000;
             assertEquals(-1, client.pull(1, 11, 0, 1, 100, 0).maxSeq);
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
-            assertTrue(raft.getGroupInfoManager().getGroup(1).readServerRefreshMillis >= beforePull);
 
-            raft.getGroupInfoManager().getGroup(1).readServerRefreshMillis = beforePull - 15_000;
+            raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{follower.nodeId});
             CompletableFuture<MqPullResp> result = new CompletableFuture<>();
             client.pull(1, 11, 0, 1, 100, 0, FutureCallback.fromFuture(result));
             assertEquals(0, result.get(tick(3000), TimeUnit.MILLISECONDS).count);
             assertSame(raft.getNode(follower.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
+            raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
             CompletableFuture.runAsync(() -> follower.group.raftStatus.initFailed = true,
                     follower.gc.fiberGroup.getExecutor()).get(tick(3000), TimeUnit.MILLISECONDS);
             try {
