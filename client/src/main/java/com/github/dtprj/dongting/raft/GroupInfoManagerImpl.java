@@ -118,7 +118,6 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             }
         }
 
-        Collections.shuffle(managedServers);
         boolean oldLeaderOK = leader != null && leader.peer.status == PeerStatus.connected
                 && oldGroupInfo.firstLeaderFailTime == null;
         // non-null means pending: a future is completed only after its GroupInfo leaves the map
@@ -219,18 +218,17 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
     private Iterator<Server> orderedCandidates(GroupInfo gi, boolean forRead) {
         List<Server> candidates = new ArrayList<>(gi.servers);
+        Collections.shuffle(candidates);
         long now = System.currentTimeMillis();
         Comparator<Server> order = Comparator.comparingLong(s -> {
             long age = now - s.lastFailureMillis;
             return age >= 0 && age < 60_000 ? s.lastFailureMillis : 0;
         });
+        order = order.thenComparingInt(s -> s.node.peer.status == PeerStatus.connected ? 0 : 1)
+                .thenComparingInt(s -> s.node.peer.connectRetryCount);
         if (forRead) {
-            order = order.thenComparingInt(s -> s.node.peer.status == PeerStatus.connected ? 0 : 1)
-                    .thenComparingInt(s -> s.node.peer.connectRetryCount)
-                    .thenComparingInt(s -> s.node == gi.leader ? 1 : 0)
+            order = order.thenComparingInt(s -> s.node == gi.leader ? 1 : 0)
                     .thenComparingInt(s -> s.node == gi.readServer ? 0 : 1);
-        } else {
-            Collections.shuffle(candidates);
         }
         candidates.sort(order);
         return candidates.iterator();
