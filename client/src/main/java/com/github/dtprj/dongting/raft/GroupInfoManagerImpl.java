@@ -222,7 +222,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         long now = System.currentTimeMillis();
         Comparator<Server> order = Comparator.comparingLong(s -> {
             long age = now - s.lastFailureMillis;
-            return age >= 0 && age < GroupInfo.READ_SERVER_TTL_MILLIS ? s.lastFailureMillis : 0;
+            return age >= 0 && age < 60_000 ? s.lastFailureMillis : 0;
         });
         if (forRead) {
             order = order.thenComparingInt(s -> s.node.peer.status == PeerStatus.connected ? 0 : 1)
