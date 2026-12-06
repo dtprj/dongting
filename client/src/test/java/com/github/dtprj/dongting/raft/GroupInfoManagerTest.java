@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.test.Tick;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -417,6 +419,31 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
+    public void testFetchReadServerOutlivesCallerDeadline() throws Exception {
+        client = new TestRaftClient();
+        client.getConfig().probeTimeoutMillis = Tick.tick(5);
+        client.start();
+        setupNodes();
+        QueryStatusResp status = createStatusResp(1, 2);
+        status.setReadyForLocalRead(true);
+        client.queryResponses.add(CompletableFuture.completedFuture(status));
+        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
+        client.queryResponses.add(pending);
+        setupGroupWithLeader();
+
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        CompletableFuture<GroupInfo> fetch = manager.fetchMqReadServer(1);
+        CompletableFuture<GroupInfo> waiter = manager.fetchMqReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
+        assertInstanceOf(RaftTimeoutException.class,
+                assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+        manager.fetchMqReadServer(1).cancel(false);
+        pending.complete(status);
+        GroupInfo selected = fetch.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertEquals(2, client.queryCount);
+        assertSame(selected.readServer, manager.getCachedReadServer(manager.getGroup(1)));
+    }
+
+    @Test
     public void testReadServerFailuresArePerMemberAndGroup() throws Exception {
         client = new TestRaftClient();
         client.start();
@@ -431,14 +458,14 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         ready.setReadyForLocalRead(true);
         RaftNode leader = client.getNode(2);
         assertSame(leader, manager.findReadServer(group, client.getNode(3), n -> CompletableFuture.completedFuture(ready))
-                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
         GroupInfo cached = manager.getGroup(1);
         cached.readServerRefreshMillis = System.currentTimeMillis() - GroupInfo.READ_SERVER_TTL_MILLIS;
         assertNull(manager.getCachedReadServer(cached));
         manager.refreshReadServer(1, leader);
         assertSame(leader, manager.getCachedReadServer(cached));
         assertNotSame(leader, manager.findReadServer(manager.getGroup(2), null, n -> CompletableFuture.completedFuture(ready))
-                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
     }
 
     @Test
@@ -461,12 +488,12 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         status.setReadyForLocalRead(true);
         GroupInfoManagerImpl manager = client.groupInfoManager;
         RaftNode readServer = manager.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
-                .get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer;
         assertNotNull(readServer);
         assertNull(gi.readServer);
         assertSame(readServer, client.getGroupInfoManager().getGroup(1).readServer);
         assertSame(readServer, manager.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
-                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
 
         // The request predates the read-server update but still refers to the same leader lookup.
         manager.updateFirstLeaderFailTime(gi);

@@ -30,4 +30,6 @@ public class RaftClientConfig {
     public boolean useBizExecutor = true;
 
     public long rpcTimeoutMillis = 5 * 1000L;
+    /** Limits each status probe and the time a business request waits for server selection. */
+    public long probeTimeoutMillis = 1000;
 }

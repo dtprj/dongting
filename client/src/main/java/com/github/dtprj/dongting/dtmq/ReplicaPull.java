@@ -35,7 +35,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -104,20 +103,7 @@ final class ReplicaPull {
             send(group, cached, req, timeout, callback, false);
             return;
         }
-        CompletableFuture<RaftNode> lookup = groupInfoManager.findReadServer(group, null, n -> {
-            if (timeout.isTimeout()) {
-                return DtUtil.failedFuture(new TimeoutException("pull deadline expired before status query"));
-            }
-            DtTime rpcTimeout = raftClient.createDefaultTimeout();
-            return raftClient.queryRaftServerStatus(n, req.groupId,
-                    rpcTimeout.compareTo(timeout) < 0 ? rpcTimeout : timeout);
-        });
-        // Connecting candidates can outlast the pull deadline.
-        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(
-                () -> raftClient.executeInBizExecutor(() -> lookup.complete(null)),
-                timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
-        lookup.whenComplete((node, ex) -> {
-            timer.cancel(false);
+        groupInfoManager.fetchMqReadServer(group, timeout).whenComplete((selected, ex) -> {
             GroupInfo current = groupInfoManager.getGroup(req.groupId);
             if (client.getStatus() != MqClient.STATUS_RUNNING) {
                 callback.call(null, new NetException("MqClient is not running"));
@@ -127,23 +113,21 @@ final class ReplicaPull {
                 callback.call(null, new NetTimeoutException("timeout selecting read replica for group " + req.groupId));
             } else if (ex != null) {
                 callback.call(null, ex);
-            } else if (node == null) {
-                callback.call(null, new RaftException("no readable replica for group " + req.groupId));
             } else {
-                send(group, node, req, timeout, callback, true);
+                send(selected, selected.readServer, req, timeout, callback, true);
             }
         });
     }
 
     private void send(GroupInfo group, RaftNode node, MqPullReq req, DtTime timeout,
-                      FutureCallback<MqPullResp> callback, boolean noWait) {
+                      FutureCallback<MqPullResp> callback, boolean afterLookup) {
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTMQ_PULL, req);
-        packet.acquirePermitNoWait = noWait;
+        packet.acquirePermitNoWait = afterLookup;
         nioClient.sendRequest(node.peer, packet, MqClient.PULL_DECODER, timeout, (result, ex) -> {
             MqPullResp resp = ex == null ? result.getBody() : null;
             if (resp != null && resp.readyForLocalRead) {
                 groupInfoManager.refreshReadServer(req.groupId, node);
-            } else if (!RaftClient.isClientRpcError(ex)) {
+            } else if (ex == null || RaftClient.shouldMarkServerFailed(ex, afterLookup)) {
                 // Updating GroupInfo takes the raft lock; complete the pull after invalidation, off the I/O thread.
                 raftClient.executeInBizExecutor(() -> {
                     groupInfoManager.markReadServerFailed(group, node);

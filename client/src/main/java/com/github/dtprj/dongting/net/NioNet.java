@@ -140,9 +140,9 @@ public abstract class NioNet extends AbstractLifeCircle {
                     if (noWait) {
                         throw new NetPermitException("too many pending requests");
                     }
-                    if (!pendingReqCond.await(timeout.getTimeout(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS)) {
+                    if (!pendingReqCond.await(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS)) {
                         throw new NetTimeoutException("too many pending requests, client wait permit timeout in "
-                                + timeout.getTimeout(TimeUnit.MILLISECONDS) + " ms");
+                                + timeout.getTimeout(TimeUnit.MILLISECONDS) + " ms", true);
                     }
                     // re-check all
                     continue;
@@ -152,9 +152,9 @@ public abstract class NioNet extends AbstractLifeCircle {
                     if (noWait) {
                         throw new NetPermitException("too many pending bytes");
                     }
-                    if (!pendingBytesCond.await(timeout.getTimeout(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS)) {
+                    if (!pendingBytesCond.await(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS)) {
                         throw new NetTimeoutException("too many pending bytes, client wait permit timeout in "
-                                + timeout.getTimeout(TimeUnit.MILLISECONDS) + " ms");
+                                + timeout.getTimeout(TimeUnit.MILLISECONDS) + " ms", true);
                     }
                     // re-check all
                     continue;
@@ -177,18 +177,18 @@ public abstract class NioNet extends AbstractLifeCircle {
         DtUtil.checkPositive(request.command, "request.command");
 
         if (status != STATUS_RUNNING) {
-            throw new NetException("error NioNet state: " + status);
+            throw new NetException("error NioNet state: " + status, true);
         }
 
         // can't invoke actualSize() here because seq and timeout field is not set yet
         int estimateSize = request.calcMaxPacketSize();
         if (estimateSize > config.maxPacketSize || estimateSize < 0) {
-            throw new NetException("estimateSize overflow");
+            throw new NetException("estimateSize overflow", true);
         }
         int bodySize = request.actualBodySize();
         if (bodySize > config.maxBodySize || bodySize < 0) {
             throw new NetException("packet body size " + bodySize
-                    + " exceeds max body size " + config.maxBodySize);
+                    + " exceeds max body size " + config.maxBodySize, true);
         }
         DtUtil.JDK_OPS.acquireFence();
     }

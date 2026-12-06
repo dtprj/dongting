@@ -388,7 +388,7 @@ class IoChannelQueue {
     private void handleEncodeCancel(PacketInfo pi) {
         workerStatus.addPacketsToWrite(-1);
         String msg = "timeout before send: " + pi.timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms";
-        callFail(pi, true, new NetTimeoutException(msg));
+        callFail(pi, true, new NetTimeoutException(msg, true));
     }
 
     private int encode(ByteBuffer buf, PacketInfo pi, Timestamp roundTime) {

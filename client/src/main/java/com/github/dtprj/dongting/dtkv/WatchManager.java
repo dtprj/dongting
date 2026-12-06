@@ -630,9 +630,20 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.busy = true;
         gw.needSync = true;
         gw.syncAll = true;
-        CompletableFuture<RaftNode> f = groupInfoManager.findReadServer(gi, failed, n -> queryReadServerStatus(n, gi.groupId));
+        if (failed == null) {
+            GroupInfo current = groupInfoManager.getGroup(gw.groupId);
+            if (current != null && current.servers == gi.servers) {
+                gw.server = groupInfoManager.getCachedReadServer(current);
+            }
+            if (gw.server != null) {
+                gw.busy = false;
+                syncGroupInLock(gw);
+                return;
+            }
+        }
+        CompletableFuture<GroupInfo> f = findReadServer(gi, failed);
         // the future may already be complete, Async keeps the callback off the caller's lock
-        f.whenCompleteAsync((server, ex) -> {
+        f.whenCompleteAsync((selected, ex) -> {
             lock.lock();
             try {
                 if (gw.busy && serversChanged(gw)) {
@@ -644,11 +655,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 gw.busy = false;
                 if (ex instanceof NetPermitException) {
                     schedulePermitRetry(gw);
-                } else if (server == null) {
-                    // not-ready candidates and probe errors are logged by GroupInfoManager
-                    log.warn("no read server found for group {}", gi.groupId);
+                } else if (ex != null) {
+                    log.warn("no read server found for group {}: {}", gi.groupId, ex.toString());
                 } else {
-                    gw.server = server;
+                    gw.server = selected.readServer;
                     gw.needCheckServer = false;
                     syncGroupInLock(gw);
                 }
@@ -659,6 +669,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 lock.unlock();
             }
         }, raftClient::executeInBizExecutor);
+    }
+
+    CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed) {
+        return groupInfoManager.findReadServer(group, failed, n -> queryReadServerStatus(n, group.groupId));
     }
 
     private CompletableFuture<QueryStatusResp> queryReadServerStatus(RaftNode n, int groupId) {
@@ -735,7 +749,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         PbIntWritePacket p = new PbIntWritePacket(Commands.DTKV_QUERY_STATUS, groupId);
         p.acquirePermitNoWait = true;
         DecoderCallbackCreator<KvStatusResp> d = ctx -> ctx.toDecoderCallback(new KvStatusResp());
-        raftClient.getNioClient().sendRequest(n.peer, p, d, raftClient.createDefaultTimeout(), rpcCallback);
+        raftClient.getNioClient().sendRequest(n.peer, p, d, raftClient.createProbeTimeout(), rpcCallback);
     }
 
     protected WritePacket processNotify(WatchNotifyReq req) {

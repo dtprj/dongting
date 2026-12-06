@@ -22,6 +22,7 @@ import com.github.dtprj.dongting.common.DtException;
  */
 public class NetException extends DtException {
     private static final long serialVersionUID = 1639923130954156868L;
+    private boolean local;
 
     public NetException() {
         super();
@@ -29,6 +30,16 @@ public class NetException extends DtException {
 
     public NetException(String message) {
         super(message);
+    }
+
+    NetException(String message, boolean local) {
+        super(message);
+        this.local = local;
+    }
+
+    /** The failure is known to be local and should not invalidate the peer. */
+    public boolean isLocal() {
+        return local;
     }
 
     public NetException(String message, Throwable cause) {

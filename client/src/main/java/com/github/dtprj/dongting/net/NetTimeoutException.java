@@ -25,6 +25,10 @@ public class NetTimeoutException extends NetException {
         super(message);
     }
 
+    NetTimeoutException(String message, boolean local) {
+        super(message, local);
+    }
+
     public NetTimeoutException(String message, Throwable cause) {
         super(message, cause);
     }

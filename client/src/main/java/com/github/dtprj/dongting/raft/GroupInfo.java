@@ -98,7 +98,11 @@ public class GroupInfo {
     }
 
     GroupInfo startFindLeader() {
-        return copyWith(leader, new CompletableFuture<>(), null, null);
+        return copyWith(leader, new CompletableFuture<>(), firstLeaderFailTime, null);
+    }
+
+    GroupInfo cancelFindLeader() {
+        return copyWith(leader, null, firstLeaderFailTime, null);
     }
 
     GroupInfo withFirstLeaderFailTime() {

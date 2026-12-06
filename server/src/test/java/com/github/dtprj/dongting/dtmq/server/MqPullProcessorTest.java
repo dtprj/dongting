@@ -158,6 +158,7 @@ class MqPullProcessorTest extends ServerTestBase {
             assertError(send(raft.getNioClient(), peer, request(11, 0, 0)), CmdCodes.NOT_RAFT_LEADER);
 
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId});
+            assertSame(raft.getNode(leader.nodeId), client.fetchReadServer(1).get(tick(3000), TimeUnit.MILLISECONDS).readServer);
             assertEquals(0, client.pull(1, 11, 0, 1, 100, 0).count);
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 

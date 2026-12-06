@@ -53,14 +53,14 @@ class TestRaftClient extends RaftClient {
     }
 
     @Override
-    protected CompletableFuture<QueryStatusResp> queryRaftServerStatus(int nodeId, int groupId) {
+    public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode node, int groupId, DtTime timeout) {
         queryCount++;
         int idx = queryCount - 1;
         if (idx < queryResponses.size()) {
             CompletableFuture<QueryStatusResp> resp = queryResponses.get(idx);
             if (resp == null) {
                 // null marker means throw synchronous exception
-                throw new RaftException("sync query error for node " + nodeId);
+                throw new RaftException("sync query error for node " + node.nodeId);
             }
             return resp;
         }

@@ -23,6 +23,7 @@ import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
+import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.NioServer;
 import com.github.dtprj.dongting.net.NioServerConfig;
@@ -312,15 +313,8 @@ public class RaftClientTest extends RaftClientTestBase {
         DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
 
         AtomicReference<Throwable> exRef = new AtomicReference<>();
-        AtomicReference<ReadPacket<Void>> resultRef = new AtomicReference<>();
         client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    } else {
-                        resultRef.set(result);
-                    }
-                });
+                timeout, (result, ex) -> exRef.set(ex));
 
         // No send yet since leader not found
         assertEquals(0, client.sendCount);
@@ -332,11 +326,12 @@ public class RaftClientTest extends RaftClientTestBase {
         // Now the send should have happened
         assertEquals(1, client.sendCount);
 
-        // Complete the send successfully and verify callback
-        ReadPacket<Void> sendResp = new ReadPacket<>();
-        client.completeLastSend(sendResp);
-        assertNull(exRef.get());
-        assertNotNull(resultRef.get());
+        NetTimeoutException ex = new NetTimeoutException("response timeout");
+        client.failLastSend(ex);
+        assertSame(ex, exRef.get());
+        GroupInfo selected = client.getGroupInfoManager().getGroup(1);
+        assertNull(selected.firstLeaderFailTime);
+        assertEquals(0, selected.server(selected.leader).lastFailureMillis);
     }
 
     @Test

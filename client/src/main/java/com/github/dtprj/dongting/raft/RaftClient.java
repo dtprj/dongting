@@ -30,7 +30,6 @@ import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NetException;
-import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
@@ -55,9 +54,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 
 import static java.util.Objects.requireNonNull;
 
@@ -85,6 +86,7 @@ public class RaftClient extends AbstractLifeCircle {
 
     public RaftClient(RaftClientConfig raftClientConfig, NioClientConfig nioClientConfig) {
         this.config = raftClientConfig;
+        DtUtil.checkPositive(config.probeTimeoutMillis, "probeTimeoutMillis");
         this.nioClient = new NioClient(nioClientConfig);
         this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
         // listeners may take locks, never run them in io thread (bizThreads may be 0)
@@ -259,7 +261,7 @@ public class RaftClient extends AbstractLifeCircle {
 
     private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout) {
         try {
-            return f.get(timeout.getTimeout(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
+            return f.get(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             DtUtil.restoreInterruptStatus();
             DtUtil.tryReleaseAfterComplete(f);
@@ -297,7 +299,7 @@ public class RaftClient extends AbstractLifeCircle {
                     System.nanoTime() - groupInfo.firstLeaderFailTime.createTimeNanos < 1_000_000_000)) {
                 // one raft group has only one leader, if leader rpc fails, don't trigger findLeader at once,
                 // the request still send to the current leader
-                send(groupInfo, request, decoder, timeout, callback, 0, getPermit);
+                send(groupInfo, request, decoder, timeout, callback, 0, getPermit, false);
             } else {
                 sendAfterUpdateLeader(groupId, request, decoder, 0, timeout, callback, groupInfo, getPermit);
             }
@@ -315,7 +317,7 @@ public class RaftClient extends AbstractLifeCircle {
         } else {
             leaderFuture = groupInfo.leaderFuture;
         }
-        leaderFuture.whenComplete((gi, ex) -> {
+        awaitLookup(leaderFuture, timeout, "timeout finding leader for group " + groupId).whenComplete((gi, ex) -> {
             if (ex != null) {
                 if (getPermit) {
                     nioClient.releasePermit(request);
@@ -329,7 +331,7 @@ public class RaftClient extends AbstractLifeCircle {
                         "timeout after find leader for group " + groupId));
             } else {
                 try {
-                    send(gi, request, decoder, timeout, callback, retry, getPermit);
+                    send(gi, request, decoder, timeout, callback, retry, getPermit, true);
                 } catch (Throwable e) {
                     handleSendEx(request, callback, e, getPermit);
                 }
@@ -349,9 +351,9 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     private <T> void send(GroupInfo groupInfo, WritePacket request, DecoderCallbackCreator<T> decoder,
-                          DtTime timeout, RpcCallback<T> c, int retry, boolean getPermit) {
+                          DtTime timeout, RpcCallback<T> c, int retry, boolean getPermit, boolean afterLookup) {
         RpcCallback<T> newCallback = (result, ex) -> wrapCallback(groupInfo, request, decoder, timeout, c,
-                retry, getPermit, result, ex);
+                retry, getPermit, result, ex, afterLookup);
         sendRpcToPeer(groupInfo.leader.peer, request, decoder, timeout, newCallback);
     }
 
@@ -362,7 +364,7 @@ public class RaftClient extends AbstractLifeCircle {
 
     private <T> void wrapCallback(GroupInfo groupInfo, WritePacket request, DecoderCallbackCreator<T> decoder,
                                   DtTime timeout, RpcCallback<T> c, int retry, boolean getPermit,
-                                  ReadPacket<T> result, Throwable ex) {
+                                  ReadPacket<T> result, Throwable ex, boolean afterLookup) {
         boolean shouldRelease = getPermit;
         boolean shouldInvokeCallback = true;
         try {
@@ -378,7 +380,12 @@ public class RaftClient extends AbstractLifeCircle {
                                         groupInfo.leader.nodeId, newGroupInfo.leader.nodeId);
                                 try {
                                     request.prepareRetry();
-                                    send(newGroupInfo, request, decoder, timeout, c, 1, getPermit);
+                                    if (newGroupInfo.leader.peer.status == PeerStatus.connected) {
+                                        send(newGroupInfo, request, decoder, timeout, c, 1, getPermit, true);
+                                    } else {
+                                        sendAfterUpdateLeader(groupInfo.groupId, request, decoder, 1, timeout,
+                                                c, newGroupInfo, getPermit);
+                                    }
                                     // not release permit, it's released in the callback of send()
                                 } catch (Throwable retryEx) {
                                     // release in handleSendEx
@@ -427,7 +434,7 @@ public class RaftClient extends AbstractLifeCircle {
                         log.error("unknown error code: {}", ncEx.getCode());
                         groupInfoManager.updateFirstLeaderFailTime(groupInfo);
                 }
-            } else if (ex != null && !isClientRpcError(ex)) {
+            } else if (ex != null && shouldMarkServerFailed(ex, afterLookup)) {
                 groupInfoManager.updateFirstLeaderFailTime(groupInfo);
             }
         } catch (Exception wrapperCallbackEx) {
@@ -485,7 +492,42 @@ public class RaftClient extends AbstractLifeCircle {
             int code = ((NetCodeException) ex).getCode();
             return code == CmdCodes.CLIENT_ERROR || code == CmdCodes.DECODE_ERROR;
         }
-        return ex instanceof NetPermitException || ex instanceof InterruptedException || ex instanceof TimeoutException;
+        return ex instanceof InterruptedException || ex instanceof TimeoutException
+                || ex instanceof NetException && ((NetException) ex).isLocal();
+    }
+
+    public static boolean shouldMarkServerFailed(Throwable ex, boolean afterLookup) {
+        // The remaining business RPC deadline after lookup or redirection says little about this node.
+        return !isClientRpcError(ex) && !(afterLookup && ex instanceof NetTimeoutException);
+    }
+
+    public DtTime createProbeTimeout() {
+        return new DtTime(Math.min(config.rpcTimeoutMillis, config.probeTimeoutMillis), TimeUnit.MILLISECONDS);
+    }
+
+    <T> CompletableFuture<T> awaitLookup(CompletableFuture<T> lookup, DtTime callerDeadline, String timeoutMessage) {
+        if (callerDeadline.isTimeout()) {
+            return DtUtil.failedFuture(new RaftTimeoutException(timeoutMessage));
+        } else if (lookup.isDone()) {
+            return lookup.thenApply(Function.identity());
+        }
+        DtTime probeDeadline = createProbeTimeout();
+        DtTime deadline = probeDeadline.compareTo(callerDeadline) < 0 ? probeDeadline : callerDeadline;
+        CompletableFuture<T> result = new CompletableFuture<>();
+        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> executeInBizExecutor(
+                () -> result.completeExceptionally(new RaftTimeoutException(timeoutMessage))),
+                deadline.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
+        lookup.whenComplete((v, ex) -> {
+            timer.cancel(false);
+            if (deadline.isTimeout()) {
+                result.completeExceptionally(new RaftTimeoutException(timeoutMessage));
+            } else if (ex == null) {
+                result.complete(v);
+            } else {
+                result.completeExceptionally(ex);
+            }
+        });
+        return result;
     }
 
     public RaftNode getNode(Integer nodeId) {

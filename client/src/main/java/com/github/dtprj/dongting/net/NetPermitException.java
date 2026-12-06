@@ -22,6 +22,6 @@ public class NetPermitException extends NetException {
     private static final long serialVersionUID = 1639923130954156871L;
 
     public NetPermitException(String message) {
-        super(message);
+        super(message, true);
     }
 }
