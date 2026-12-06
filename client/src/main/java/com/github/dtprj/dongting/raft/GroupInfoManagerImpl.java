@@ -120,7 +120,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
         Collections.shuffle(managedServers);
         boolean oldLeaderOK = leader != null && leader.peer.status == PeerStatus.connected
-                && oldGroupInfo.leaderFailTime == null;
+                && oldGroupInfo.firstLeaderFailTime == null;
         // non-null means pending: a future is completed only after its GroupInfo leaves the map
         boolean findInProgress = oldGroupInfo != null && oldGroupInfo.leaderFuture != null;
         boolean needFindLeader = !oldLeaderOK || findInProgress;
@@ -373,7 +373,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         return !oldServerIds.equals(newServerIds);
     }
 
-    void updateLeaderFailTime(GroupInfo oldGroupInfo) {
+    void updateFirstLeaderFailTime(GroupInfo oldGroupInfo) {
         lock.lock();
         try {
             GroupInfo current = groups.get(oldGroupInfo.groupId);
@@ -383,8 +383,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             if (current.leader != null) {
                 current.server(current.leader).lastFailureMillis = System.currentTimeMillis();
             }
-            if (current.leaderFailTime == null) {
-                groups.put(current.groupId, current.withLeaderFailTime());
+            if (current.firstLeaderFailTime == null) {
+                groups.put(current.groupId, current.withFirstLeaderFailTime());
             }
         } finally {
             lock.unlock();
@@ -445,7 +445,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 return DtUtil.failedFuture(new NoSuchGroupException(groupId));
             }
             if (!force) {
-                if (gi.leader != null && gi.leader.peer.status == PeerStatus.connected && gi.leaderFailTime == null) {
+                if (gi.leader != null && gi.leader.peer.status == PeerStatus.connected && gi.firstLeaderFailTime == null) {
                     return CompletableFuture.completedFuture(gi);
                 }
                 if (gi.leaderFuture != null) {

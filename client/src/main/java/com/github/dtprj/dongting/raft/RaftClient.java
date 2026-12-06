@@ -293,8 +293,8 @@ public class RaftClient extends AbstractLifeCircle {
         try {
             getPermit = nioClient.acquirePermit(request, timeout);
             if (groupInfo.leader != null && groupInfo.leader.peer.status == PeerStatus.connected
-                    && (groupInfo.leaderFailTime == null ||
-                    System.nanoTime() - groupInfo.leaderFailTime.createTimeNanos < 1_000_000_000)) {
+                    && (groupInfo.firstLeaderFailTime == null ||
+                    System.nanoTime() - groupInfo.firstLeaderFailTime.createTimeNanos < 1_000_000_000)) {
                 // one raft group has only one leader, if leader rpc fails, don't trigger findLeader at once,
                 // the request still send to the current leader
                 send(groupInfo, request, decoder, timeout, callback, 0, getPermit);
@@ -396,7 +396,7 @@ public class RaftClient extends AbstractLifeCircle {
                     case CmdCodes.RAFT_GROUP_NOT_INIT:
                     case CmdCodes.RAFT_GROUP_NOT_FOUND:
                     case CmdCodes.RAFT_GROUP_STOPPED: {
-                        groupInfoManager.updateLeaderFailTime(groupInfo);
+                        groupInfoManager.updateFirstLeaderFailTime(groupInfo);
                         if (request.canRetry() && retry == 0 && status == STATUS_RUNNING) {
                             try {
                                 request.prepareRetry();
@@ -417,7 +417,7 @@ public class RaftClient extends AbstractLifeCircle {
                     case CmdCodes.SYS_ERROR:
                     case CmdCodes.FLOW_CONTROL:
                     case CmdCodes.RAFT_GROUP_ERROR:
-                        groupInfoManager.updateLeaderFailTime(groupInfo);
+                        groupInfoManager.updateFirstLeaderFailTime(groupInfo);
                         break;
                     case CmdCodes.COMMAND_NOT_SUPPORT:
                     case CmdCodes.CLIENT_ERROR:
@@ -425,10 +425,10 @@ public class RaftClient extends AbstractLifeCircle {
                         break;
                     default:
                         log.error("unknown error code: {}", ncEx.getCode());
-                        groupInfoManager.updateLeaderFailTime(groupInfo);
+                        groupInfoManager.updateFirstLeaderFailTime(groupInfo);
                 }
             } else if (ex != null && !isClientRpcError(ex)) {
-                groupInfoManager.updateLeaderFailTime(groupInfo);
+                groupInfoManager.updateFirstLeaderFailTime(groupInfo);
             }
         } catch (Exception wrapperCallbackEx) {
             log.error("raft client callback error", wrapperCallbackEx);

@@ -442,7 +442,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testUpdateLeaderFailTimeDuringFindLeader() throws Exception {
+    public void testUpdateFirstLeaderFailTimeDuringFindLeader() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
@@ -469,10 +469,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
 
         // The request predates the read-server update but still refers to the same leader lookup.
-        manager.updateLeaderFailTime(gi);
+        manager.updateFirstLeaderFailTime(gi);
         GroupInfo updated = client.getGroupInfoManager().getGroup(1);
         assertNotSame(gi, updated);
-        assertNotNull(updated.leaderFailTime);
+        assertNotNull(updated.firstLeaderFailTime);
         assertSame(readServer, updated.readServer);
         assertSame(gi.leaderFuture, updated.leaderFuture);
 
