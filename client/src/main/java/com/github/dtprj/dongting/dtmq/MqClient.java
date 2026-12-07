@@ -26,13 +26,10 @@ import com.github.dtprj.dongting.dtmq.codec.MqSendReq;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NioClientConfig;
-import com.github.dtprj.dongting.raft.GroupInfo;
-import com.github.dtprj.dongting.raft.GroupInfoManagerImpl;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static com.github.dtprj.dongting.codec.DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR;
@@ -96,12 +93,6 @@ public class MqClient extends AbstractLifeCircle {
         if (status != STATUS_RUNNING) {
             throw new IllegalStateException("MqClient is not running");
         }
-    }
-
-    /** Probes group members and caches a server before a replica pull. */
-    public CompletableFuture<GroupInfo> fetchReadServer(int groupId) {
-        checkRunning();
-        return ((GroupInfoManagerImpl) raftClient.getGroupInfoManager()).fetchReadServer(groupId);
     }
 
     /**

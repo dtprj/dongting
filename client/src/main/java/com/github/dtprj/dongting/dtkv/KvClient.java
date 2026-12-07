@@ -28,15 +28,12 @@ import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.ReadPacket;
-import com.github.dtprj.dongting.raft.GroupInfo;
-import com.github.dtprj.dongting.raft.NoSuchGroupException;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -132,14 +129,6 @@ public class KvClient extends AbstractLifeCircle {
         if (getStatus() != STATUS_RUNNING) {
             throw new IllegalStateException("KvClient is not running");
         }
-    }
-
-    /** Probes KV watch status and caches a server before registering watches. */
-    public CompletableFuture<GroupInfo> fetchReadServer(int groupId) {
-        checkStatus();
-        GroupInfo group = raftClient.getGroupInfoManager().getGroup(groupId);
-        return group == null ? DtUtil.failedFuture(new NoSuchGroupException(groupId))
-                : watchManager.findReadServer(group, null);
     }
 
     protected <T> void sendAsync(int groupId, int cmd, KvReq req, FutureCallback<T> c,

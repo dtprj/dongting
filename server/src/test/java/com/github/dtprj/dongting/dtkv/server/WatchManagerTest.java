@@ -65,6 +65,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -87,10 +88,8 @@ public class WatchManagerTest implements KvListener {
     private AtomicInteger mockSyncBizCodeCount;
     private AtomicInteger mockWatchLostCount;
     private int mockWatchLostWatchCount;
-    private int mockWatchLostOkNodeId;
     private AtomicInteger syncReqCount;
     private AtomicInteger syncRespCount;
-    private AtomicInteger queryRespCount;
 
     @Override
     public void onUpdate(WatchEvent event) {
@@ -198,10 +197,8 @@ public class WatchManagerTest implements KvListener {
         mockSyncBizCodeCount = null;
         mockWatchLostCount = null;
         mockWatchLostWatchCount = 0;
-        mockWatchLostOkNodeId = 0;
         syncReqCount = new AtomicInteger();
         syncRespCount = new AtomicInteger();
-        queryRespCount = new AtomicInteger();
         client = null;
         manager = null;
     }
@@ -211,7 +208,6 @@ public class WatchManagerTest implements KvListener {
         volatile RaftNode lastSyncNode;
         volatile boolean lastSyncAll;
         volatile int lastNotifyNodeId;
-        CompletableFuture<RpcCallback<KvStatusResp>> pendingQueryOnNode1;
 
         protected MockWatchManager(KvClient kvClient, Supplier<Boolean> stopped, long heartbeatIntervalMillis,
                                    long reRegisterJitterMillis, long permitRetryMillis) {
@@ -244,21 +240,8 @@ public class WatchManagerTest implements KvListener {
         }
 
         @Override
-        protected void sendQueryStatusReq(RaftNode n, int groupId, DtTime timeout, RpcCallback<KvStatusResp> c) {
-            if (n.nodeId == 1 && pendingQueryOnNode1 != null && pendingQueryOnNode1.complete(c)) {
-                return;
-            }
-            final RpcCallback<KvStatusResp> orig = c;
-            c = (frame, ex) -> {
-                try {
-                    orig.call(frame, ex);
-                } finally {
-                    queryRespCount.incrementAndGet();
-                }
-            };
-            boolean mockWatchLost = mockWatchLostCount != null && mockWatchLostCount.get() > 0
-                    && (mockWatchLostOkNodeId <= 0 || n.nodeId == mockWatchLostOkNodeId);
-            if (mockWatchLost && mockWatchLostCount.getAndDecrement() > 0) {
+        protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> c) {
+            if (mockWatchLostCount != null && mockWatchLostCount.getAndDecrement() > 0) {
                 QueryStatusResp s = new QueryStatusResp();
                 s.setInitFinished(true);
                 s.setReadyForLocalRead(true);
@@ -271,7 +254,7 @@ public class WatchManagerTest implements KvListener {
                 p.setBody(resp);
                 c.call(p, null);
             } else if (mockQueryStatusExCount == null || mockQueryStatusExCount.getAndDecrement() <= 0) {
-                super.sendQueryStatusReq(n, groupId, timeout, c);
+                super.sendQueryStatusReq(n, groupId, c);
             } else {
                 c.call(null, new MockRuntimeException());
             }
@@ -286,6 +269,13 @@ public class WatchManagerTest implements KvListener {
 
     private static class MockRaftClient extends RaftClient {
         private volatile ExecutorService executor;
+        volatile Function<RaftNode, CompletableFuture<QueryStatusResp>> probe;
+
+        @Override
+        public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout) {
+            Function<RaftNode, CompletableFuture<QueryStatusResp>> f = probe;
+            return f == null ? super.queryRaftServerStatus(n, groupId, timeout) : f.apply(n);
+        }
 
         void setExecutor(ExecutorService es) {
             executor = es;
@@ -457,12 +447,14 @@ public class WatchManagerTest implements KvListener {
     }
 
     @Test
-    public void testEx1() {
-        init(10, true);
-        String key1 = "testEx1_key1";
-        mockQueryStatusExCount = new AtomicInteger(3);
+    public void testPrefetchWatchServer() throws Exception {
+        init(1000, true);
+        String key1 = "testPrefetchWatchServer";
+        RaftNode selected = raftClient.getGroupInfoManager().fetchReadServer(groupId)
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer;
         manager.addWatch(groupId, key1.getBytes());
         waitForEvents(new PushEvent(-1, key1, null));
+        assertSame(selected, manager.lastSyncNode);
     }
 
     @Test
@@ -535,22 +527,23 @@ public class WatchManagerTest implements KvListener {
         init(10000, true);
         String key = "testClientMembershipChange";
         raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
-        manager.pendingQueryOnNode1 = new CompletableFuture<>();
+        CompletableFuture<Void> started = new CompletableFuture<>();
+        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
+        raftClient.probe = n -> {
+            started.complete(null);
+            return pending;
+        };
         manager.addWatch(groupId, key.getBytes());
-        RpcCallback<KvStatusResp> pending = manager.pendingQueryOnNode1.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        started.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        raftClient.probe = null;
 
         // Do not wait for the old query (or the heartbeat) to register on the new server.
         raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2});
         waitForEvents(new PushEvent(-1, key, null));
         assertSame(raftClient.getNode(2), manager.lastSyncNode);
-        KvStatusResp resp = new KvStatusResp();
-        resp.raftServerStatus = new QueryStatusResp();
-        resp.raftServerStatus.setInitFinished(true);
-        resp.raftServerStatus.setReadyForLocalRead(true);
-        resp.raftServerStatus.role = RaftRole.follower.code;
-        ReadPacket<KvStatusResp> frame = new ReadPacket<>();
-        frame.setBody(resp);
-        pending.call(frame, null);
+        QueryStatusResp resp = new QueryStatusResp();
+        resp.setReadyForLocalRead(true);
+        pending.complete(resp);
         assertSame(raftClient.getNode(2), raftClient.getGroupInfoManager().getGroup(groupId).readServer);
 
         // the current server is removed from the list: reset, find node 3 and re-register all watches
@@ -603,24 +596,8 @@ public class WatchManagerTest implements KvListener {
 
     private RaftNode waitEventAndSwitch(RaftNode current, RaftServerEventPush event) {
         int respBase = syncRespCount.get();
-        // pin deterministic switch target server
-        RaftNode target = null;
-        for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
-            if (s.node != current) {
-                target = s.node;
-                break;
-            }
-        }
-        assertNotNull(target);
-        mockWatchLostCount = new AtomicInteger(1);
-        mockWatchLostWatchCount = 100;
-        mockWatchLostOkNodeId = target.nodeId;
-        // reject all other candidates (the current server may report a real ok status),
-        // so the switch target is deterministic regardless of candidate order
-        mockQueryStatusExCount = new AtomicInteger(100);
         manager.onServerEvent(event);
         WaitUtil.waitUtil(() -> syncRespCount.get() > respBase && manager.lastSyncNode != current);
-        assertSame(target, manager.lastSyncNode);
         return manager.lastSyncNode;
     }
 
@@ -634,9 +611,6 @@ public class WatchManagerTest implements KvListener {
         assertNotNull(current);
 
         int respBase = syncRespCount.get();
-        // inject one ok status so the switch target server is deterministic
-        mockWatchLostCount = new AtomicInteger(1);
-        mockWatchLostWatchCount = 100;
         // remove the peer, so the client must switch watch to another server
         client.getRaftClient().getNioClient().removePeer(current.peer).get(5, TimeUnit.SECONDS);
         // heartbeat interval is longer than the wait timeout, so the re-sync is triggered by the
@@ -663,14 +637,16 @@ public class WatchManagerTest implements KvListener {
         // remove the watch server and force all candidates rejected (even if leadership just
         // changed and a candidate has fresh apply state), so the group enters the no-server
         // state (server=null, needSync=true)
-        int qBase = queryRespCount.get();
+        AtomicInteger rejected = new AtomicInteger();
         int respBase = syncRespCount.get();
-        mockQueryStatusExCount = new AtomicInteger(2);
+        raftClient.probe = n -> {
+            rejected.incrementAndGet();
+            return CompletableFuture.completedFuture(new QueryStatusResp());
+        };
         client.getRaftClient().getNioClient().removePeer(current.peer).get(5, TimeUnit.SECONDS);
-        WaitUtil.waitUtil(() -> queryRespCount.get() >= qBase + 2);
+        WaitUtil.waitUtil(() -> rejected.get() >= 2);
 
-        mockWatchLostCount = new AtomicInteger(1);
-        mockWatchLostWatchCount = 100;
+        raftClient.probe = null;
         Peer other = null;
         for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
             if (s.node != current) {

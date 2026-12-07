@@ -34,4 +34,7 @@ public interface GroupInfoManager {
      * the future may complete in the io thread or inside the client lock.
      */
     CompletableFuture<GroupInfo> fetchLeader(int groupId);
+
+    /** Probes group members and caches a server ready for local reads. Fails if none is ready. */
+    CompletableFuture<GroupInfo> fetchReadServer(int groupId);
 }

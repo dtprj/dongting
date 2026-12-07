@@ -39,7 +39,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Function;
 
 /**
  * Manages the client's groups and finds leaders and read servers.
@@ -143,7 +142,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             client.fireGroupChanged(groupId);
         }
         if (gi.leaderFuture != null) {
-            findLeader(gi, orderedCandidates(gi, false));
+            findLeader(gi, orderedCandidates(gi, false).iterator());
             finishOldGroupFutureIfNecessary(gi, oldGroupInfo);
         }
     }
@@ -185,6 +184,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         return age >= 0 && age < GroupInfo.READ_SERVER_TTL_MILLIS ? node : null;
     }
 
+    @Override
     public CompletableFuture<GroupInfo> fetchReadServer(int groupId) {
         client.checkStatus();
         GroupInfo group = groups.get(groupId);
@@ -196,16 +196,12 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
     public CompletableFuture<GroupInfo> fetchReadServer(GroupInfo group, DtTime deadline) {
         CompletableFuture<GroupInfo> lookup;
-        lock.lock();
-        try {
+        synchronized (readLookups) {
             lookup = readLookups.get(group.servers);
             if (lookup == null || lookup.isDone()) {
-                lookup = findReadServer(group, null, n -> client.queryRaftServerStatus(n, group.groupId,
-                        client.createProbeTimeout()));
+                lookup = findReadServer(group, null);
                 cachePendingLookup(group, lookup);
             }
-        } finally {
-            lock.unlock();
         }
         return deadline == null ? RaftClient.copyLookup(lookup) : client.awaitLookup(lookup, deadline,
                 () -> new NetTimeoutException("timeout selecting read replica for group " + group.groupId));
@@ -214,11 +210,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     private void cachePendingLookup(GroupInfo group, CompletableFuture<GroupInfo> lookup) {
         readLookups.put(group.servers, lookup);
         lookup.whenComplete((v, ex) -> {
-            lock.lock();
-            try {
+            synchronized (readLookups) {
                 readLookups.remove(group.servers, lookup);
-            } finally {
-                lock.unlock();
             }
         });
     }
@@ -227,8 +220,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
      * Records the failed node, if any, then probes for and caches a node ready for local reads.
      * The future fails if the server list changes or no node is ready.
      */
-    public CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed,
-                                                       Function<RaftNode, CompletableFuture<QueryStatusResp>> query) {
+    public CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed) {
         CompletableFuture<GroupInfo> result = new CompletableFuture<>();
         // Watch callers hold their own lock; take the raft lock only after dispatch.
         client.executeInBizExecutor(() -> {
@@ -236,7 +228,21 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 if (failed != null) {
                     markReadServerFailed(group, failed);
                 }
-                findReadServerCandidates(group, query, result);
+                List<Server> candidates;
+                lock.lock();
+                try {
+                    GroupInfo current = groups.get(group.groupId);
+                    candidates = current == null || current.servers != group.servers
+                            ? Collections.emptyList() : orderedCandidates(current, true);
+                    if (failed != null) {
+                        // If every watch server failed recently, wait for the next heartbeat or reconnect.
+                        long now = System.currentTimeMillis();
+                        candidates.removeIf(s -> s.node == failed || recentFailure(s, now) != 0);
+                    }
+                } finally {
+                    lock.unlock();
+                }
+                probeReadServer(group, candidates.iterator(), result);
             } catch (Throwable e) {
                 log.error("find read server failed, groupId={}", group.groupId, e);
                 result.completeExceptionally(e);
@@ -245,28 +251,16 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         return result;
     }
 
-    private void findReadServerCandidates(GroupInfo gi, Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
-                                          CompletableFuture<GroupInfo> result) {
-        Iterator<Server> candidates;
-        lock.lock();
-        try {
-            GroupInfo current = groups.get(gi.groupId);
-            candidates = current == null || current.servers != gi.servers
-                    ? Collections.emptyIterator() : orderedCandidates(current, true);
-        } finally {
-            lock.unlock();
-        }
-        probeReadServer(gi, candidates, query, result);
+    private static long recentFailure(Server server, long now) {
+        long age = now - server.lastFailureMillis;
+        return age >= 0 && age < 60_000 ? server.lastFailureMillis : 0;
     }
 
-    private Iterator<Server> orderedCandidates(GroupInfo gi, boolean forRead) {
+    private List<Server> orderedCandidates(GroupInfo gi, boolean forRead) {
         List<Server> candidates = new ArrayList<>(gi.servers);
         Collections.shuffle(candidates);
         long now = System.currentTimeMillis();
-        Comparator<Server> order = Comparator.comparingLong(s -> {
-            long age = now - s.lastFailureMillis;
-            return age >= 0 && age < 60_000 ? s.lastFailureMillis : 0;
-        });
+        Comparator<Server> order = Comparator.comparingLong(s -> recentFailure(s, now));
         order = order.thenComparingInt(s -> s.node.peer.status == PeerStatus.connected ? 0 : 1)
                 .thenComparingInt(s -> s.node.peer.connectRetryCount);
         if (forRead) {
@@ -274,11 +268,10 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     .thenComparingInt(s -> s.node == gi.readServer ? 0 : 1);
         }
         candidates.sort(order);
-        return candidates.iterator();
+        return candidates;
     }
 
     private void probeReadServer(GroupInfo gi, Iterator<Server> candidates,
-                                 Function<RaftNode, CompletableFuture<QueryStatusResp>> query,
                                  CompletableFuture<GroupInfo> result) {
         GroupInfo current = groups.get(gi.groupId);
         if (!candidates.hasNext() || current == null || current.servers != gi.servers) {
@@ -290,7 +283,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         CompletableFuture<QueryStatusResp> f;
         try {
             // NioClient waits for a connection within the status RPC deadline.
-            f = query.apply(node);
+            f = client.queryRaftServerStatus(node, gi.groupId, client.createProbeTimeout());
         } catch (Exception e) {
             f = DtUtil.failedFuture(e);
         }
@@ -324,7 +317,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     } else {
                         log.info("read server {} for group {} status unavailable", node, gi.groupId);
                     }
-                    probeReadServer(gi, candidates, query, result);
+                    probeReadServer(gi, candidates, result);
                 }
             } catch (Throwable e) {
                 log.error("find read server failed, groupId={}", gi.groupId, e);
@@ -503,7 +496,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             }
             GroupInfo newGroupInfo = replaceGroupInfo(gi, gi.startFindLeader());
             log.info("try find leader for group {}", groupId);
-            findLeader(newGroupInfo, orderedCandidates(newGroupInfo, false));
+            findLeader(newGroupInfo, orderedCandidates(newGroupInfo, false).iterator());
             return newGroupInfo.leaderFuture;
         } finally {
             lock.unlock();

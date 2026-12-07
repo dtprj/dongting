@@ -17,7 +17,6 @@ package com.github.dtprj.dongting.dtkv;
 
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.ByteArray;
-import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -638,11 +637,13 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             }
             if (gw.server != null) {
                 gw.busy = false;
+                gw.needCheckServer = false;
                 syncGroupInLock(gw);
                 return;
             }
         }
-        CompletableFuture<GroupInfo> f = findReadServer(gi, failed);
+        CompletableFuture<GroupInfo> f = failed == null ? groupInfoManager.fetchReadServer(gi, null)
+                : groupInfoManager.findReadServer(gi, failed);
         // the future may already be complete, Async keeps the callback off the caller's lock
         f.whenCompleteAsync((selected, ex) -> {
             lock.lock();
@@ -672,19 +673,9 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         }, raftClient::executeInBizExecutor);
     }
 
-    CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed) {
-        return groupInfoManager.findReadServer(group, failed, n -> queryReadServerStatus(n, group.groupId));
-    }
-
-    private CompletableFuture<QueryStatusResp> queryReadServerStatus(RaftNode n, int groupId) {
-        CompletableFuture<KvStatusResp> f = new CompletableFuture<>();
-        sendQueryStatusReq(n, groupId, raftClient.createProbeTimeout(), RpcCallback.fromUnwrapFuture(f));
-        return f.thenApply(resp -> resp == null || resp.watchCount < 0 ? null : resp.raftServerStatus);
-    }
-
     private void checkWatchStatus(GroupWatches gw) {
         int generation = gw.generation;
-        sendQueryStatusReq(gw.server, gw.groupId, raftClient.createDefaultTimeout(), defer((frame, ex) -> {
+        sendQueryStatusReq(gw.server, gw.groupId, defer((frame, ex) -> {
             lock.lock();
             try {
                 if (gw.busy && serversChanged(gw)) {
@@ -746,11 +737,11 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         }));
     }
 
-    protected void sendQueryStatusReq(RaftNode n, int groupId, DtTime timeout, RpcCallback<KvStatusResp> rpcCallback) {
+    protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> rpcCallback) {
         PbIntWritePacket p = new PbIntWritePacket(Commands.DTKV_QUERY_STATUS, groupId);
         p.acquirePermitNoWait = true;
         DecoderCallbackCreator<KvStatusResp> d = ctx -> ctx.toDecoderCallback(new KvStatusResp());
-        raftClient.getNioClient().sendRequest(n.peer, p, d, timeout, rpcCallback);
+        raftClient.getNioClient().sendRequest(n.peer, p, d, raftClient.createDefaultTimeout(), rpcCallback);
     }
 
     protected WritePacket processNotify(WatchNotifyReq req) {

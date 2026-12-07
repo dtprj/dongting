@@ -65,7 +65,9 @@ class TestRaftClient extends RaftClient {
             return resp;
         }
         // Default: return leaderId=2
-        return CompletableFuture.completedFuture(RaftClientTestBase.createStatusResp(groupId, 2));
+        QueryStatusResp ready = RaftClientTestBase.createStatusResp(groupId, 2);
+        ready.setReadyForLocalRead(true);
+        return CompletableFuture.completedFuture(ready);
     }
 
     @Override

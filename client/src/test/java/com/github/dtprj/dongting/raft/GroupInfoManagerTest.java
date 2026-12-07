@@ -485,17 +485,20 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfoManagerImpl manager = client.groupInfoManager;
         manager.markReadServerFailed(group, client.getNode(1));
 
-        QueryStatusResp ready = createStatusResp(1, 2);
-        ready.setReadyForLocalRead(true);
         RaftNode leader = client.getNode(2);
-        assertSame(leader, manager.findReadServer(group, client.getNode(3), n -> CompletableFuture.completedFuture(ready))
+        assertSame(leader, manager.findReadServer(group, client.getNode(3))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
         GroupInfo cached = manager.getGroup(1);
         cached.readServerRefreshMillis = System.currentTimeMillis() - GroupInfo.READ_SERVER_TTL_MILLIS;
         assertNull(manager.getCachedReadServer(cached));
         manager.refreshReadServer(1, leader);
         assertSame(leader, manager.getCachedReadServer(cached));
-        assertNotSame(leader, manager.findReadServer(manager.getGroup(2), null, n -> CompletableFuture.completedFuture(ready))
+        int queries = client.queryCount;
+        assertThrows(ExecutionException.class, () -> manager.findReadServer(group, leader)
+                .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertEquals(queries, client.queryCount);
+        assertNotNull(manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
+        assertNotSame(leader, manager.fetchReadServer(2)
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
     }
 
@@ -517,13 +520,15 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         status.role = RaftRole.follower.code;
         status.setGroupReady(false);
         status.setReadyForLocalRead(true);
+        client.queryResponses.add(CompletableFuture.completedFuture(status));
+        client.queryResponses.add(CompletableFuture.completedFuture(status));
         GroupInfoManagerImpl manager = client.groupInfoManager;
-        RaftNode readServer = manager.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
+        RaftNode readServer = manager.fetchReadServer(1)
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer;
         assertNotNull(readServer);
         assertNull(gi.readServer);
         assertSame(readServer, client.getGroupInfoManager().getGroup(1).readServer);
-        assertSame(readServer, manager.findReadServer(gi, null, n -> CompletableFuture.completedFuture(status))
+        assertSame(readServer, manager.fetchReadServer(1)
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
 
         // The request predates the read-server update but still refers to the same leader lookup.
