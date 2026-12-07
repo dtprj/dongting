@@ -101,7 +101,7 @@ public class MqClient extends AbstractLifeCircle {
     /** Probes group members and caches a server before a replica pull. */
     public CompletableFuture<GroupInfo> fetchReadServer(int groupId) {
         checkRunning();
-        return ((GroupInfoManagerImpl) raftClient.getGroupInfoManager()).fetchMqReadServer(groupId);
+        return ((GroupInfoManagerImpl) raftClient.getGroupInfoManager()).fetchReadServer(groupId);
     }
 
     /**

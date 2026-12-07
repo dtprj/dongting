@@ -106,7 +106,7 @@ final class ReplicaPull {
             send(group, cached, req, timeout, callback, false);
             return;
         }
-        groupInfoManager.fetchMqReadServer(group, timeout).whenComplete((selected, ex) -> {
+        groupInfoManager.fetchReadServer(group, timeout).whenComplete((selected, ex) -> {
             GroupInfo current = groupInfoManager.getGroup(req.groupId);
             if (client.getStatus() != MqClient.STATUS_RUNNING) {
                 callback.call(null, new NetException("MqClient is not running"));

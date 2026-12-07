@@ -219,7 +219,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     if (gw.server != null && gw.server.peer == peer) {
                         log.info("server disconnected, re-register watches, groupId={}, remote={}",
                                 gw.groupId, peer.endPoint);
-                        findWatchServer(gw);
+                        findWatchServerInLock(gw);
                     }
                 }
             } catch (Throwable e) {
@@ -256,7 +256,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     }
                     log.info("server event received, re-register watches, groupId={}, eventType={}, nodeId={}, remote={}",
                             gw.groupId, ev.eventType, ev.nodeId, gw.server.peer.endPoint);
-                    findWatchServer(gw);
+                    findWatchServerInLock(gw);
                 }
             } catch (Throwable e) {
                 log.error("re-register watches after server event failed", e);
@@ -412,7 +412,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 return;
             }
             if (gw.server == null || gw.server.peer.status != PeerStatus.connected) {
-                findWatchServer(gw);
+                findWatchServerInLock(gw);
             } else if (gw.needCheckServer) {
                 // periodic query (ping), ensure server status and prevent server remove idle client
                 gw.busy = true;
@@ -537,13 +537,13 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                         gw.busy = false;
                         return;
                     }
-                    findWatchServer(gw);
+                    findWatchServerInLock(gw);
                     return;
                 } else if (frame.bizCode == KvCodes.INSTALL_SNAPSHOT) {
                     // transient failure, re-register on another server
                     log.warn("sync watches failed, groupId={}, remote={}, bizCode={}",
                             gw.groupId, server.peer.endPoint, KvCodes.toStr(frame.bizCode));
-                    findWatchServer(gw);
+                    findWatchServerInLock(gw);
                     return;
                 } else if (frame.bizCode != KvCodes.SUCCESS) {
                     // persistent error: no immediate retry, the heartbeat count check retries slowly
@@ -615,7 +615,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.watches.clear();
     }
 
-    private void findWatchServer(GroupWatches gw) {
+    private void findWatchServerInLock(GroupWatches gw) {
         GroupInfo gi = gw.group;
         // A non-null server is the one that just failed.
         RaftNode failed = gw.server;
@@ -706,12 +706,12 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     if (RaftClient.isClientRpcError(ex)) {
                         return;
                     }
-                    findWatchServer(gw);
+                    findWatchServerInLock(gw);
                     return;
                 } else if (s == null || resp.watchCount < 0) {
                     log.warn("watch server unavailable, groupId={}, nodeId={}, watchCount={}",
                             gw.groupId, server.nodeId, resp == null ? null : resp.watchCount);
-                    findWatchServer(gw);
+                    findWatchServerInLock(gw);
                     return;
                 } else if (!s.isReadyForLocalRead()) {
                     // usually transient: replaying, installing snapshot, or the group is stopping
@@ -721,7 +721,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                             gw.groupId, server.nodeId, s.isShouldStop(), s.isFatalError(), s.isFinished(),
                             s.isInstallSnapshot(), s.role, s.isInitFinished(), s.isInitFailed(),
                             s.lastApplyTimeToNowMillis, s.applyLagMillis);
-                    findWatchServer(gw);
+                    findWatchServerInLock(gw);
                     return;
                 } else {
                     groupInfoManager.refreshReadServer(gw.groupId, server);

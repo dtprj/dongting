@@ -437,7 +437,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         assertSame(client.getNode(2), manager.getGroup(1).leader);
-        GroupInfo selected = manager.fetchMqReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        GroupInfo selected = manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertNotNull(selected.readServer);
         for (GroupInfo.Server server : selected.servers) {
             assertEquals(0, server.lastFailureMillis);
@@ -445,7 +445,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         NetPermitException noPermit = new NetPermitException("no permit");
         client.queryResponses.add(CompletableFuture.failedFuture(noPermit));
         assertSame(noPermit, assertThrows(ExecutionException.class,
-                () -> manager.fetchMqReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+                () -> manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
         assertEquals(5, client.queryCount);
     }
 
@@ -463,11 +463,11 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         setupGroupWithLeader();
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
-        CompletableFuture<GroupInfo> fetch = manager.fetchMqReadServer(1);
-        CompletableFuture<GroupInfo> waiter = manager.fetchMqReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
+        CompletableFuture<GroupInfo> fetch = manager.fetchReadServer(1);
+        CompletableFuture<GroupInfo> waiter = manager.fetchReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
         assertInstanceOf(NetTimeoutException.class,
                 assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
-        manager.fetchMqReadServer(1).cancel(false);
+        manager.fetchReadServer(1).cancel(false);
         pending.complete(status);
         GroupInfo selected = fetch.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertEquals(2, client.queryCount);

@@ -185,16 +185,16 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         return age >= 0 && age < GroupInfo.READ_SERVER_TTL_MILLIS ? node : null;
     }
 
-    public CompletableFuture<GroupInfo> fetchMqReadServer(int groupId) {
+    public CompletableFuture<GroupInfo> fetchReadServer(int groupId) {
         client.checkStatus();
         GroupInfo group = groups.get(groupId);
         if (group == null) {
             return DtUtil.failedFuture(new NoSuchGroupException(groupId));
         }
-        return fetchMqReadServer(group, null);
+        return fetchReadServer(group, null);
     }
 
-    public CompletableFuture<GroupInfo> fetchMqReadServer(GroupInfo group, DtTime deadline) {
+    public CompletableFuture<GroupInfo> fetchReadServer(GroupInfo group, DtTime deadline) {
         CompletableFuture<GroupInfo> lookup;
         lock.lock();
         try {
