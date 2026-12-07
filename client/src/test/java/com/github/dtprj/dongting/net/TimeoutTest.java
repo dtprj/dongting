@@ -195,7 +195,7 @@ public class TimeoutTest {
                 f1.get(5, TimeUnit.SECONDS);
                 fail();
             } catch (ExecutionException e) {
-                assertEquals(NetTimeoutException.class, e.getCause().getClass());
+                assertInstanceOf(NetTimeoutBeforeSendException.class, e.getCause());
                 assertTrue(e.getCause().getMessage().contains("timeout before send"), e.getCause().getMessage());
             }
         }

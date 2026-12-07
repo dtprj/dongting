@@ -309,13 +309,6 @@ public class NioClient extends NioNet implements ChannelListener {
         return worker.connect(peer, new DtTime(config.connectTimeoutMillis, TimeUnit.MILLISECONDS));
     }
 
-    /** Limits a new connection attempt; an attempt already in progress keeps its deadline. */
-    public CompletableFuture<Void> connect(Peer peer, DtTime deadline) {
-        checkOwner(peer);
-        DtTime connectTimeout = new DtTime(config.connectTimeoutMillis, TimeUnit.MILLISECONDS);
-        return worker.connect(peer, deadline.compareTo(connectTimeout) < 0 ? deadline : connectTimeout);
-    }
-
     public CompletableFuture<Void> disconnect(Peer peer) {
         checkOwner(peer);
         return worker.disconnect(peer);

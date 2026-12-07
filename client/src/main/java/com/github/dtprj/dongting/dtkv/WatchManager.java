@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.dtkv;
 
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.ByteArray;
+import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -677,13 +678,13 @@ public class WatchManager implements ChannelListener, ServerEventListener {
 
     private CompletableFuture<QueryStatusResp> queryReadServerStatus(RaftNode n, int groupId) {
         CompletableFuture<KvStatusResp> f = new CompletableFuture<>();
-        sendQueryStatusReq(n, groupId, RpcCallback.fromUnwrapFuture(f));
+        sendQueryStatusReq(n, groupId, raftClient.createProbeTimeout(), RpcCallback.fromUnwrapFuture(f));
         return f.thenApply(resp -> resp == null || resp.watchCount < 0 ? null : resp.raftServerStatus);
     }
 
     private void checkWatchStatus(GroupWatches gw) {
         int generation = gw.generation;
-        sendQueryStatusReq(gw.server, gw.groupId, defer((frame, ex) -> {
+        sendQueryStatusReq(gw.server, gw.groupId, raftClient.createDefaultTimeout(), defer((frame, ex) -> {
             lock.lock();
             try {
                 if (gw.busy && serversChanged(gw)) {
@@ -745,11 +746,11 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         }));
     }
 
-    protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> rpcCallback) {
+    protected void sendQueryStatusReq(RaftNode n, int groupId, DtTime timeout, RpcCallback<KvStatusResp> rpcCallback) {
         PbIntWritePacket p = new PbIntWritePacket(Commands.DTKV_QUERY_STATUS, groupId);
         p.acquirePermitNoWait = true;
         DecoderCallbackCreator<KvStatusResp> d = ctx -> ctx.toDecoderCallback(new KvStatusResp());
-        raftClient.getNioClient().sendRequest(n.peer, p, d, raftClient.createProbeTimeout(), rpcCallback);
+        raftClient.getNioClient().sendRequest(n.peer, p, d, timeout, rpcCallback);
     }
 
     protected WritePacket processNotify(WatchNotifyReq req) {

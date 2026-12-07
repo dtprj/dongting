@@ -106,7 +106,8 @@ class IoWorkerQueue {
                 peer.addToWaitConnectList(pir);
                 if (peer.status == PeerStatus.not_connect) {
                     CompletableFuture<Void> f = new CompletableFuture<>();
-                    worker.doConnect(f, peer, new DtTime(10, TimeUnit.SECONDS), false);
+                    DtTime deadline = new DtTime(peer.owner.getConfig().connectTimeoutMillis, TimeUnit.MILLISECONDS);
+                    worker.doConnect(f, peer, deadline, false);
                 }
             }
         } else {

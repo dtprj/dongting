@@ -17,6 +17,8 @@ package com.github.dtprj.dongting.raft;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NetPermitException;
+import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.test.Tick;
 import org.junit.jupiter.api.Test;
@@ -416,6 +418,34 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         pending1.complete(resp);
 
         assertTrue(f.isDone());
+    }
+
+    @Test
+    public void testProbeTimeoutBeforeSendTriesNextCandidate() throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        QueryStatusResp ready = createStatusResp(1, 2);
+        ready.setReadyForLocalRead(true);
+        CompletableFuture<QueryStatusResp> expired = CompletableFuture.failedFuture(new NetTimeoutBeforeSendException("expired"));
+        client.queryResponses.add(expired);
+        client.queryResponses.add(CompletableFuture.completedFuture(ready));
+        client.queryResponses.add(expired);
+        client.queryResponses.add(CompletableFuture.completedFuture(ready));
+        setupGroupWithLeader();
+
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        assertSame(client.getNode(2), manager.getGroup(1).leader);
+        GroupInfo selected = manager.fetchMqReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertNotNull(selected.readServer);
+        for (GroupInfo.Server server : selected.servers) {
+            assertEquals(0, server.lastFailureMillis);
+        }
+        NetPermitException noPermit = new NetPermitException("no permit");
+        client.queryResponses.add(CompletableFuture.failedFuture(noPermit));
+        assertSame(noPermit, assertThrows(ExecutionException.class,
+                () -> manager.fetchMqReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+        assertEquals(5, client.queryCount);
     }
 
     @Test

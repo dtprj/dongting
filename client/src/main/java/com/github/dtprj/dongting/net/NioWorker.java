@@ -217,7 +217,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                     // clean by request timeout
                     ((NioClient) owner).cleanWaitConnectReq(wd -> {
                         if (wd.timeout.isTimeout(timestamp)) {
-                            return new NetTimeoutException("wait connect timeout");
+                            return new NetTimeoutBeforeSendException("wait connect timeout");
                         }
                         return null;
                     });

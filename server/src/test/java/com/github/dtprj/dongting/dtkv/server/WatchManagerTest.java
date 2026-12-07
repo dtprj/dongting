@@ -244,7 +244,7 @@ public class WatchManagerTest implements KvListener {
         }
 
         @Override
-        protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> c) {
+        protected void sendQueryStatusReq(RaftNode n, int groupId, DtTime timeout, RpcCallback<KvStatusResp> c) {
             if (n.nodeId == 1 && pendingQueryOnNode1 != null && pendingQueryOnNode1.complete(c)) {
                 return;
             }
@@ -271,7 +271,7 @@ public class WatchManagerTest implements KvListener {
                 p.setBody(resp);
                 c.call(p, null);
             } else if (mockQueryStatusExCount == null || mockQueryStatusExCount.getAndDecrement() <= 0) {
-                super.sendQueryStatusReq(n, groupId, c);
+                super.sendQueryStatusReq(n, groupId, timeout, c);
             } else {
                 c.call(null, new MockRuntimeException());
             }

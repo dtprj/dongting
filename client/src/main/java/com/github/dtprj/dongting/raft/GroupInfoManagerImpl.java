@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.raft.GroupInfo.Server;
@@ -117,7 +118,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
         for (RaftNode n : managedServers) {
             if (n.peer.status == PeerStatus.not_connect) {
-                nioClient.connect(n.peer, client.createProbeTimeout());
+                nioClient.connect(n.peer);
             }
         }
 
@@ -301,10 +302,15 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     } else {
                         result.complete(selected);
                     }
-                } else if (ex != null && RaftClient.isClientRpcError(DtUtil.rootCause(ex))) {
-                    result.completeExceptionally(DtUtil.rootCause(ex));
                 } else {
-                    updateReadServer(gi, server, false);
+                    Throwable cause = ex == null ? null : DtUtil.rootCause(ex);
+                    if (!(cause instanceof NetTimeoutBeforeSendException)) {
+                        if (RaftClient.isClientRpcError(cause)) {
+                            result.completeExceptionally(cause);
+                            return;
+                        }
+                        updateReadServer(gi, server, false);
+                    }
                     if (ex != null) {
                         log.warn("query read server {} for group {} failed: {}", node, gi.groupId, ex.toString());
                     } else if (resp != null) {
@@ -531,10 +537,13 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             }
             RaftNode node = server.node;
             if (ex != null) {
-                if (cancelFindOnClientError(gi, ex)) {
-                    return;
+                Throwable cause = DtUtil.rootCause(ex);
+                if (!(cause instanceof NetTimeoutBeforeSendException)) {
+                    if (cancelFindOnClientError(gi, cause)) {
+                        return;
+                    }
+                    server.lastFailureMillis = System.currentTimeMillis();
                 }
-                server.lastFailureMillis = System.currentTimeMillis();
                 log.warn("query leader from {} fail: {}", node, ex.toString());
                 findLeader(gi, it);
             } else {
@@ -560,9 +569,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                             replaceGroupInfo(gi, gi.withLeader(leader));
                         } else {
                             try {
-                                DtTime deadline = client.createProbeTimeout();
-                                client.awaitLookup(nioClient.connect(leader.peer, deadline), deadline,
-                                        "timeout connecting to leader " + leader.nodeId)
+                                nioClient.connect(leader.peer)
                                         .whenComplete((v, e) -> connectToLeaderCallback(gi, leader, e));
                             } catch (Exception e) {
                                 log.error("connect to leader error", e);
@@ -587,7 +594,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 return;
             }
             if (e != null) {
-                if (cancelFindOnClientError(gi, e)) {
+                if (cancelFindOnClientError(gi, DtUtil.rootCause(e))) {
                     return;
                 }
                 gi.server(leader).lastFailureMillis = System.currentTimeMillis();
@@ -606,8 +613,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
     }
 
-    private boolean cancelFindOnClientError(GroupInfo gi, Throwable ex) {
-        Throwable cause = DtUtil.rootCause(ex);
+    private boolean cancelFindOnClientError(GroupInfo gi, Throwable cause) {
         if (!RaftClient.isClientRpcError(cause)) {
             return false;
         }
