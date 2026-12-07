@@ -199,21 +199,18 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         synchronized (readLookups) {
             lookup = readLookups.get(group.servers);
             if (lookup == null || lookup.isDone()) {
-                lookup = findReadServer(group, null);
-                cachePendingLookup(group, lookup);
+                CompletableFuture<GroupInfo> newLookup = findReadServer(group, null);
+                readLookups.put(group.servers, newLookup);
+                newLookup.whenComplete((v, ex) -> {
+                    synchronized (readLookups) {
+                        readLookups.remove(group.servers, newLookup);
+                    }
+                });
+                lookup = newLookup;
             }
         }
         return deadline == null ? RaftClient.copyLookup(lookup) : client.awaitLookup(lookup, deadline,
                 () -> new NetTimeoutException("timeout selecting read replica for group " + group.groupId));
-    }
-
-    private void cachePendingLookup(GroupInfo group, CompletableFuture<GroupInfo> lookup) {
-        readLookups.put(group.servers, lookup);
-        lookup.whenComplete((v, ex) -> {
-            synchronized (readLookups) {
-                readLookups.remove(group.servers, lookup);
-            }
-        });
     }
 
     /**
