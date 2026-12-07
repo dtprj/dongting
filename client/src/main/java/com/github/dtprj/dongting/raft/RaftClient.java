@@ -58,7 +58,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static java.util.Objects.requireNonNull;
 
@@ -317,7 +317,9 @@ public class RaftClient extends AbstractLifeCircle {
         } else {
             leaderFuture = groupInfo.leaderFuture;
         }
-        awaitLookup(leaderFuture, timeout, "timeout finding leader for group " + groupId).whenComplete((gi, ex) -> {
+        CompletableFuture<GroupInfo> waiter = awaitLookup(leaderFuture, timeout,
+                () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
+        waiter.whenComplete((gi, ex) -> {
             if (ex != null) {
                 if (getPermit) {
                     nioClient.releasePermit(request);
@@ -505,22 +507,35 @@ public class RaftClient extends AbstractLifeCircle {
         return new DtTime(Math.min(config.rpcTimeoutMillis, config.probeTimeoutMillis), TimeUnit.MILLISECONDS);
     }
 
-    <T> CompletableFuture<T> awaitLookup(CompletableFuture<T> lookup, DtTime callerDeadline, String timeoutMessage) {
+    static <T> CompletableFuture<T> copyLookup(CompletableFuture<T> lookup) {
+        CompletableFuture<T> copy = new CompletableFuture<>();
+        lookup.whenComplete((v, ex) -> {
+            if (ex == null) {
+                copy.complete(v);
+            } else {
+                copy.completeExceptionally(ex);
+            }
+        });
+        return copy;
+    }
+
+    <T> CompletableFuture<T> awaitLookup(CompletableFuture<T> lookup, DtTime callerDeadline,
+                                         Supplier<? extends RuntimeException> timeoutException) {
         if (callerDeadline.isTimeout()) {
-            return DtUtil.failedFuture(new RaftTimeoutException(timeoutMessage));
+            return DtUtil.failedFuture(timeoutException.get());
         } else if (lookup.isDone()) {
-            return lookup.thenApply(Function.identity());
+            return copyLookup(lookup);
         }
         DtTime probeDeadline = createProbeTimeout();
         DtTime deadline = probeDeadline.compareTo(callerDeadline) < 0 ? probeDeadline : callerDeadline;
         CompletableFuture<T> result = new CompletableFuture<>();
         ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> executeInBizExecutor(
-                () -> result.completeExceptionally(new RaftTimeoutException(timeoutMessage))),
+                () -> result.completeExceptionally(timeoutException.get())),
                 deadline.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         lookup.whenComplete((v, ex) -> {
             timer.cancel(false);
             if (deadline.isTimeout()) {
-                result.completeExceptionally(new RaftTimeoutException(timeoutMessage));
+                result.completeExceptionally(timeoutException.get());
             } else if (ex == null) {
                 result.complete(v);
             } else {

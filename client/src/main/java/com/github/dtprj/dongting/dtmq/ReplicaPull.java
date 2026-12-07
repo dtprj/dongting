@@ -62,6 +62,9 @@ final class ReplicaPull {
         } catch (TimeoutException e) {
             throw new NetTimeoutException("timeout pulling from group " + req.groupId, e);
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof NetTimeoutException) {
+                throw (NetTimeoutException) e.getCause();
+            }
             if (DtUtil.rootCause(e) instanceof InterruptedException) {
                 DtUtil.restoreInterruptStatus();
             }

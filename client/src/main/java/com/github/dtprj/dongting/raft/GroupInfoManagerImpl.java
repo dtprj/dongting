@@ -21,6 +21,7 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
+import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.raft.GroupInfo.Server;
@@ -206,8 +207,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         } finally {
             lock.unlock();
         }
-        return deadline == null ? lookup.thenApply(Function.identity())
-                : client.awaitLookup(lookup, deadline, "timeout selecting read replica for group " + group.groupId);
+        return deadline == null ? RaftClient.copyLookup(lookup) : client.awaitLookup(lookup, deadline,
+                () -> new NetTimeoutException("timeout selecting read replica for group " + group.groupId));
     }
 
     private void cachePendingLookup(GroupInfo group, CompletableFuture<GroupInfo> lookup) {
@@ -478,7 +479,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     public CompletableFuture<GroupInfo> fetchLeader(int groupId) {
         client.checkStatus();
         // Keep cancellation or completion by the caller off the shared leader future.
-        return updateLeaderInfo(groupId, true).thenApply(Function.identity());
+        return RaftClient.copyLookup(updateLeaderInfo(groupId, true));
     }
 
     CompletableFuture<GroupInfo> updateLeaderInfo(Integer groupId, boolean force) {

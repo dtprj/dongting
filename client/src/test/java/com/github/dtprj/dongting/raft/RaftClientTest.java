@@ -292,6 +292,20 @@ public class RaftClientTest extends RaftClientTestBase {
     }
 
     @Test
+    public void testLookupFailureBeforeAndAfterWait() {
+        client = new TestRaftClient();
+        client.start();
+        CompletableFuture<GroupInfo> lookup = new CompletableFuture<>();
+        DtTime timeout = client.createDefaultTimeout();
+        CompletableFuture<GroupInfo> pending = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
+        RaftException failure = new RaftException("lookup failed");
+        lookup.completeExceptionally(failure);
+        CompletableFuture<GroupInfo> done = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
+        assertSame(failure, pending.handle((v, ex) -> ex).join());
+        assertSame(failure, done.handle((v, ex) -> ex).join());
+    }
+
+    @Test
     public void testSendRequestNoLeaderUpdateFirst() {
         client = new TestRaftClient();
         client.start();

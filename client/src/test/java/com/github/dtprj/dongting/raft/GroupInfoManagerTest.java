@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
+import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.test.Tick;
 import org.junit.jupiter.api.Test;
@@ -464,7 +465,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfoManagerImpl manager = client.groupInfoManager;
         CompletableFuture<GroupInfo> fetch = manager.fetchMqReadServer(1);
         CompletableFuture<GroupInfo> waiter = manager.fetchMqReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
-        assertInstanceOf(RaftTimeoutException.class,
+        assertInstanceOf(NetTimeoutException.class,
                 assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
         manager.fetchMqReadServer(1).cancel(false);
         pending.complete(status);
