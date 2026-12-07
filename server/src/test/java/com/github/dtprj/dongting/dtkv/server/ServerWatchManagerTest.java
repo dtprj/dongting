@@ -833,6 +833,16 @@ public class ServerWatchManagerTest {
         assertNotNull(manager.activeQueueHead);
     }
 
+    @Test
+    public void testSyncKeepsAlive() {
+        manager.sync(kv, dtc1, false, keys("key1"), new long[]{0});
+
+        TestUtil.plus1Hour(ts);
+        manager.sync(kv, dtc1, false, keys("key1"), new long[]{0});
+
+        manager.cleanTimeoutChannel(TimeUnit.MINUTES.toNanos(30));
+        assertNotNull(manager.activeQueueHead);
+    }
 
     private void put(String key, String value) {
         kv.opContext.init(DtKV.BIZ_TYPE_PUT ,selfUuid, 0, ts.nanoTime, ts.nanoTime);

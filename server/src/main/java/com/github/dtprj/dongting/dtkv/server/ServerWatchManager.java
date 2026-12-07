@@ -131,6 +131,12 @@ abstract class ServerWatchManager {
         ci.next = null;
     }
 
+    // active queue must be ordered by lastActiveNanos, cleanTimeoutChannel relies on it
+    private void touch(ChannelInfo ci) {
+        ci.lastActiveNanos = ts.nanoTime;
+        addOrUpdateActiveQueue(ci);
+    }
+
     void removeFromActiveQueue(ChannelInfo ci) {
         if (ci.prev == null && ci.next == null && activeQueueHead != ci) {
             // not in the queue
@@ -444,7 +450,7 @@ abstract class ServerWatchManager {
                     return;
                 }
                 ci.failCount = 0;
-                ci.lastActiveNanos = ts.nanoTime;
+                touch(ci);
                 if (ci.watches.isEmpty()) {
                     removeByChannel(ci.channel);
                 } else if (fireNext) {
@@ -500,7 +506,7 @@ abstract class ServerWatchManager {
             ci = new ChannelInfo(channel, ts.nanoTime);
             channelInfoMap.put(channel, ci);
         }
-        addOrUpdateActiveQueue(ci);
+        touch(ci);
 
         if (syncAll) {
             for (ChannelWatch cw : ci.watches.values()) {
@@ -622,8 +628,7 @@ abstract class ServerWatchManager {
             if (ci.needNotify != null && ci.needNotify.isEmpty() && ts.nanoTime - ci.lastNotifyNanos > 1_000_000_000L) {
                 ci.needNotify = null;
             }
-            ci.lastActiveNanos = ts.nanoTime;
-            addOrUpdateActiveQueue(ci);
+            touch(ci);
             return ci.watches.size();
         }
     }
