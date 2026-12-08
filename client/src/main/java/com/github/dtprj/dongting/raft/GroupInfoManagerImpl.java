@@ -212,15 +212,10 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 () -> new NetTimeoutException("timeout selecting read replica for group " + group.groupId));
     }
 
-    /**
-     * Records the failed node, if any, then probes for and caches a node ready for local reads.
-     */
-    public CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed) {
-        if (failed == null) {
-            return fetchReadServer(group, null);
-        }
+    /** Finds a readable node other than the failed one. */
+    public CompletableFuture<GroupInfo> findReadServerAfterFailure(GroupInfo group, RaftNode failed) {
         CompletableFuture<GroupInfo> result = new CompletableFuture<>();
-        startReadServerLookup(group, failed, result);
+        startReadServerLookup(group, Objects.requireNonNull(failed), result);
         return result;
     }
 

@@ -643,7 +643,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             }
         }
         CompletableFuture<GroupInfo> f = failed == null ? groupInfoManager.fetchReadServer(gi, null)
-                : groupInfoManager.findReadServer(gi, failed);
+                : groupInfoManager.findReadServerAfterFailure(gi, failed);
         // the future may already be complete, Async keeps the callback off the caller's lock
         f.whenCompleteAsync((selected, ex) -> {
             lock.lock();

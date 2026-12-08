@@ -522,7 +522,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         manager.addOrUpdateGroup(1, new int[]{1, 2});
 
         RaftNode leader = client.getNode(2);
-        assertSame(leader, manager.findReadServer(group, client.getNode(3))
+        assertSame(leader, manager.findReadServerAfterFailure(group, client.getNode(3))
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
         GroupInfo cached = manager.getGroup(1);
         cached.readServerRefreshMillis = System.currentTimeMillis() - GroupInfo.READ_SERVER_TTL_MILLIS;
@@ -530,7 +530,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         manager.refreshReadServer(1, leader);
         assertSame(leader, manager.getCachedReadServer(cached));
         int queries = client.queryCount;
-        assertThrows(ExecutionException.class, () -> manager.findReadServer(group, leader)
+        assertThrows(ExecutionException.class, () -> manager.findReadServerAfterFailure(group, leader)
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertEquals(queries, client.queryCount);
         assertNotNull(manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
