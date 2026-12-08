@@ -111,12 +111,45 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertSame(gi.servers, selected.servers);
         assertNotNull(selected.readServer);
-        pending.complete(ready);
+        pending.completeExceptionally(new NetTimeoutBeforeSendException("expired"));
         assertSame(selected, client.getGroupInfoManager().getGroup(1));
         // node 1 is still in use, node 3 is no longer referenced by any group
         assertThrows(RaftException.class, () -> client.clientRemoveNode(1));
         client.clientRemoveNode(3);
         assertNull(client.getNode(3));
+    }
+
+    @Test
+    public void testClientAddOrUpdateGroupReusesPendingReadProbe() throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        client.clientAddNode("4,127.0.0.1:40004");
+        client.getNode(4).peer.status = PeerStatus.connected;
+
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
+        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
+        client.queryResponses.add(pending);
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
+        CompletableFuture<GroupInfo> oldLookup = client.getGroupInfoManager().fetchReadServer(1);
+        WaitUtil.waitUtil(() -> pending.getNumberOfDependents() > 0);
+
+        CompletableFuture<QueryStatusResp> replacement = new CompletableFuture<>();
+        client.queryResponses.add(replacement);
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3, 4});
+        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
+        WaitUtil.waitUtil(() -> replacement.getNumberOfDependents() > 0);
+        CompletableFuture<GroupInfo> newLookup = client.getGroupInfoManager().fetchReadServer(1);
+        assertEquals(3, client.queryCount);
+
+        QueryStatusResp ready = createStatusResp(1, 2);
+        ready.setReadyForLocalRead(true);
+        pending.complete(ready);
+        GroupInfo selected = oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertSame(gi.servers, selected.servers);
+        assertSame(selected, client.getGroupInfoManager().getGroup(1));
+        assertTrue(selected.contains(selected.readServer));
     }
 
     @Test

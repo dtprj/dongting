@@ -279,8 +279,17 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         if (failed == null) {
             synchronized (pendingReadLookups) {
                 GroupInfo current = groups.get(group.groupId);
-                if (current == null || current.servers != group.servers) {
-                    return; // Membership update or removal took over the shared future.
+                if (current == null) {
+                    return;
+                }
+                if (current.servers != group.servers) {
+                    if (selected == null || current.readServer != selected.readServer) {
+                        return; // Membership update or removal took over the shared future.
+                    }
+                    selected = current;
+                }
+                if (pendingReadLookups.get(group.groupId) != result) {
+                    return;
                 }
                 pendingReadLookups.remove(group.groupId);
             }
@@ -291,8 +300,11 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 return;
             }
             if (current.servers != group.servers) {
-                startReadServerLookup(current, failed, result);
-                return;
+                if (selected == null || current.readServer != selected.readServer) {
+                    startReadServerLookup(current, failed, result);
+                    return;
+                }
+                selected = current;
             }
         }
         if (ex == null) {
@@ -381,7 +393,11 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         lock.lock();
         try {
             GroupInfo current = groups.get(gi.groupId);
-            if (current == null || current.servers != gi.servers) {
+            if (current == null) {
+                return null;
+            }
+            Server currentServer = current.server(server.node);
+            if (currentServer == null) {
                 return null;
             }
             if (ready) {
@@ -393,7 +409,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     groups.put(current.groupId, current);
                 }
             } else {
-                server.lastFailureMillis = System.currentTimeMillis();
+                currentServer.lastFailureMillis = System.currentTimeMillis();
                 if (current.readServer == server.node) {
                     current = current.withReadServer(null);
                     groups.put(current.groupId, current);
