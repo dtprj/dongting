@@ -32,7 +32,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -53,7 +52,6 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     private final ReentrantLock lock;
     // key is groupId
     private final ConcurrentHashMap<Integer, GroupInfo> groups = new ConcurrentHashMap<>();
-    private final IdentityHashMap<List<Server>, CompletableFuture<GroupInfo>> readLookups = new IdentityHashMap<>();
 
     GroupInfoManagerImpl(RaftClient client, NioClient nioClient, ReentrantLock lock) {
         this.client = client;
@@ -143,7 +141,6 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
         if (gi.leaderFuture != null) {
             findLeader(gi, orderedCandidates(gi, false).iterator());
-            finishOldGroupFutureIfNecessary(gi, oldGroupInfo);
         }
     }
 
@@ -195,22 +192,22 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     public CompletableFuture<GroupInfo> fetchReadServer(GroupInfo group, DtTime deadline) {
-        CompletableFuture<GroupInfo> lookup;
-        synchronized (readLookups) {
-            lookup = readLookups.get(group.servers);
-            if (lookup == null || lookup.isDone()) {
-                CompletableFuture<GroupInfo> newLookup = findReadServer(group, null);
-                readLookups.put(group.servers, newLookup);
-                newLookup.whenComplete((v, ex) -> {
-                    synchronized (readLookups) {
-                        readLookups.remove(group.servers, newLookup);
-                    }
-                });
-                lookup = newLookup;
-            }
-        }
+        CompletableFuture<GroupInfo> lookup = sharedReadLookup(group);
         return deadline == null ? RaftClient.copyLookup(lookup) : client.awaitLookup(lookup, deadline,
                 () -> new NetTimeoutException("timeout selecting read replica for group " + group.groupId));
+    }
+
+    private CompletableFuture<GroupInfo> sharedReadLookup(GroupInfo group) {
+        CompletableFuture<GroupInfo> previous;
+        CompletableFuture<GroupInfo> result;
+        do {
+            previous = group.readFuture.get();
+            if (previous != null && !previous.isDone()) {
+                return previous;
+            }
+            result = new CompletableFuture<>();
+        } while (!group.readFuture.compareAndSet(previous, result));
+        return startReadServerLookup(group, null, result);
     }
 
     /**
@@ -218,9 +215,13 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
      * The future fails if the server list changes or no node is ready.
      */
     public CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed) {
-        CompletableFuture<GroupInfo> result = new CompletableFuture<>();
-        // Watch callers hold their own lock; take the raft lock only after dispatch.
-        client.executeInBizExecutor(() -> {
+        return startReadServerLookup(group, failed, new CompletableFuture<>());
+    }
+
+    private CompletableFuture<GroupInfo> startReadServerLookup(GroupInfo group, RaftNode failed,
+                                                               CompletableFuture<GroupInfo> result) {
+        // Watch callers may hold the watch lock; take the raft lock only after dispatch.
+        Runnable probe = () -> {
             try {
                 if (failed != null) {
                     markReadServerFailed(group, failed);
@@ -244,7 +245,12 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 log.error("find read server failed, groupId={}", group.groupId, e);
                 result.completeExceptionally(e);
             }
-        });
+        };
+        try {
+            client.executeInBizExecutor(probe);
+        } catch (Throwable e) {
+            result.completeExceptionally(e);
+        }
         return result;
     }
 
@@ -365,32 +371,17 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
     }
 
-    private GroupInfo replaceGroupInfo(GroupInfo old, GroupInfo newGroupInfo) {
-        groups.put(newGroupInfo.groupId, newGroupInfo);
-        finishOldGroupFutureIfNecessary(newGroupInfo, old);
-        return newGroupInfo;
-    }
-
-    // The caller must ensure that groups.put() has been invoked before calling this method,
-    // so that re-entry via CompletableFuture callbacks can read the latest state from the map.
-    private void finishOldGroupFutureIfNecessary(GroupInfo newGroupInfo, GroupInfo oldGroupInfo) {
-        // use new leader future to complete the old one
-        if (oldGroupInfo != null && oldGroupInfo.leaderFuture != null && !oldGroupInfo.leaderFuture.isDone()) {
-            if (newGroupInfo.leaderFuture != null) {
-                newGroupInfo.leaderFuture.whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        oldGroupInfo.leaderFuture.completeExceptionally(ex);
-                    } else {
-                        oldGroupInfo.leaderFuture.complete(result);
-                    }
-                });
-            } else if (newGroupInfo.leader != null) {
-                oldGroupInfo.leaderFuture.complete(newGroupInfo);
+    private GroupInfo finishLeaderLookup(GroupInfo gi, GroupInfo updated, Throwable ex) {
+        // A completion callback can re-enter the client and must see the new snapshot.
+        groups.put(gi.groupId, updated);
+        if (gi.leaderFuture != null) {
+            if (ex == null) {
+                gi.leaderFuture.complete(updated);
             } else {
-                oldGroupInfo.leaderFuture.completeExceptionally(new RaftException(
-                        "can't found leader for group " + newGroupInfo.groupId));
+                gi.leaderFuture.completeExceptionally(ex);
             }
         }
+        return updated;
     }
 
     private static boolean isMemberChanged(int[] serverIds, GroupInfo oldGroupInfo) {
@@ -456,7 +447,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             }
             RaftNode leader = parseLeader(currentGroupInfo, suggestLeaderId);
             if (leader != null) {
-                return replaceGroupInfo(currentGroupInfo, currentGroupInfo.withLeader(leader));
+                return finishLeaderLookup(currentGroupInfo, currentGroupInfo.withLeader(leader), null);
             } else {
                 return null;
             }
@@ -491,7 +482,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     return DtUtil.failedFuture(new RaftException("find leader fail recently"));
                 }
             }
-            GroupInfo newGroupInfo = replaceGroupInfo(gi, gi.startFindLeader());
+            GroupInfo newGroupInfo = gi.startFindLeader();
+            groups.put(groupId, newGroupInfo);
             log.info("try find leader for group {}", groupId);
             findLeader(newGroupInfo, orderedCandidates(newGroupInfo, false).iterator());
             return newGroupInfo.leaderFuture;
@@ -504,8 +496,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         if (!it.hasNext()) {
             log.error("can't find leader for group {}", gi.groupId);
             // drop the future so a new find can start, and back off 1s
-            groups.put(gi.groupId, gi.withFindLeaderFailTime());
-            gi.leaderFuture.completeExceptionally(new RaftException("can't find leader for group " + gi.groupId));
+            finishLeaderLookup(gi, gi.withFindLeaderFailTime(),
+                    new RaftException("can't find leader for group " + gi.groupId));
             return;
         }
         Server server = it.next();
@@ -557,7 +549,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                         log.debug("find leader for group {}: {}", gi.groupId, leader);
                         if (leader.peer.status == PeerStatus.connected) {
                             log.info("group {} connected to leader: {}", gi.groupId, leader);
-                            replaceGroupInfo(gi, gi.withLeader(leader));
+                            finishLeaderLookup(gi, gi.withLeader(leader), null);
                         } else {
                             try {
                                 nioClient.connect(leader.peer)
@@ -591,13 +583,10 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 gi.server(leader).lastFailureMillis = System.currentTimeMillis();
                 log.warn("connect to leader {} fail: {}", leader, e.toString());
                 RaftException re = new RaftException("connect to leader " + leader + " fail", e);
-                // Publish fallback group info before completing the future. The completion callback
-                // may re-enter RaftClient immediately and should observe the updated map state.
-                groups.put(gi.groupId, gi.withoutLeader());
-                gi.leaderFuture.completeExceptionally(re);
+                finishLeaderLookup(gi, gi.withoutLeader(), re);
             } else {
                 log.info("group {} connected to leader: {}", gi.groupId, leader);
-                replaceGroupInfo(gi, gi.withLeader(leader));
+                finishLeaderLookup(gi, gi.withLeader(leader), null);
             }
         } finally {
             lock.unlock();
@@ -608,18 +597,13 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         if (!RaftClient.isClientRpcError(cause)) {
             return false;
         }
-        groups.put(gi.groupId, gi.cancelFindLeader());
-        gi.leaderFuture.completeExceptionally(cause);
+        finishLeaderLookup(gi, gi.cancelFindLeader(), cause);
         return true;
     }
 
     private GroupInfo latestOfFind(GroupInfo findGi) {
         GroupInfo current = groups.get(findGi.groupId);
-        if (current == null) {
-            findGi.leaderFuture.completeExceptionally(new RaftException("group id removed: " + findGi.groupId));
-            return null;
-        }
-        return current.serversEpoch == findGi.serversEpoch ? current : null;
+        return current != null && current.serversEpoch == findGi.serversEpoch ? current : null;
     }
 
     private static RaftNode parseLeader(GroupInfo groupInfo, int leaderId) {

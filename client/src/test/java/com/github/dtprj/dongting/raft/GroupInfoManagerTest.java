@@ -22,6 +22,7 @@ import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.test.Tick;
+import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
@@ -78,21 +79,34 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testClientAddOrUpdateGroupDifferentMembers() {
+    public void testClientAddOrUpdateGroupDifferentMembers() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
 
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
+        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
+        client.queryResponses.add(pending);
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
 
         // nodes referenced by the group can not be removed
         assertThrows(RaftException.class, () -> client.clientRemoveNode(3));
+
+        CompletableFuture<GroupInfo> oldLookup = client.getGroupInfoManager().fetchReadServer(1);
+        WaitUtil.waitUtil(() -> pending.getNumberOfDependents() > 0);
 
         // update with different members - remove node 3, add no one (just 1,2)
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2});
 
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertEquals(2, gi.servers.size());
+        GroupInfo selected = client.getGroupInfoManager().fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        QueryStatusResp ready = createStatusResp(1, 2);
+        ready.setReadyForLocalRead(true);
+        pending.complete(ready);
+        assertInstanceOf(RaftException.class, assertThrows(ExecutionException.class,
+                () -> oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+        assertSame(selected, client.getGroupInfoManager().getGroup(1));
         // node 1 is still in use, node 3 is no longer referenced by any group
         assertThrows(RaftException.class, () -> client.clientRemoveNode(1));
         client.clientRemoveNode(3);
@@ -391,7 +405,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testUpdateLeaderInfoReuseFuture() {
+    public void testUpdateLeaderInfoReuseFuture() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
@@ -414,11 +428,19 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         // No new queries yet (the first is still pending)
         assertEquals(queriesBefore, client.queryCount);
 
-        // Complete the pending query
-        QueryStatusResp resp = createStatusResp(1, 2);
-        pending1.complete(resp);
+        CompletableFuture<QueryStatusResp> pending2 = new CompletableFuture<>();
+        client.queryResponses.add(pending2);
+        CompletableFuture<GroupInfo> forced = client.getGroupInfoManager().fetchLeader(1);
+        pending1.complete(createStatusResp(1, 3));
+        assertFalse(f.isDone());
+        assertFalse(forced.isDone());
 
-        assertTrue(f.isDone());
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2});
+        pending2.complete(createStatusResp(1, 1));
+        GroupInfo current = client.getGroupInfoManager().getGroup(1);
+        assertSame(client.getNode(2), current.leader);
+        assertSame(current, f.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertSame(current, forced.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
     }
 
     @Test
@@ -464,6 +486,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         CompletableFuture<GroupInfo> fetch = manager.fetchReadServer(1);
+        manager.updateFirstLeaderFailTime(manager.getGroup(1));
         CompletableFuture<GroupInfo> waiter = manager.fetchReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
         assertInstanceOf(NetTimeoutException.class,
                 assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
