@@ -22,7 +22,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * @author huangli
@@ -43,7 +42,6 @@ public class GroupInfo {
     // best-effort cache of a node that was ready for local read, it may lag behind the real status
     public final RaftNode readServer;
     volatile long readServerRefreshMillis;
-    final AtomicReference<CompletableFuture<GroupInfo>> readFuture;
 
     public static final class Server {
         public final RaftNode node;
@@ -63,12 +61,11 @@ public class GroupInfo {
         return Collections.unmodifiableList(servers);
     }
 
-    private GroupInfo(int groupId, List<Server> servers, GroupInfo previous, int serversEpoch, RaftNode leader,
+    private GroupInfo(int groupId, List<Server> servers, int serversEpoch, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime firstLeaderFailTime,
                       DtTime lastFindLeaderFailTime, RaftNode readServer, long readServerRefreshMillis) {
         this.groupId = groupId;
         this.servers = servers;
-        this.readFuture = previous != null && previous.servers == servers ? previous.readFuture : new AtomicReference<>();
         this.serversEpoch = serversEpoch;
         this.leader = leader;
         this.leaderFuture = leaderFuture;
@@ -81,13 +78,13 @@ public class GroupInfo {
     }
 
     static GroupInfo newGroup(int groupId, List<RaftNode> nodes) {
-        return new GroupInfo(groupId, buildServers(nodes, null), null, ThreadLocalRandom.current().nextInt(), null,
+        return new GroupInfo(groupId, buildServers(nodes, null), ThreadLocalRandom.current().nextInt(), null,
                 new CompletableFuture<>(), null, null, null, 0);
     }
 
     GroupInfo replaceServers(List<RaftNode> nodes, RaftNode leader, boolean findLeader) {
         RaftNode rs = readServer != null && nodes.contains(readServer) ? readServer : null;
-        return new GroupInfo(groupId, buildServers(nodes, this), this, serversEpoch + 1, leader,
+        return new GroupInfo(groupId, buildServers(nodes, this), serversEpoch + 1, leader,
                 findLeader ? pendingLeaderFuture() : null, null, null, rs, rs == null ? 0 : readServerRefreshMillis);
     }
 
@@ -100,7 +97,7 @@ public class GroupInfo {
     }
 
     GroupInfo startFindLeader() {
-        return new GroupInfo(groupId, servers, this, serversEpoch + 1, leader, pendingLeaderFuture(),
+        return new GroupInfo(groupId, servers, serversEpoch + 1, leader, pendingLeaderFuture(),
                 firstLeaderFailTime, null, readServer, readServerRefreshMillis);
     }
 
@@ -123,12 +120,12 @@ public class GroupInfo {
     private GroupInfo copyWith(RaftNode leader, CompletableFuture<GroupInfo> leaderFuture,
                                DtTime firstLeaderFailTime, DtTime lastFindFailTime) {
         boolean sameGeneration = leader == this.leader && leaderFuture == this.leaderFuture;
-        return new GroupInfo(groupId, servers, this, sameGeneration ? serversEpoch : serversEpoch + 1,
+        return new GroupInfo(groupId, servers, sameGeneration ? serversEpoch : serversEpoch + 1,
                 leader, leaderFuture, firstLeaderFailTime, lastFindFailTime, readServer, readServerRefreshMillis);
     }
 
     GroupInfo withReadServer(RaftNode node) {
-        return new GroupInfo(groupId, servers, this, serversEpoch, leader, leaderFuture,
+        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
                 firstLeaderFailTime, lastFindLeaderFailTime, node, node == null ? 0 : System.currentTimeMillis());
     }
 

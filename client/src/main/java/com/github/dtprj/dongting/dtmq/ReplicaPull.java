@@ -28,7 +28,6 @@ import com.github.dtprj.dongting.raft.GroupInfo;
 import com.github.dtprj.dongting.raft.GroupInfoManagerImpl;
 import com.github.dtprj.dongting.raft.NoSuchGroupException;
 import com.github.dtprj.dongting.raft.RaftClient;
-import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftNode;
 
 import java.util.concurrent.CompletableFuture;
@@ -106,18 +105,26 @@ final class ReplicaPull {
             send(group, cached, req, timeout, callback, false);
             return;
         }
+        select(group, req, timeout, callback);
+    }
+
+    private void select(GroupInfo group, MqPullReq req, DtTime timeout, FutureCallback<MqPullResp> callback) {
         groupInfoManager.fetchReadServer(group, timeout).whenComplete((selected, ex) -> {
-            GroupInfo current = groupInfoManager.getGroup(req.groupId);
             if (client.getStatus() != MqClient.STATUS_RUNNING) {
                 callback.call(null, new NetException("MqClient is not running"));
-            } else if (current == null || current.servers != group.servers) {
-                callback.call(null, new RaftException("group changed while selecting read replica: " + req.groupId));
             } else if (timeout.isTimeout()) {
                 callback.call(null, new NetTimeoutException("timeout selecting read replica for group " + req.groupId));
             } else if (ex != null) {
                 callback.call(null, ex);
             } else {
-                send(selected, selected.readServer, req, timeout, callback, true);
+                GroupInfo current = groupInfoManager.getGroup(req.groupId);
+                if (current == null) {
+                    callback.call(null, new NoSuchGroupException(req.groupId));
+                } else if (current.servers != selected.servers && !current.contains(selected.readServer)) {
+                    select(current, req, timeout, callback);
+                } else {
+                    send(current, selected.readServer, req, timeout, callback, true);
+                }
             }
         });
     }

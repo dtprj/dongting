@@ -35,6 +35,9 @@ public interface GroupInfoManager {
      */
     CompletableFuture<GroupInfo> fetchLeader(int groupId);
 
-    /** Probes group members and caches a server ready for local reads. Fails if none is ready. */
+    /**
+     * Probes group members and caches a server ready for local reads. A pending lookup follows
+     * membership changes and returns the selected snapshot. Fails if no member is ready.
+     */
     CompletableFuture<GroupInfo> fetchReadServer(int groupId);
 }

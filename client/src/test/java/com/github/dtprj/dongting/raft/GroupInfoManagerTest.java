@@ -94,18 +94,24 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         CompletableFuture<GroupInfo> oldLookup = client.getGroupInfoManager().fetchReadServer(1);
         WaitUtil.waitUtil(() -> pending.getNumberOfDependents() > 0);
+        CompletableFuture<QueryStatusResp> replacement = new CompletableFuture<>();
+        client.queryResponses.add(replacement);
 
         // update with different members - remove node 3, add no one (just 1,2)
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2});
 
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertEquals(2, gi.servers.size());
-        GroupInfo selected = client.getGroupInfoManager().fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        WaitUtil.waitUtil(() -> replacement.getNumberOfDependents() > 0);
+        CompletableFuture<GroupInfo> newLookup = client.getGroupInfoManager().fetchReadServer(1);
         QueryStatusResp ready = createStatusResp(1, 2);
         ready.setReadyForLocalRead(true);
+        replacement.complete(ready);
+        GroupInfo selected = oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertSame(gi.servers, selected.servers);
+        assertNotNull(selected.readServer);
         pending.complete(ready);
-        assertInstanceOf(RaftException.class, assertThrows(ExecutionException.class,
-                () -> oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
         assertSame(selected, client.getGroupInfoManager().getGroup(1));
         // node 1 is still in use, node 3 is no longer referenced by any group
         assertThrows(RaftException.class, () -> client.clientRemoveNode(1));
@@ -140,7 +146,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testClientRemoveGroup() {
+    public void testClientRemoveGroup() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
@@ -157,7 +163,13 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertNotNull(gi.leaderFuture);
         assertFalse(gi.leaderFuture.isDone());
 
+        CompletableFuture<QueryStatusResp> readProbe = new CompletableFuture<>();
+        client.queryResponses.add(readProbe);
+        CompletableFuture<GroupInfo> read = client.getGroupInfoManager().fetchReadServer(1);
+        WaitUtil.waitUtil(() -> readProbe.getNumberOfDependents() > 0);
         client.getGroupInfoManager().removeGroup(1);
+        assertInstanceOf(NoSuchGroupException.class, assertThrows(ExecutionException.class,
+                () -> read.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
         assertNull(client.getGroupInfoManager().getGroup(1));
         // nodes are no longer referenced by any group
         client.clientRemoveNode(1, 2, 3);
@@ -507,6 +519,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfo group = client.getGroupInfoManager().getGroup(1);
         GroupInfoManagerImpl manager = client.groupInfoManager;
         manager.markReadServerFailed(group, client.getNode(1));
+        manager.addOrUpdateGroup(1, new int[]{1, 2});
 
         RaftNode leader = client.getNode(2);
         assertSame(leader, manager.findReadServer(group, client.getNode(3))
