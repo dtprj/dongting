@@ -39,7 +39,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * Manages the client's groups and finds leaders and read servers.
@@ -53,7 +53,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     private final NioClient nioClient;
     private final ReentrantLock lock;
     // Watch callers can register lookups under the watch lock, without taking the raft lock.
-    private final IntObjMap<CompletableFuture<GroupInfo>> pendingReadLookups = new IntObjMap<>();
+    private final IntObjMap<ReadServerLookup> pendingReadLookups = new IntObjMap<>();
     // key is groupId
     private final ConcurrentHashMap<Integer, GroupInfo> groups = new ConcurrentHashMap<>();
 
@@ -139,13 +139,13 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
         // Publish the new group before leader lookup. The queryRaftServerStatus() in findLeader()
         // may complete immediately and re-enter processLeaderQueryResult() in the current thread via CompletableFuture.
-        CompletableFuture<GroupInfo> readFuture;
+        ReadServerLookup readLookup;
         synchronized (pendingReadLookups) {
             groups.put(groupId, gi);
-            readFuture = pendingReadLookups.get(groupId);
+            readLookup = pendingReadLookups.get(groupId);
         }
-        if (readFuture != null) {
-            startReadServerLookup(gi, null, readFuture);
+        if (readLookup != null) {
+            readLookup.start(gi);
         }
         if (oldGroupInfo != null) {
             client.fireGroupChanged(groupId);
@@ -161,14 +161,14 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         lock.lock();
         try {
             GroupInfo oldGroupInfo;
-            CompletableFuture<GroupInfo> readFuture;
+            ReadServerLookup readLookup;
             synchronized (pendingReadLookups) {
                 oldGroupInfo = groups.remove(groupId);
-                readFuture = pendingReadLookups.remove(groupId);
+                readLookup = pendingReadLookups.get(groupId);
             }
             if (oldGroupInfo != null) {
-                if (readFuture != null) {
-                    client.executeInBizExecutor(() -> readFuture.completeExceptionally(new NoSuchGroupException(groupId)));
+                if (readLookup != null) {
+                    readLookup.fail(new NoSuchGroupException(groupId));
                 }
                 client.fireGroupChanged(groupId);
                 if (oldGroupInfo.leaderFuture != null) {
@@ -214,104 +214,28 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
     /** Finds a readable node other than the failed one. */
     public CompletableFuture<GroupInfo> findReadServerAfterFailure(GroupInfo group, RaftNode failed) {
-        CompletableFuture<GroupInfo> result = new CompletableFuture<>();
-        startReadServerLookup(group, Objects.requireNonNull(failed), result);
-        return result;
+        ReadServerLookup lookup = new ReadServerLookup(group.groupId, Objects.requireNonNull(failed));
+        lookup.start(group);
+        return lookup.result;
     }
 
     private CompletableFuture<GroupInfo> sharedReadLookup(int groupId) {
         GroupInfo group;
-        CompletableFuture<GroupInfo> result;
+        ReadServerLookup lookup;
         synchronized (pendingReadLookups) {
             group = groups.get(groupId);
             if (group == null) {
                 return DtUtil.failedFuture(new NoSuchGroupException(groupId));
             }
-            result = pendingReadLookups.get(groupId);
-            if (result != null) {
-                return result;
+            lookup = pendingReadLookups.get(groupId);
+            if (lookup != null) {
+                return lookup.result;
             }
-            result = new CompletableFuture<>();
-            pendingReadLookups.put(groupId, result);
+            lookup = new ReadServerLookup(groupId, null);
+            pendingReadLookups.put(groupId, lookup);
         }
-        startReadServerLookup(group, null, result);
-        return result;
-    }
-
-    private void startReadServerLookup(GroupInfo group, RaftNode failed, CompletableFuture<GroupInfo> result) {
-        BiConsumer<GroupInfo, Throwable> finish = (selected, ex) ->
-                finishReadLookup(group, failed, result, selected, ex);
-        try {
-            client.executeInBizExecutor(() -> {
-                try {
-                    probeReadServer(group, readCandidates(group, failed).iterator(), finish);
-                } catch (Throwable e) {
-                    log.error("find read server failed, groupId={}", group.groupId, e);
-                    finish.accept(null, e);
-                }
-            });
-        } catch (Throwable e) {
-            finish.accept(null, e);
-        }
-    }
-
-    private List<Server> readCandidates(GroupInfo group, RaftNode failed) {
-        lock.lock();
-        try {
-            GroupInfo current = groups.get(group.groupId);
-            if (current == null || current.servers != group.servers) {
-                return Collections.emptyList();
-            }
-            List<Server> candidates = orderedCandidates(current, true);
-            if (failed != null) {
-                markReadServerFailed(current, failed);
-                long now = System.currentTimeMillis();
-                candidates.removeIf(s -> s.node == failed || recentFailure(s, now) != 0);
-            }
-            return candidates;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void finishReadLookup(GroupInfo group, RaftNode failed, CompletableFuture<GroupInfo> result,
-                                  GroupInfo selected, Throwable ex) {
-        if (failed == null) {
-            synchronized (pendingReadLookups) {
-                GroupInfo current = groups.get(group.groupId);
-                if (current == null) {
-                    return;
-                }
-                if (current.servers != group.servers) {
-                    if (selected == null || current.readServer != selected.readServer) {
-                        return; // Membership update or removal took over the shared future.
-                    }
-                    selected = current;
-                }
-                if (pendingReadLookups.get(group.groupId) != result) {
-                    return;
-                }
-                pendingReadLookups.remove(group.groupId);
-            }
-        } else {
-            GroupInfo current = groups.get(group.groupId);
-            if (current == null) {
-                result.completeExceptionally(new NoSuchGroupException(group.groupId));
-                return;
-            }
-            if (current.servers != group.servers) {
-                if (selected == null || current.readServer != selected.readServer) {
-                    startReadServerLookup(current, failed, result);
-                    return;
-                }
-                selected = current;
-            }
-        }
-        if (ex == null) {
-            result.complete(selected);
-        } else {
-            result.completeExceptionally(ex);
-        }
+        lookup.start(group);
+        return lookup.result;
     }
 
     private static long recentFailure(Server server, long now) {
@@ -334,91 +258,133 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         return candidates;
     }
 
-    private void probeReadServer(GroupInfo gi, Iterator<Server> candidates,
-                                 BiConsumer<GroupInfo, Throwable> finish) {
-        GroupInfo current = groups.get(gi.groupId);
-        if (current == null || current.servers != gi.servers) {
-            finish.accept(null, null);
-            return;
+    private final class ReadServerLookup {
+        final int groupId;
+        final RaftNode failed;
+        final CompletableFuture<GroupInfo> result = new CompletableFuture<>();
+        boolean finished; // guarded by the raft lock
+
+        ReadServerLookup(int groupId, RaftNode failed) {
+            this.groupId = groupId;
+            this.failed = failed;
         }
-        if (!candidates.hasNext()) {
-            finish.accept(null, new RaftException("no readable replica for group " + gi.groupId));
-            return;
+
+        void start(GroupInfo group) {
+            client.executeInBizExecutor(() -> runInLock(current -> {
+                if (failed != null || current.servers == group.servers) {
+                    probeMembers(current);
+                }
+            }));
         }
-        Server server = candidates.next();
-        RaftNode node = server.node;
-        CompletableFuture<QueryStatusResp> f;
-        try {
-            // NioClient waits for a connection within the status RPC deadline.
-            f = client.queryRaftServerStatus(node, gi.groupId, client.createProbeTimeout());
-        } catch (Exception e) {
-            f = DtUtil.failedFuture(e);
-        }
-        f.whenCompleteAsync((resp, ex) -> {
+
+        private void runInLock(Consumer<GroupInfo> step) {
+            lock.lock();
             try {
-                if (ex == null && resp != null && resp.isReadyForLocalRead()) {
-                    GroupInfo selected = updateReadServer(gi, server, true);
-                    finish.accept(selected, null);
+                if (finished) {
+                    return;
+                }
+                GroupInfo current = groups.get(groupId);
+                if (current == null) {
+                    fail(new NoSuchGroupException(groupId));
                 } else {
-                    Throwable cause = ex == null ? null : DtUtil.rootCause(ex);
-                    if (!(cause instanceof NetTimeoutBeforeSendException)) {
-                        if (RaftClient.isClientRpcError(cause)) {
-                            finish.accept(null, cause);
-                            return;
-                        }
-                        updateReadServer(gi, server, false);
-                    }
-                    if (ex != null) {
-                        log.warn("query read server {} for group {} failed: {}", node, gi.groupId, ex.toString());
-                    } else if (resp != null) {
-                        log.info("read server {} for group {} not ready: shouldStop={}, fatalError={}, finished={}, "
-                                        + "installSnapshot={}, role={}, initFinished={}, initFailed={}, "
-                                        + "lastApplyTimeToNowMillis={}, applyLagMillis={}",
-                                node, gi.groupId, resp.isShouldStop(), resp.isFatalError(), resp.isFinished(),
-                                resp.isInstallSnapshot(), resp.role, resp.isInitFinished(), resp.isInitFailed(),
-                                resp.lastApplyTimeToNowMillis, resp.applyLagMillis);
-                    } else {
-                        log.info("read server {} for group {} status unavailable", node, gi.groupId);
-                    }
-                    probeReadServer(gi, candidates, finish);
+                    step.accept(current);
                 }
             } catch (Throwable e) {
-                log.error("find read server failed, groupId={}", gi.groupId, e);
-                finish.accept(null, e);
+                log.error("find read server failed, groupId={}", groupId, e);
+                fail(e);
+            } finally {
+                lock.unlock();
             }
-        }, client::executeInBizExecutor);
+        }
+
+        private void probeMembers(GroupInfo current) {
+            List<Server> candidates = orderedCandidates(current, true);
+            if (failed != null) {
+                markReadServerFailedInLock(current, current.server(failed));
+                long now = System.currentTimeMillis();
+                candidates.removeIf(s -> s.node == failed || recentFailure(s, now) != 0);
+            }
+            probeNext(current, candidates.iterator());
+        }
+
+        private void probeNext(GroupInfo group, Iterator<Server> candidates) {
+            if (!candidates.hasNext()) {
+                fail(new RaftException("no readable replica for group " + groupId));
+                return;
+            }
+            Server server = candidates.next();
+            CompletableFuture<QueryStatusResp> f;
+            try {
+                f = client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout());
+            } catch (Exception e) {
+                f = DtUtil.failedFuture(e);
+            }
+            f.whenCompleteAsync((resp, ex) -> runInLock(current -> onResponse(current, group, candidates, server, resp, ex)),
+                    client::executeInBizExecutor);
+        }
+
+        private void onResponse(GroupInfo current, GroupInfo group, Iterator<Server> candidates, Server server,
+                                QueryStatusResp resp, Throwable ex) {
+            RaftNode node = server.node;
+            boolean sameMembers = current.servers == group.servers;
+            // A ready reply already in flight is useful if the node is still a member.
+            if (ex == null && resp != null && resp.isReadyForLocalRead() && (sameMembers || current.contains(node))) {
+                GroupInfo selected = cacheReadServer(current, node);
+                finish(() -> result.complete(selected));
+                return;
+            }
+            if (!sameMembers) {
+                if (failed != null) {
+                    probeMembers(current);
+                }
+                return; // Membership updates already restart shared lookups.
+            }
+            Throwable cause = ex == null ? null : DtUtil.rootCause(ex);
+            if (!(cause instanceof NetTimeoutBeforeSendException)) {
+                if (RaftClient.isClientRpcError(cause)) {
+                    fail(cause);
+                    return;
+                }
+                markReadServerFailedInLock(current, server);
+            }
+            if (ex != null) {
+                log.warn("query read server {} for group {} failed: {}", node, groupId, ex.toString());
+            } else if (resp != null) {
+                log.info("read server {} for group {} not ready: shouldStop={}, fatalError={}, finished={}, "
+                                + "installSnapshot={}, role={}, initFinished={}, initFailed={}, "
+                                + "lastApplyTimeToNowMillis={}, applyLagMillis={}",
+                        node, groupId, resp.isShouldStop(), resp.isFatalError(), resp.isFinished(),
+                        resp.isInstallSnapshot(), resp.role, resp.isInitFinished(), resp.isInitFailed(),
+                        resp.lastApplyTimeToNowMillis, resp.applyLagMillis);
+            } else {
+                log.info("read server {} for group {} status unavailable", node, groupId);
+            }
+            probeNext(current, candidates);
+        }
+
+        private void fail(Throwable ex) {
+            finish(() -> result.completeExceptionally(ex));
+        }
+
+        private void finish(Runnable complete) {
+            finished = true;
+            if (failed == null) {
+                synchronized (pendingReadLookups) {
+                    pendingReadLookups.remove(groupId);
+                }
+            }
+            client.executeInBizExecutor(complete);
+        }
     }
 
-    private GroupInfo updateReadServer(GroupInfo gi, Server server, boolean ready) {
-        lock.lock();
-        try {
-            GroupInfo current = groups.get(gi.groupId);
-            if (current == null) {
-                return null;
-            }
-            Server currentServer = current.server(server.node);
-            if (currentServer == null) {
-                return null;
-            }
-            if (ready) {
-                RaftNode node = server.node;
-                if (current.readServer == node) {
-                    current.readServerRefreshMillis = System.currentTimeMillis();
-                } else {
-                    current = current.withReadServer(node);
-                    groups.put(current.groupId, current);
-                }
-            } else {
-                currentServer.lastFailureMillis = System.currentTimeMillis();
-                if (current.readServer == server.node) {
-                    current = current.withReadServer(null);
-                    groups.put(current.groupId, current);
-                }
-            }
+    private GroupInfo cacheReadServer(GroupInfo current, RaftNode node) {
+        if (current.readServer == node) {
+            current.readServerRefreshMillis = System.currentTimeMillis();
             return current;
-        } finally {
-            lock.unlock();
         }
+        GroupInfo selected = current.withReadServer(node);
+        groups.put(current.groupId, selected);
+        return selected;
     }
 
     public void refreshReadServer(int groupId, RaftNode node) {
@@ -429,9 +395,23 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     public void markReadServerFailed(GroupInfo gi, RaftNode node) {
-        Server server = gi.server(node);
+        lock.lock();
+        try {
+            GroupInfo current = groups.get(gi.groupId);
+            if (current != null && (current.servers == gi.servers || gi.contains(node))) {
+                markReadServerFailedInLock(current, current.server(node));
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void markReadServerFailedInLock(GroupInfo current, Server server) {
         if (server != null) {
-            updateReadServer(gi, server, false);
+            server.lastFailureMillis = System.currentTimeMillis();
+            if (current.readServer == server.node) {
+                groups.put(current.groupId, current.withReadServer(null));
+            }
         }
     }
 

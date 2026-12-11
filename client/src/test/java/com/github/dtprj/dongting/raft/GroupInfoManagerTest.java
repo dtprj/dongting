@@ -24,6 +24,8 @@ import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.test.Tick;
 import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
@@ -119,9 +121,15 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertNull(client.getNode(3));
     }
 
-    @Test
-    public void testClientAddOrUpdateGroupReusesPendingReadProbe() throws Exception {
-        client = new TestRaftClient();
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testClientAddOrUpdateGroupReusesPendingReadProbe(boolean oldProbeFirst) throws Exception {
+        client = new TestRaftClient() {
+            @Override
+            public void executeInBizExecutor(Runnable task) {
+                task.run();
+            }
+        };
         client.start();
         setupNodes();
         client.clientAddNode("4,127.0.0.1:40004");
@@ -132,24 +140,28 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.queryResponses.add(pending);
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
         CompletableFuture<GroupInfo> oldLookup = client.getGroupInfoManager().fetchReadServer(1);
-        WaitUtil.waitUtil(() -> pending.getNumberOfDependents() > 0);
-
         CompletableFuture<QueryStatusResp> replacement = new CompletableFuture<>();
         client.queryResponses.add(replacement);
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3, 4});
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        WaitUtil.waitUtil(() -> replacement.getNumberOfDependents() > 0);
         CompletableFuture<GroupInfo> newLookup = client.getGroupInfoManager().fetchReadServer(1);
         assertEquals(3, client.queryCount);
 
         QueryStatusResp ready = createStatusResp(1, 2);
         ready.setReadyForLocalRead(true);
-        pending.complete(ready);
+        (oldProbeFirst ? pending : replacement).complete(ready);
         GroupInfo selected = oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertSame(gi.servers, selected.servers);
         assertSame(selected, client.getGroupInfoManager().getGroup(1));
         assertTrue(selected.contains(selected.readServer));
+
+        (oldProbeFirst ? replacement : pending).complete(createStatusResp(1, 2));
+        assertEquals(3, client.queryCount);
+        assertSame(selected, client.getGroupInfoManager().getGroup(1));
+        for (GroupInfo.Server server : selected.servers) {
+            assertEquals(0, server.lastFailureMillis);
+        }
     }
 
     @Test
