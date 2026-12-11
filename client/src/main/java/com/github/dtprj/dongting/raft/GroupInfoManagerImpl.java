@@ -18,6 +18,7 @@ package com.github.dtprj.dongting.raft;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.IntObjMap;
+import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.NetException;
@@ -559,7 +560,17 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             return current != null && current.serversEpoch == epoch ? current : null;
         }
 
+        // caller holds the RaftClient lock
         void probeNext() {
+            if (!candidates.hasNext()) {
+                GroupInfo current = currentGroup();
+                if (current != null) {
+                    log.warn("can't find leader for group {}", groupId);
+                    finishLeaderLookup(current, current.withFindLeaderFailTime(),
+                            new RaftException("can't find leader for group " + groupId));
+                }
+                return;
+            }
             Server server = candidates.next();
             try {
                 client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout())
@@ -570,48 +581,48 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
 
         private void onResponse(Server server, QueryStatusResp status, Throwable ex) {
-            RaftNode node = server.node;
             lock.lock();
             try {
-                GroupInfo current = currentGroup();
-                if (current == null) {
-                    return;
-                }
-                if (ex != null) {
-                    Throwable cause = DtUtil.rootCause(ex);
-                    if (!(cause instanceof NetTimeoutBeforeSendException)) {
-                        if (cancelOnClientError(current, cause)) {
-                            return;
-                        }
-                        server.lastFailureMillis = System.currentTimeMillis();
-                    }
-                    log.warn("query leader from {} fail: {}", node, ex.toString());
-                } else if (status == null) {
-                    log.error("query leader from {} fail, result is null", node);
-                } else if (status.isStopped()) {
-                    server.lastFailureMillis = System.currentTimeMillis();
-                    log.info("group is stopped on node {}, try next", node.nodeId);
-                } else if (status.leaderId < 0) {
-                    log.error("query leader from {} fail, leader id illegal: {}", node, status.leaderId);
-                } else if (status.leaderId == 0) {
-                    log.error("node {} has no leader now", node.nodeId);
-                } else {
-                    RaftNode leader = parseLeader(current, status.leaderId);
-                    if (leader != null) {
-                        connectToLeader(current, leader);
-                        return;
-                    }
-                }
-                if (candidates.hasNext()) {
-                    probeNext();
-                } else {
-                    log.error("can't find leader for group {}", groupId);
-                    finishLeaderLookup(current, current.withFindLeaderFailTime(),
-                            new RaftException("can't find leader for group " + groupId));
-                }
+                handleResponse(server, status, ex);
+            } catch (Throwable e) {
+                onUnexpectedError(e);
             } finally {
                 lock.unlock();
             }
+        }
+
+        private void handleResponse(Server server, QueryStatusResp status, Throwable ex) {
+            RaftNode node = server.node;
+            GroupInfo current = currentGroup();
+            if (current == null) {
+                return;
+            }
+            if (ex != null) {
+                Throwable cause = DtUtil.rootCause(ex);
+                if (!(cause instanceof NetTimeoutBeforeSendException)) {
+                    if (cancelOnClientError(current, cause)) {
+                        return;
+                    }
+                    server.lastFailureMillis = System.currentTimeMillis();
+                }
+                log.warn("query leader from {} fail: {}", node, ex.toString());
+            } else if (status == null) {
+                log.error("query leader from {} fail, result is null", node);
+            } else if (status.isStopped()) {
+                server.lastFailureMillis = System.currentTimeMillis();
+                log.info("group is stopped on node {}, try next", node.nodeId);
+            } else if (status.leaderId < 0) {
+                log.error("query leader from {} fail, leader id illegal: {}", node, status.leaderId);
+            } else if (status.leaderId == 0) {
+                log.info("node {} has no leader now", node.nodeId);
+            } else {
+                RaftNode leader = parseLeader(current, status.leaderId);
+                if (leader != null) {
+                    connectToLeader(current, leader);
+                    return;
+                }
+            }
+            probeNext();
         }
 
         private void connectToLeader(GroupInfo current, RaftNode leader) {
@@ -624,7 +635,6 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             try {
                 nioClient.connect(leader.peer).whenComplete((v, ex) -> onConnect(leader, ex));
             } catch (Exception e) {
-                log.error("connect to leader error", e);
                 onConnect(leader, e);
             }
         }
@@ -632,21 +642,35 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         private void onConnect(RaftNode leader, Throwable ex) {
             lock.lock();
             try {
-                GroupInfo current = currentGroup();
-                if (current == null) {
-                    return;
-                }
-                if (ex == null) {
-                    log.info("group {} connected to leader: {}", groupId, leader);
-                    finishLeaderLookup(current, current.withLeader(leader), null);
-                } else if (!cancelOnClientError(current, DtUtil.rootCause(ex))) {
-                    current.server(leader).lastFailureMillis = System.currentTimeMillis();
-                    log.warn("connect to leader {} fail: {}", leader, ex.toString());
-                    finishLeaderLookup(current, current.withoutLeader(),
-                            new RaftException("connect to leader " + leader + " fail", ex));
-                }
+                handleConnect(leader, ex);
+            } catch (Throwable e) {
+                onUnexpectedError(e);
             } finally {
                 lock.unlock();
+            }
+        }
+
+        private void handleConnect(RaftNode leader, Throwable ex) {
+            GroupInfo current = currentGroup();
+            if (current == null) {
+                return;
+            }
+            if (ex == null) {
+                log.info("group {} connected to leader: {}", groupId, leader);
+                finishLeaderLookup(current, current.withLeader(leader), null);
+            } else if (!cancelOnClientError(current, DtUtil.rootCause(ex))) {
+                current.server(leader).lastFailureMillis = System.currentTimeMillis();
+                log.warn("connect to leader {} fail", leader, ex);
+                finishLeaderLookup(current, current.withoutLeader(),
+                        new RaftException("connect to leader " + leader + " fail", ex));
+            }
+        }
+
+        private void onUnexpectedError(Throwable e) {
+            BugLog.log("find leader for group " + groupId + " failed", e);
+            GroupInfo current = currentGroup();
+            if (current != null) {
+                finishLeaderLookup(current, current.cancelFindLeader(), e);
             }
         }
 
