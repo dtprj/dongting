@@ -114,9 +114,9 @@ public class RaftClient extends AbstractLifeCircle {
             throw new IllegalArgumentException("duplicated host port");
         }
         checkStatus();
-        // a leaderFuture callback runs under the raft lock, calling clientAddNode() there could deadlock with addNodeLock
+        // Always acquire addNodeLock before the raft lock.
         if (lock.isHeldByCurrentThread()) {
-            throw new IllegalStateException("clientAddNode() must not be called inside raft client callbacks");
+            throw new IllegalStateException("clientAddNode() must not be called with the raft lock held");
         }
         addNodeLock.lock();
         try {

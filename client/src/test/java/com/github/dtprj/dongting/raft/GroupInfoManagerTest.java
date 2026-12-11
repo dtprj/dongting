@@ -20,6 +20,9 @@ import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
+import com.github.dtprj.dongting.net.NioClient;
+import com.github.dtprj.dongting.net.NioClientConfig;
+import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.test.Tick;
 import com.github.dtprj.dongting.test.WaitUtil;
@@ -27,11 +30,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -39,8 +41,6 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author huangli
  */
 public class GroupInfoManagerTest extends RaftClientTestBase {
-
-    private static final Method CONNECT_TO_LEADER_CALLBACK = initConnectToLeaderCallbackMethod();
 
     // ==================== Group Management (7 tests) ====================
 
@@ -222,8 +222,8 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertNull(client.getNode(2));
         assertNull(client.getNode(3));
 
-        // leaderFuture should complete exceptionally
-        assertTrue(gi.leaderFuture.isCompletedExceptionally());
+        assertInstanceOf(NoSuchGroupException.class, assertThrows(ExecutionException.class,
+                () -> gi.leaderFuture.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
     }
 
     // ==================== Leader Finding (10 tests) ====================
@@ -334,43 +334,56 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         // Remove group while find is in progress
         client.getGroupInfoManager().removeGroup(1);
 
-        // Complete the pending query - this triggers processLeaderQueryResult
-        // which finds the group removed
+        // A late reply must not resurrect the group.
         QueryStatusResp resp = createStatusResp(1, 2);
         pending.complete(resp);
-
-        // The original leaderFuture should complete exceptionally
-        assertTrue(gi.leaderFuture.isCompletedExceptionally());
+        assertNull(client.getGroupInfoManager().getGroup(1));
+        assertInstanceOf(NoSuchGroupException.class, assertThrows(ExecutionException.class,
+                () -> gi.leaderFuture.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
     }
 
-    @Test
-    public void testFindLeaderConnectFail() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testConnectToLeader(boolean success) throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
 
-        // Use pending query to keep leaderFuture alive, don't complete it
-        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
-        client.queryResponses.add(pending);
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo firstGi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(firstGi.leaderFuture);
-        assertFalse(firstGi.leaderFuture.isDone());
-
-        // Track when the future completes to verify new GroupInfo is published first
-        AtomicReference<Boolean> newGiPublishedBeforeFuture = new AtomicReference<>(null);
-        firstGi.leaderFuture.whenComplete((result, ex) -> {
-            GroupInfo currentGi = client.getGroupInfoManager().getGroup(1);
-            newGiPublishedBeforeFuture.set(currentGi != null && currentGi != firstGi);
+        CompletableFuture<Void> connect = new CompletableFuture<>();
+        NioClient nioClient = new NioClient(new NioClientConfig()) {
+            @Override
+            public CompletableFuture<Void> connect(Peer peer) {
+                return connect;
+            }
+        };
+        ReentrantLock lock = new ReentrantLock();
+        GroupInfoManagerImpl manager = new GroupInfoManagerImpl(client, nioClient, lock);
+        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
+        RaftNode leader = client.getNode(2);
+        leader.peer.status = PeerStatus.not_connect;
+        NetException failure = new NetException("mock connect fail");
+        CompletableFuture<Void> checked = manager.fetchLeader(1).handle((result, ex) -> {
+            assertFalse(lock.isHeldByCurrentThread());
+            GroupInfo current = manager.getGroup(1);
+            assertNull(current.leaderFuture);
+            if (success) {
+                assertNull(ex);
+                assertSame(current, result);
+                assertSame(leader, current.leader);
+            } else {
+                assertSame(failure, assertInstanceOf(RaftException.class, ex).getCause());
+                assertNull(current.leader);
+                assertTrue(current.server(leader).lastFailureMillis > 0);
+            }
+            return null;
         });
-
-        // Directly invoke connectToLeaderCallback with failure (no real nioClient.connect)
-        invokeConnectToLeaderCallback(client, firstGi, client.getNode(2), new NetException("mock connect fail"));
-
-        assertTrue(firstGi.leaderFuture.isCompletedExceptionally());
-        // Verify that a new GroupInfo was published before the future completed
-        assertTrue(newGiPublishedBeforeFuture.get());
+        if (success) {
+            leader.peer.status = PeerStatus.connected;
+            connect.complete(null);
+        } else {
+            connect.completeExceptionally(failure);
+        }
+        checked.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
     }
 
     @Test
@@ -622,34 +635,8 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         pending.complete(createStatusResp(1, 2));
 
-        assertTrue(gi.leaderFuture.isDone());
-        assertEquals(2, gi.leaderFuture.join().leader.nodeId);
+        assertEquals(2, gi.leaderFuture.get(Tick.tick(1000), TimeUnit.MILLISECONDS).leader.nodeId);
         assertNull(client.getGroupInfoManager().getGroup(1).leaderFuture);
-    }
-
-    @Test
-    public void testConnectToLeaderSuccess() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-
-        // Use pending future for query, don't complete it to avoid real nioClient.connect()
-        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
-        client.queryResponses.add(pending);
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi.leaderFuture);
-        assertFalse(gi.leaderFuture.isDone());
-
-        // Set peer connected and invoke connectToLeaderCallback with success
-        client.getNode(2).peer.status = PeerStatus.connected;
-        invokeConnectToLeaderCallback(client, gi, client.getNode(2), null);
-
-        assertTrue(gi.leaderFuture.isDone());
-        assertFalse(gi.leaderFuture.isCompletedExceptionally());
-        GroupInfo resultGi = gi.leaderFuture.join();
-        assertEquals(2, resultGi.leader.nodeId);
     }
 
     @Test
@@ -670,25 +657,4 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertEquals(2, gi.leader.nodeId);
     }
 
-    // ==================== Helper Methods ====================
-
-    private static Method initConnectToLeaderCallbackMethod() {
-        try {
-            Method method = GroupInfoManagerImpl.class.getDeclaredMethod(
-                    "connectToLeaderCallback", GroupInfo.class, RaftNode.class, Throwable.class);
-            method.setAccessible(true);
-            return method;
-        } catch (ReflectiveOperationException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    private static void invokeConnectToLeaderCallback(RaftClient client, GroupInfo gi,
-                                                      RaftNode leader, Throwable ex) {
-        try {
-            CONNECT_TO_LEADER_CALLBACK.invoke(client.getGroupInfoManager(), gi, leader, ex);
-        } catch (ReflectiveOperationException e) {
-            throw new RuntimeException(e);
-        }
-    }
 }

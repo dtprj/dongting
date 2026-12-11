@@ -33,6 +33,7 @@ import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.test.TestPorts;
 import com.github.dtprj.dongting.test.Tick;
+import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -277,10 +278,7 @@ public class RaftClientTest extends RaftClientTestBase {
         NetCodeException nce = new NetCodeException(CmdCodes.NOT_INIT, "not init");
         client.failLastSend(nce);
 
-        // The retry goes through updateLeader -> findLeader -> then sends again
-        // Since queryRaftServerStatus returns immediately with leaderId=2,
-        // the retry send should happen synchronously
-        assertEquals(2, client.sendCount);
+        WaitUtil.waitUtil(() -> client.sendCount == 2);
 
         // Complete the retry successfully
         ReadPacket<Void> resp = new ReadPacket<>();
@@ -337,8 +335,7 @@ public class RaftClientTest extends RaftClientTestBase {
         QueryStatusResp resp = createStatusResp(1, 2);
         pending1.complete(resp);
 
-        // Now the send should have happened
-        assertEquals(1, client.sendCount);
+        WaitUtil.waitUtil(() -> client.sendCount == 1);
 
         NetTimeoutException ex = new NetTimeoutException("response timeout");
         client.failLastSend(ex);
