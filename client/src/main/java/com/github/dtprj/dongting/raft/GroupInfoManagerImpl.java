@@ -333,19 +333,21 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 finish(() -> result.complete(selected));
                 return;
             }
+            Throwable cause = ex == null ? null : DtUtil.rootCause(ex);
+            boolean expired = cause instanceof NetTimeoutBeforeSendException;
+            boolean clientError = !expired && RaftClient.isClientRpcError(cause);
+            if (!expired && !clientError) {
+                markReadServerFailedInLock(current, current.server(node));
+            }
             if (!sameMembers) {
                 if (failed != null) {
                     probeMembers(current);
                 }
                 return; // Membership updates already restart shared lookups.
             }
-            Throwable cause = ex == null ? null : DtUtil.rootCause(ex);
-            if (!(cause instanceof NetTimeoutBeforeSendException)) {
-                if (RaftClient.isClientRpcError(cause)) {
-                    fail(cause);
-                    return;
-                }
-                markReadServerFailedInLock(current, server);
+            if (clientError) {
+                fail(cause);
+                return;
             }
             if (ex != null) {
                 log.warn("query read server {} for group {} failed: {}", node, groupId, ex.toString());
@@ -398,7 +400,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         lock.lock();
         try {
             GroupInfo current = groups.get(gi.groupId);
-            if (current != null && (current.servers == gi.servers || gi.contains(node))) {
+            if (current != null && gi.contains(node)) {
                 markReadServerFailedInLock(current, current.server(node));
             }
         } finally {
