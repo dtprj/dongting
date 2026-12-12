@@ -518,17 +518,16 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             if (gi == null) {
                 return DtUtil.failedFuture(new NoSuchGroupException(groupId));
             }
-            if (!force) {
-                if (gi.leader != null && gi.leader.peer.status == PeerStatus.connected && gi.firstLeaderFailTime == null) {
-                    return CompletableFuture.completedFuture(gi);
-                }
-                if (gi.leaderFuture != null) {
-                    return gi.leaderFuture;
-                }
-                if (gi.lastFindLeaderFailTime != null
-                        && System.nanoTime() - gi.lastFindLeaderFailTime.createTimeNanos < 1_000_000_000) {
-                    return DtUtil.failedFuture(new RaftException("find leader fail recently"));
-                }
+            if (!force && gi.leader != null && gi.leader.peer.status == PeerStatus.connected
+                    && gi.firstLeaderFailTime == null) {
+                return CompletableFuture.completedFuture(gi);
+            }
+            if (gi.leaderFuture != null) {
+                return gi.leaderFuture;
+            }
+            if (!force && gi.lastFindLeaderFailTime != null
+                    && System.nanoTime() - gi.lastFindLeaderFailTime.createTimeNanos < 1_000_000_000) {
+                return DtUtil.failedFuture(new RaftException("find leader fail recently"));
             }
             GroupInfo newGroupInfo = gi.startFindLeader();
             groups.put(groupId, newGroupInfo);

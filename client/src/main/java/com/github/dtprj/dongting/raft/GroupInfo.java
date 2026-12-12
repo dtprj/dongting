@@ -106,8 +106,7 @@ public class GroupInfo {
     }
 
     GroupInfo startFindLeader() {
-        return new GroupInfo(groupId, servers, generation + 1, leader, pendingLeaderFuture(),
-                firstLeaderFailTime, null, readServer, readServerRefreshMillis);
+        return copyWith(leader, new CompletableFuture<>(), firstLeaderFailTime, null);
     }
 
     private CompletableFuture<GroupInfo> pendingLeaderFuture() {

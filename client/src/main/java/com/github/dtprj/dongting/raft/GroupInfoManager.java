@@ -30,8 +30,8 @@ public interface GroupInfoManager {
     GroupInfo getGroup(Integer groupId);
 
     /**
-     * Looks up the leader and returns the group snapshot containing it.
-     * Callbacks must not block the client executor.
+     * Refreshes the leader and returns the group snapshot containing it. Concurrent calls for
+     * the same group share the lookup. Callbacks must not block the client executor.
      */
     CompletableFuture<GroupInfo> fetchLeader(int groupId);
 

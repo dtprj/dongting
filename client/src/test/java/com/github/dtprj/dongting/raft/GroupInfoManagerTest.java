@@ -480,36 +480,33 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.start();
         setupNodes();
 
-        // Use pending futures so leader is not resolved immediately
-        CompletableFuture<QueryStatusResp> pending1 = new CompletableFuture<>();
-        client.queryResponses.add(pending1);
+        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
+        CompletableFuture<QueryStatusResp> replacement = new CompletableFuture<>();
+        client.queryResponses.add(pending);
+        client.queryResponses.add(replacement);
 
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi.leaderFuture);
-        assertFalse(gi.leaderFuture.isDone());
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
+        GroupInfo gi = manager.getGroup(1);
+        CompletableFuture<GroupInfo> shared = manager.updateLeaderInfo(1, false);
+        assertSame(gi.leaderFuture, shared);
+        CompletableFuture<GroupInfo> forced = manager.fetchLeader(1);
+        assertTrue(manager.fetchLeader(1).cancel(false));
+        assertEquals(1, client.queryCount);
+        assertSame(gi, manager.getGroup(1));
 
-        int queriesBefore = client.queryCount;
-
-        // Call updateLeaderInfo again - should reuse the existing future
-        CompletableFuture<GroupInfo> f = client.groupInfoManager.updateLeaderInfo(1, false);
-        assertSame(gi.leaderFuture, f);
-
-        // No new queries yet (the first is still pending)
-        assertEquals(queriesBefore, client.queryCount);
-
-        CompletableFuture<QueryStatusResp> pending2 = new CompletableFuture<>();
-        client.queryResponses.add(pending2);
-        CompletableFuture<GroupInfo> forced = client.getGroupInfoManager().fetchLeader(1);
-        pending1.complete(createStatusResp(1, 3));
-        assertFalse(f.isDone());
+        // Only a membership change restarts the probe, keeping the same waiters.
+        manager.addOrUpdateGroup(1, new int[]{1, 2});
+        assertEquals(2, client.queryCount);
+        pending.complete(createStatusResp(1, 1));
+        assertSame(shared, manager.getGroup(1).leaderFuture);
+        assertFalse(shared.isDone());
         assertFalse(forced.isDone());
 
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2});
-        pending2.complete(createStatusResp(1, 1));
-        GroupInfo current = client.getGroupInfoManager().getGroup(1);
+        replacement.complete(createStatusResp(1, 2));
+        GroupInfo current = manager.getGroup(1);
         assertSame(client.getNode(2), current.leader);
-        assertSame(current, f.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertSame(current, shared.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertSame(current, forced.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
     }
 
