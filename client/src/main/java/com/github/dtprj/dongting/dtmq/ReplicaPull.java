@@ -118,7 +118,7 @@ final class ReplicaPull {
                 callback.call(null, ex);
             } else {
                 GroupInfo current = groupInfoManager.getGroup(req.groupId);
-                if (current == null) {
+                if (current == null || !current.sameGroup(selected)) {
                     callback.call(null, new NoSuchGroupException(req.groupId));
                 } else if (current.servers != selected.servers && !current.contains(selected.readServer)) {
                     select(current, req, timeout, callback);
@@ -136,7 +136,7 @@ final class ReplicaPull {
         nioClient.sendRequest(node.peer, packet, MqClient.PULL_DECODER, timeout, (result, ex) -> {
             MqPullResp resp = ex == null ? result.getBody() : null;
             if (resp != null && resp.readyForLocalRead) {
-                groupInfoManager.refreshReadServer(req.groupId, node);
+                groupInfoManager.refreshReadServer(group, node);
             } else if (ex == null || RaftClient.shouldMarkServerFailed(ex, afterLookup)) {
                 // Updating GroupInfo takes the raft lock; complete the pull after invalidation, off the I/O thread.
                 raftClient.executeInBizExecutor(() -> {

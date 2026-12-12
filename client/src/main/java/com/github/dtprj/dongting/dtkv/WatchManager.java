@@ -307,8 +307,8 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private boolean groupContainsPeer(int groupId, Peer peer) {
         GroupInfo gi = groupInfoManager.getGroup(groupId);
         if (gi != null) {
-            for (GroupInfo.Server s : gi.servers) {
-                if (s.node.peer == peer) {
+            for (RaftNode node : gi.servers) {
+                if (node.peer == peer) {
                     return true;
                 }
             }
@@ -400,12 +400,12 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 return;
             }
             if (gi.servers != gw.group.servers) {
-                gw.group = gi;
-                // a server still in the list keeps serving, in-flight requests stay valid
-                if (gw.server == null || !gi.contains(gw.server)) {
+                // A retained member can keep serving across updates, but not across group removal.
+                if (!gi.sameGroup(gw.group) || gw.server == null || !gi.contains(gw.server)) {
                     gw.server = null;
                     gw.busy = false;
                 }
+                gw.group = gi;
             }
             if (gw.busy) {
                 return;
@@ -715,7 +715,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                     findWatchServerInLock(gw);
                     return;
                 } else {
-                    groupInfoManager.refreshReadServer(gw.groupId, server);
+                    groupInfoManager.refreshReadServer(gw.group, server);
                     gw.needCheckServer = false;
                     int expected = registeredWatchCount(gw);
                     if (resp.watchCount < expected) {

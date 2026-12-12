@@ -292,33 +292,27 @@ public class RaftClient extends AbstractLifeCircle {
             return;
         }
         try {
-            if (groupInfo.leader != null && groupInfo.leader.peer.status == PeerStatus.connected
-                    && (groupInfo.firstLeaderFailTime == null ||
-                    System.nanoTime() - groupInfo.firstLeaderFailTime.createTimeNanos < 1_000_000_000)) {
-                // one raft group has only one leader, if leader rpc fails, don't trigger findLeader at once,
-                // the request still send to the current leader
+            if (groupInfo.canSendToLeader()) {
                 send(groupInfo, request, decoder, timeout, callback, 0, false);
             } else {
-                sendAfterUpdateLeader(groupId, request, decoder, 0, timeout, callback, groupInfo);
+                sendAfterUpdateLeader(groupInfo, request, decoder, 0, timeout, callback);
             }
         } catch (Throwable e) {
             handleSendEx(callback, e);
         }
     }
 
-    private <T> void sendAfterUpdateLeader(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                           int retry, DtTime timeout, RpcCallback<T> callback, GroupInfo groupInfo) {
-        CompletableFuture<GroupInfo> leaderFuture;
-        if (groupInfo.leaderFuture == null) {
-            leaderFuture = groupInfoManager.updateLeaderInfo(groupId, false);
-        } else {
-            leaderFuture = groupInfo.leaderFuture;
-        }
+    private <T> void sendAfterUpdateLeader(GroupInfo group, WritePacket request, DecoderCallbackCreator<T> decoder,
+                                           int retry, DtTime timeout, RpcCallback<T> callback) {
+        int groupId = group.groupId;
+        CompletableFuture<GroupInfo> leaderFuture = groupInfoManager.updateLeaderInfo(group, false);
         CompletableFuture<GroupInfo> waiter = awaitLookup(leaderFuture, timeout,
                 () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
         waiter.whenComplete((gi, ex) -> {
             if (ex != null) {
                 invokeOriginCallback(callback, null, ex);
+            } else if (group.state.info == null) {
+                invokeOriginCallback(callback, null, new NoSuchGroupException(groupId));
             } else if (timeout.isTimeout()) {
                 invokeOriginCallback(callback, null, new RaftTimeoutException(
                         "timeout after find leader for group " + groupId));
@@ -376,8 +370,7 @@ public class RaftClient extends AbstractLifeCircle {
                                     if (newGroupInfo.leader.peer.status == PeerStatus.connected) {
                                         send(newGroupInfo, request, decoder, timeout, c, 1, true);
                                     } else {
-                                        sendAfterUpdateLeader(groupInfo.groupId, request, decoder, 1, timeout,
-                                                c, newGroupInfo);
+                                        sendAfterUpdateLeader(newGroupInfo, request, decoder, 1, timeout, c);
                                     }
                                 } catch (Throwable retryEx) {
                                     handleSendEx(c, retryEx);
@@ -397,8 +390,7 @@ public class RaftClient extends AbstractLifeCircle {
                         if (request.canRetry() && retry == 0 && status == STATUS_RUNNING) {
                             try {
                                 request.prepareRetry();
-                                // the groupInfo is not latest, it's ok here
-                                sendAfterUpdateLeader(groupInfo.groupId, request, decoder, 1, timeout, c, groupInfo);
+                                sendAfterUpdateLeader(groupInfo, request, decoder, 1, timeout, c);
                             } catch (Throwable retryEx) {
                                 handleSendEx(c, retryEx);
                             }

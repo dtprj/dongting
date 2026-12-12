@@ -32,7 +32,6 @@ import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
-import com.github.dtprj.dongting.raft.GroupInfo;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -648,9 +647,9 @@ public class WatchManagerTest implements KvListener {
 
         raftClient.probe = null;
         Peer other = null;
-        for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
-            if (s.node != current) {
-                other = s.node.peer;
+        for (RaftNode node : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
+            if (node != current) {
+                other = node.peer;
                 break;
             }
         }
@@ -780,9 +779,9 @@ public class WatchManagerTest implements KvListener {
         // the real push goes through KvClientProcessor, lock in the server nodeId assumption
         assertEquals(current.nodeId, manager.lastNotifyNodeId);
         int oldNodeId = 0;
-        for (GroupInfo.Server s : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
-            if (s.node != current) {
-                oldNodeId = s.node.nodeId;
+        for (RaftNode node : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
+            if (node != current) {
+                oldNodeId = node.nodeId;
                 break;
             }
         }
