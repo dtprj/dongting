@@ -452,10 +452,6 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     && System.nanoTime() - state.lastFindLeaderFailTime.createTimeNanos < 1_000_000_000) {
                 return DtUtil.failedFuture(new RaftException("find leader fail recently"));
             }
-            if (current.leader != null) {
-                // Ignore feedback from requests sent before this refresh, even for the same leader.
-                state.setLeader(current.leader, current.route.firstFailTime);
-            }
             return startLeaderLookup(state);
         } finally {
             lock.unlock();
@@ -463,6 +459,11 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     private CompletableFuture<GroupInfo> startLeaderLookup(GroupState state) {
+        GroupInfo current = state.info;
+        if (current.leader != null) {
+            // Ignore feedback from requests sent before this lookup, even for the same leader.
+            state.setLeader(current.leader, current.route.firstFailTime);
+        }
         log.info("find leader for group {}", state.groupId);
         LeaderLookup lookup = new LeaderLookup(state);
         state.lastFindLeaderFailTime = null;

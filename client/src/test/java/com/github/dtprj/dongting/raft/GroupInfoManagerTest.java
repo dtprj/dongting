@@ -452,26 +452,37 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testGroupUpdateReuseOldLeader() {
+    public void testGroupUpdateReuseOldLeader() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
+        CompletableFuture<QueryStatusResp> probe = new CompletableFuture<>();
+        client.queryResponses.add(probe);
 
-        // Add group, leader resolves to node 2
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi1 = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi1.leader);
-        assertEquals(2, gi1.leader.nodeId);
-        assertNull(gi1.state.leaderLookup);
+        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
+        GroupInfo gi1 = manager.getGroup(1);
+        assertSame(client.getNode(2), gi1.leader);
 
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{2, 3});
-        GroupInfo gi2 = client.getGroupInfoManager().getGroup(1);
+        manager.addOrUpdateGroup(1, new int[]{2, 3});
+        GroupInfo gi2 = manager.getGroup(1);
         assertFalse(gi1.sameMembership(gi2));
         assertSame(client.getNode(1), gi1.serverAt(0));
         assertNull(gi2.findNode(1));
         assertSame(gi1.leader, gi2.leader);
         assertSame(gi1.server(gi1.leader), gi2.server(gi2.leader));
-        assertNull(gi2.state.leaderLookup);
+        assertEquals(1, client.queryCount);
+
+        // Feedback still applies until a membership update starts a new lookup.
+        manager.updateFirstLeaderFailTime(gi1);
+        assertNotNull(gi2.route.firstFailTime);
+        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
+        assertEquals(2, client.queryCount);
+        CompletableFuture<GroupInfo> lookup = manager.fetchLeader(1);
+        manager.updateLeaderFromExtra(new byte[]{'3'}, gi2);
+        probe.complete(createStatusResp(1, 1));
+        assertSame(client.getNode(1), lookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS).leader);
     }
 
     @Test
