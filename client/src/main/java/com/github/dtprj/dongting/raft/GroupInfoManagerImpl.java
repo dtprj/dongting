@@ -455,7 +455,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         lock.lock();
         try {
             GroupInfo current = groups.get(oldGroupInfo.groupId);
-            if (current == null || current.serversEpoch != oldGroupInfo.serversEpoch) {
+            if (current == null || current.generation != oldGroupInfo.generation) {
                 return;
             }
             if (current.leader != null) {
@@ -488,7 +488,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 log.error("group {} is removed", lastReqGroupInfo.groupId);
                 return null;
             }
-            if (currentGroupInfo.serversEpoch != lastReqGroupInfo.serversEpoch) {
+            if (currentGroupInfo.generation != lastReqGroupInfo.generation) {
                 if (currentGroupInfo.leader != null && currentGroupInfo.leader.nodeId == suggestLeaderId) {
                     return currentGroupInfo;
                 } else {
@@ -546,18 +546,18 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
     private final class LeaderLookup {
         private final int groupId;
-        private final int epoch;
+        private final int generation;
         private final Iterator<Server> candidates;
 
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
-            epoch = group.serversEpoch;
+            generation = group.generation;
             candidates = orderedCandidates(group, false).iterator();
         }
 
         private GroupInfo currentGroup() {
             GroupInfo current = groups.get(groupId);
-            return current != null && current.serversEpoch == epoch ? current : null;
+            return current != null && current.generation == generation ? current : null;
         }
 
         // caller holds the RaftClient lock

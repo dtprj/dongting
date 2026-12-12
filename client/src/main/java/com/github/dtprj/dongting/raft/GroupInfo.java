@@ -32,7 +32,7 @@ public class GroupInfo {
     public final int groupId;
     public final List<Server> servers;
     // Generation of the members, leader and leader lookup attempt; overflow is allowed.
-    public final int serversEpoch;
+    final int generation;
     public final RaftNode leader;
 
     final CompletableFuture<GroupInfo> leaderFuture;
@@ -61,12 +61,12 @@ public class GroupInfo {
         return Collections.unmodifiableList(servers);
     }
 
-    private GroupInfo(int groupId, List<Server> servers, int serversEpoch, RaftNode leader,
+    private GroupInfo(int groupId, List<Server> servers, int generation, RaftNode leader,
                       CompletableFuture<GroupInfo> leaderFuture, DtTime firstLeaderFailTime,
                       DtTime lastFindLeaderFailTime, RaftNode readServer, long readServerRefreshMillis) {
         this.groupId = groupId;
         this.servers = servers;
-        this.serversEpoch = serversEpoch;
+        this.generation = generation;
         this.leader = leader;
         this.leaderFuture = leaderFuture;
         this.firstLeaderFailTime = firstLeaderFailTime;
@@ -84,7 +84,7 @@ public class GroupInfo {
 
     GroupInfo replaceServers(List<RaftNode> nodes, RaftNode leader, boolean findLeader) {
         RaftNode rs = readServer != null && nodes.contains(readServer) ? readServer : null;
-        return new GroupInfo(groupId, buildServers(nodes, this), serversEpoch + 1, leader,
+        return new GroupInfo(groupId, buildServers(nodes, this), generation + 1, leader,
                 findLeader ? pendingLeaderFuture() : null, null, null, rs, rs == null ? 0 : readServerRefreshMillis);
     }
 
@@ -97,7 +97,7 @@ public class GroupInfo {
     }
 
     GroupInfo startFindLeader() {
-        return new GroupInfo(groupId, servers, serversEpoch + 1, leader, pendingLeaderFuture(),
+        return new GroupInfo(groupId, servers, generation + 1, leader, pendingLeaderFuture(),
                 firstLeaderFailTime, null, readServer, readServerRefreshMillis);
     }
 
@@ -120,12 +120,12 @@ public class GroupInfo {
     private GroupInfo copyWith(RaftNode leader, CompletableFuture<GroupInfo> leaderFuture,
                                DtTime firstLeaderFailTime, DtTime lastFindFailTime) {
         boolean sameGeneration = leader == this.leader && leaderFuture == this.leaderFuture;
-        return new GroupInfo(groupId, servers, sameGeneration ? serversEpoch : serversEpoch + 1,
+        return new GroupInfo(groupId, servers, sameGeneration ? generation : generation + 1,
                 leader, leaderFuture, firstLeaderFailTime, lastFindFailTime, readServer, readServerRefreshMillis);
     }
 
     GroupInfo withReadServer(RaftNode node) {
-        return new GroupInfo(groupId, servers, serversEpoch, leader, leaderFuture,
+        return new GroupInfo(groupId, servers, generation, leader, leaderFuture,
                 firstLeaderFailTime, lastFindLeaderFailTime, node, node == null ? 0 : System.currentTimeMillis());
     }
 
