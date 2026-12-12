@@ -42,10 +42,8 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class GroupInfoManagerTest extends RaftClientTestBase {
 
-    // ==================== Group Management (7 tests) ====================
-
     @Test
-    public void testClientAddOrUpdateGroupNew() {
+    public void testClientAddOrUpdateGroupSameMembers() {
         client = new TestRaftClient();
         client.start();
         setupNodes();
@@ -58,23 +56,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertEquals(3, gi.serverCount());
         assertNotNull(gi.leader);
         assertEquals(2, gi.leader.nodeId);
-        assertNull(gi.state.leaderLookup);
-        assertTrue(client.queryCount >= 1);
-    }
-
-    @Test
-    public void testClientAddOrUpdateGroupSameMembers() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi1 = client.getGroupInfoManager().getGroup(1);
-        // first query resolves leader to node 2
-        assertNotNull(gi1.leader);
 
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{3, 2, 1});
-        assertSame(gi1, client.getGroupInfoManager().getGroup(1));
+        assertSame(gi, client.getGroupInfoManager().getGroup(1));
+        assertEquals(1, client.queryCount);
     }
 
     @Test
@@ -222,94 +207,17 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
                 () -> leader.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
     }
 
-    // ==================== Leader Finding (10 tests) ====================
-
-    @Test
-    public void testFindLeaderSyncResponse() {
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 99})
+    public void testFindLeaderSkipsInvalidLeader(int leaderId) {
         client = new TestRaftClient();
         client.start();
         setupNodes();
 
-        // default queryRaftServerStatus returns leaderId=2
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi.leader);
-        assertEquals(2, gi.leader.nodeId);
-        assertNull(gi.state.leaderLookup);
-        assertTrue(client.queryCount >= 1);
-    }
-
-    @Test
-    public void testFindLeaderAllNodesFail() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-
-        // All queries fail
-        client.queryResponses.add(CompletableFuture.failedFuture(new RaftException("fail1")));
-        client.queryResponses.add(CompletableFuture.failedFuture(new RaftException("fail2")));
-        client.queryResponses.add(CompletableFuture.failedFuture(new RaftException("fail3")));
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-
-        // After all queries fail, the group info records the find fail time
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNull(gi.leader);
-        assertNull(gi.state.leaderLookup);
-        assertNotNull(gi.state.lastFindLeaderFailTime);
-    }
-
-    @Test
-    public void testFindLeaderLeaderIdNegative() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-
-        // First returns negative leaderId, second returns valid
-        QueryStatusResp resp1 = createStatusResp(1, -1);
-        client.queryResponses.add(CompletableFuture.completedFuture(resp1));
-        // default response (leaderId=2) will be used for subsequent queries
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi.leader);
-        assertEquals(2, gi.leader.nodeId);
-    }
-
-    @Test
-    public void testFindLeaderLeaderIdZero() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-
-        // First returns 0 (no leader), second returns valid
-        QueryStatusResp resp1 = createStatusResp(1, 0);
-        client.queryResponses.add(CompletableFuture.completedFuture(resp1));
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi.leader);
-        assertEquals(2, gi.leader.nodeId);
-    }
-
-    @Test
-    public void testFindLeaderNotInGroup() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-
-        // First returns leaderId=99 (not in group), second returns valid
-        QueryStatusResp resp1 = createStatusResp(1, 99);
-        client.queryResponses.add(CompletableFuture.completedFuture(resp1));
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi.leader);
-        assertEquals(2, gi.leader.nodeId);
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, leaderId)));
+        setupGroupWithLeader();
+        assertEquals(2, client.queryCount);
+        assertSame(client.getNode(2), client.getGroupInfoManager().getGroup(1).leader);
     }
 
     @Test
@@ -320,10 +228,12 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfoManagerImpl manager = client.groupInfoManager;
         CompletableFuture<QueryStatusResp> leaderProbe = new CompletableFuture<>();
         CompletableFuture<QueryStatusResp> readProbe = new CompletableFuture<>();
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
         client.queryResponses.add(leaderProbe);
         client.queryResponses.add(readProbe);
         setupGroupWithLeader();
         GroupInfo old = manager.getGroup(1);
+        manager.fetchLeader(1);
         CompletableFuture<GroupInfo> read = manager.findReadServerAfterFailure(old, client.getNode(2));
         WaitUtil.waitUtil(() -> readProbe.getNumberOfDependents() > 0);
         manager.removeGroup(1);
@@ -335,9 +245,11 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         readProbe.complete(late);
         assertInstanceOf(NoSuchGroupException.class, assertThrows(ExecutionException.class,
                 () -> read.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+        manager.updateFirstLeaderFailTime(old);
         manager.markReadServerFailed(old, client.getNode(2));
         GroupInfo current = manager.getGroup(1);
         assertSame(client.getNode(2), current.leader);
+        assertEquals(0, current.firstFailMillis);
         assertNull(current.readServer);
         assertEquals(0, current.server(current.leader).lastFailureMillis);
     }
@@ -365,7 +277,6 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         CompletableFuture<Void> checked = manager.fetchLeader(1).handle((result, ex) -> {
             assertFalse(lock.isHeldByCurrentThread());
             GroupInfo current = manager.getGroup(1);
-            assertNull(current.state.leaderLookup);
             if (success) {
                 assertNull(ex);
                 assertSame(current, result);
@@ -384,19 +295,6 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
             connect.completeExceptionally(failure);
         }
         checked.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
-    }
-
-    @Test
-    public void testFetchLeader() throws Exception {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-        setupGroupWithLeader();
-
-        CompletableFuture<GroupInfo> f = client.getGroupInfoManager().fetchLeader(1);
-        RaftNode leader = f.get(Tick.tick(3000), TimeUnit.MILLISECONDS).leader;
-        assertNotNull(leader);
-        assertEquals(2, leader.nodeId);
     }
 
     @Test
@@ -427,8 +325,6 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertEquals(queriesBefore, client.queryCount);
     }
 
-    // ==================== Additional Scenarios (6 tests) ====================
-
     @Test
     public void testFindLeaderFastFail() {
         client = new TestRaftClient();
@@ -443,12 +339,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertNull(gi.leader);
-        assertNull(gi.state.leaderLookup);
-        assertNotNull(gi.state.lastFindLeaderFailTime);
 
-        // Try again quickly - should fast fail due to lastFindFailTime
         CompletableFuture<GroupInfo> f2 = client.groupInfoManager.updateLeaderInfo(gi, false);
         assertTrue(f2.isCompletedExceptionally());
+        assertEquals(3, client.queryCount);
     }
 
     @Test
@@ -476,10 +370,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         // Feedback still applies until a membership update starts a new lookup.
         manager.updateFirstLeaderFailTime(gi1);
-        long firstFailMillis = gi2.route.firstFailMillis;
+        long firstFailMillis = gi2.firstFailMillis;
         assertTrue(firstFailMillis > 0);
         manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
-        assertEquals(firstFailMillis, manager.getGroup(1).route.firstFailMillis);
+        assertEquals(firstFailMillis, manager.getGroup(1).firstFailMillis);
         assertEquals(2, client.queryCount);
         CompletableFuture<GroupInfo> lookup = manager.fetchLeader(1);
         manager.updateLeaderFromExtra(new byte[]{'3'}, gi2);
@@ -566,7 +460,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         CompletableFuture<GroupInfo> fetch = manager.fetchReadServer(1);
-        manager.updateFirstLeaderFailTime(manager.getGroup(1));
+        manager.updateLeaderFromExtra(new byte[]{'3'}, manager.getGroup(1));
         CompletableFuture<GroupInfo> waiter = manager.fetchReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
         assertInstanceOf(NetTimeoutException.class,
                 assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
@@ -574,6 +468,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         pending.complete(status);
         GroupInfo selected = fetch.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertEquals(2, client.queryCount);
+        assertSame(client.getNode(3), selected.leader);
         assertSame(selected.readServer, manager.getCachedReadServer(manager.getGroup(1)));
     }
 
@@ -619,10 +514,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         GroupInfo before = manager.getGroup(1);
-        CompletableFuture<GroupInfo> lookup = manager.updateLeaderInfo(before, true);
+        CompletableFuture<GroupInfo> lookup = manager.fetchLeader(1);
         GroupInfo gi = manager.getGroup(1);
         manager.updateFirstLeaderFailTime(before);
-        assertEquals(0, gi.route.firstFailMillis);
+        assertEquals(0, gi.firstFailMillis);
         assertFalse(lookup.isDone());
 
         QueryStatusResp status = createStatusResp(1, 2);
@@ -643,15 +538,16 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         manager.updateFirstLeaderFailTime(gi);
         GroupInfo updated = client.getGroupInfoManager().getGroup(1);
         assertNotSame(gi, updated);
-        assertTrue(updated.route.firstFailMillis > 0);
+        assertTrue(updated.firstFailMillis > 0);
         assertSame(readServer, updated.readServer);
-        assertSame(lookup, manager.updateLeaderInfo(updated, false));
+        CompletableFuture<GroupInfo> joined = manager.updateLeaderInfo(updated, false);
 
         pending.complete(createStatusResp(1, 2));
         GroupInfo result = lookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertSame(result, joined.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertEquals(2, result.leader.nodeId);
         manager.updateFirstLeaderFailTime(gi);
-        assertEquals(0, result.route.firstFailMillis);
+        assertEquals(0, result.firstFailMillis);
     }
 
     @Test

@@ -325,7 +325,6 @@ public class RaftClientTest extends RaftClientTestBase {
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertNull(gi.leader);
-        assertNotNull(gi.state.leaderLookup);
 
         // Now send request - should wait for leader to be found
         MockWritePacket request = new MockWritePacket(true);
@@ -350,7 +349,7 @@ public class RaftClientTest extends RaftClientTestBase {
         client.failLastSend(ex);
         assertSame(ex, exRef.get());
         GroupInfo selected = client.getGroupInfoManager().getGroup(1);
-        assertEquals(0, selected.route.firstFailMillis);
+        assertEquals(0, selected.firstFailMillis);
         assertEquals(0, selected.server(selected.leader).lastFailureMillis);
     }
 
@@ -443,21 +442,21 @@ public class RaftClientTest extends RaftClientTestBase {
                 });
 
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertEquals(0, gi.route.firstFailMillis);
+        assertEquals(0, gi.firstFailMillis);
 
         NetCodeException nce = new NetCodeException(CmdCodes.SYS_ERROR, "sys error");
         client.failLastSend(nce);
 
         assertSame(nce, exRef.get());
         assertEquals(1, client.sendCount);
-        assertTrue(gi.route.firstFailMillis > 0);
-        assertEquals(gi.route.firstFailMillis, gi.server(gi.leader).lastFailureMillis);
+        assertTrue(gi.firstFailMillis > 0);
+        assertEquals(gi.firstFailMillis, gi.server(gi.leader).lastFailureMillis);
         assertTrue(gi.canSendToLeader());
 
-        gi.route.firstFailMillis = System.currentTimeMillis() - 1_000;
+        gi.firstFailMillis = System.currentTimeMillis() - 1_000;
         client.groupInfoManager.updateFirstLeaderFailTime(gi);
         assertFalse(gi.canSendToLeader());
-        gi.route.firstFailMillis = Long.MAX_VALUE; // clock moved backwards
+        gi.firstFailMillis = Long.MAX_VALUE; // clock moved backwards
         assertFalse(gi.canSendToLeader());
     }
 
@@ -484,7 +483,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         assertNotNull(exRef.get());
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertEquals(0, gi.route.firstFailMillis);
+        assertEquals(0, gi.firstFailMillis);
         assertEquals(1, client.sendCount);
     }
 
@@ -511,7 +510,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         assertNotNull(exRef.get());
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertTrue(gi.route.firstFailMillis > 0);
+        assertTrue(gi.firstFailMillis > 0);
         assertEquals(1, client.sendCount);
     }
 

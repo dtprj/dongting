@@ -15,7 +15,10 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.PeerStatus;
+import com.github.dtprj.dongting.raft.GroupInfoManagerImpl.LeaderLookup;
+import com.github.dtprj.dongting.raft.GroupInfoManagerImpl.ReadServerLookup;
 
 import java.util.Map;
 
@@ -30,24 +33,16 @@ public final class GroupInfo {
     // Best-effort cache of a node that was ready for local reads.
     public final RaftNode readServer;
 
-    final GroupState state;
+    private final Object registration;
     final Server[] servers; // Replaced only on membership changes, never modified in place.
-    final LeaderRoute route;
     final Server readCache;
+    final long leaderVersion;
+    volatile long firstFailMillis;
 
-    // RPC feedback belongs to one leader route, independent of read-server changes.
-    static final class LeaderRoute {
-        final RaftNode node;
-        volatile long firstFailMillis;
-
-        LeaderRoute(RaftNode node) {
-            this.node = node;
-        }
-
-        boolean isHealthy() {
-            return node != null && node.peer.status == PeerStatus.connected && firstFailMillis == 0;
-        }
-    }
+    // Only access on the current snapshot under the RaftClient lock.
+    LeaderLookup leaderLookup;
+    ReadServerLookup readLookup;
+    DtTime lastFindLeaderFailTime;
 
     static final class Server {
         final RaftNode node;
@@ -59,8 +54,7 @@ public final class GroupInfo {
         }
     }
 
-    static GroupInfo forServers(GroupState state, int[] ids, Map<Integer, RaftNode> nodes) {
-        GroupInfo old = state.info;
+    static GroupInfo forServers(int groupId, GroupInfo old, int[] ids, Map<Integer, RaftNode> nodes) {
         Server[] servers = new Server[ids.length];
         for (int i = 0; i < ids.length; i++) {
             RaftNode node = nodes.get(ids[i]);
@@ -70,27 +64,66 @@ public final class GroupInfo {
             Server existing = old == null ? null : old.server(node);
             servers[i] = existing == null ? new Server(node) : existing;
         }
-        LeaderRoute route = old != null && findServer(servers, old.leader) != null
-                ? old.route : new LeaderRoute(null);
-        Server read = old == null ? null : findServer(servers, old.readServer);
-        return new GroupInfo(state, servers, route, read);
+        if (old == null) {
+            return new GroupInfo(groupId, servers);
+        }
+        RaftNode leader = findServer(servers, old.leader) == null ? null : old.leader;
+        Server read = findServer(servers, old.readServer);
+        long version = leader == old.leader ? old.leaderVersion : old.leaderVersion + 1;
+        GroupInfo updated = new GroupInfo(old, servers, leader, read, version);
+        updated.lastFindLeaderFailTime = null;
+        return updated;
     }
 
-    GroupInfo(GroupState state, Server[] servers, LeaderRoute route, Server readCache) {
-        this.groupId = state.groupId;
+    private GroupInfo(int groupId, Server[] servers) {
+        this.groupId = groupId;
+        this.registration = new Object();
         this.servers = servers;
-        this.leader = route.node;
+        this.leader = null;
+        this.readServer = null;
+        this.readCache = null;
+        this.leaderVersion = 0;
+    }
+
+    private GroupInfo(GroupInfo old, Server[] servers, RaftNode leader, Server readCache, long leaderVersion) {
+        this.groupId = old.groupId;
+        this.registration = old.registration;
+        this.servers = servers;
+        this.leader = leader;
         this.readServer = readCache == null ? null : readCache.node;
-        this.state = state;
-        this.route = route;
         this.readCache = readCache;
+        this.leaderVersion = leaderVersion;
+        if (leaderVersion == old.leaderVersion) {
+            this.firstFailMillis = old.firstFailMillis;
+        }
+        this.leaderLookup = old.leaderLookup;
+        this.readLookup = old.readLookup;
+        this.lastFindLeaderFailTime = old.lastFindLeaderFailTime;
+    }
+
+    GroupInfo withLeader(RaftNode leader) {
+        return new GroupInfo(this, servers, leader, readCache, leaderVersion + 1);
+    }
+
+    GroupInfo renewLeaderVersion() {
+        GroupInfo updated = withLeader(leader);
+        updated.firstFailMillis = firstFailMillis;
+        return updated;
+    }
+
+    GroupInfo withReadServer(Server server) {
+        return new GroupInfo(this, servers, leader, server, leaderVersion);
+    }
+
+    boolean isLeaderHealthy() {
+        return leader != null && leader.peer.status == PeerStatus.connected && firstFailMillis == 0;
     }
 
     boolean canSendToLeader() {
         if (leader == null || leader.peer.status != PeerStatus.connected) {
             return false;
         }
-        long firstFailMillis = route.firstFailMillis;
+        long firstFailMillis = this.firstFailMillis;
         if (firstFailMillis == 0) {
             return true;
         }
@@ -100,7 +133,7 @@ public final class GroupInfo {
 
     /** A registration survives membership changes but ends when the group is removed. */
     public boolean sameRegistration(GroupInfo other) {
-        return state == other.state;
+        return registration == other.registration;
     }
 
     /** True if both snapshots share the same membership revision. */

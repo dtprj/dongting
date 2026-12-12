@@ -311,7 +311,7 @@ public class RaftClient extends AbstractLifeCircle {
         waiter.whenComplete((gi, ex) -> {
             if (ex != null) {
                 invokeOriginCallback(callback, null, ex);
-            } else if (group.state.info == null) {
+            } else if (groupInfoManager.currentGroup(group) == null) {
                 invokeOriginCallback(callback, null, new NoSuchGroupException(groupId));
             } else if (timeout.isTimeout()) {
                 invokeOriginCallback(callback, null, new RaftTimeoutException(
