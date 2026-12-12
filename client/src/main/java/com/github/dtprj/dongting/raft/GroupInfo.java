@@ -96,6 +96,15 @@ public class GroupInfo {
         return copyWith(null, null, null, null);
     }
 
+    GroupInfo invalidateLeader() {
+        if (leaderFuture == null) {
+            return withoutLeader();
+        }
+        // Keep the generation of the in-flight lookup so its reply can still complete the future.
+        return new GroupInfo(groupId, servers, generation, null, leaderFuture, null, null,
+                readServer, readServerRefreshMillis);
+    }
+
     GroupInfo startFindLeader() {
         return new GroupInfo(groupId, servers, generation + 1, leader, pendingLeaderFuture(),
                 firstLeaderFailTime, null, readServer, readServerRefreshMillis);

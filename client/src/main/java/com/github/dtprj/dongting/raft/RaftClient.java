@@ -291,26 +291,23 @@ public class RaftClient extends AbstractLifeCircle {
             invokeOriginCallback(callback, null, new NoSuchGroupException(groupId));
             return;
         }
-        boolean getPermit = false;
         try {
-            getPermit = nioClient.acquirePermit(request, timeout);
             if (groupInfo.leader != null && groupInfo.leader.peer.status == PeerStatus.connected
                     && (groupInfo.firstLeaderFailTime == null ||
                     System.nanoTime() - groupInfo.firstLeaderFailTime.createTimeNanos < 1_000_000_000)) {
                 // one raft group has only one leader, if leader rpc fails, don't trigger findLeader at once,
                 // the request still send to the current leader
-                send(groupInfo, request, decoder, timeout, callback, 0, getPermit, false);
+                send(groupInfo, request, decoder, timeout, callback, 0, false);
             } else {
-                sendAfterUpdateLeader(groupId, request, decoder, 0, timeout, callback, groupInfo, getPermit);
+                sendAfterUpdateLeader(groupId, request, decoder, 0, timeout, callback, groupInfo);
             }
         } catch (Throwable e) {
-            handleSendEx(request, callback, e, getPermit);
+            handleSendEx(callback, e);
         }
     }
 
     private <T> void sendAfterUpdateLeader(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                           int retry, DtTime timeout, RpcCallback<T> callback, GroupInfo groupInfo,
-                                           boolean getPermit) {
+                                           int retry, DtTime timeout, RpcCallback<T> callback, GroupInfo groupInfo) {
         CompletableFuture<GroupInfo> leaderFuture;
         if (groupInfo.leaderFuture == null) {
             leaderFuture = groupInfoManager.updateLeaderInfo(groupId, false);
@@ -321,41 +318,36 @@ public class RaftClient extends AbstractLifeCircle {
                 () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
         waiter.whenComplete((gi, ex) -> {
             if (ex != null) {
-                if (getPermit) {
-                    nioClient.releasePermit(request);
-                }
                 invokeOriginCallback(callback, null, ex);
             } else if (timeout.isTimeout()) {
-                if (getPermit) {
-                    nioClient.releasePermit(request);
-                }
                 invokeOriginCallback(callback, null, new RaftTimeoutException(
                         "timeout after find leader for group " + groupId));
             } else {
                 try {
-                    send(gi, request, decoder, timeout, callback, retry, getPermit, true);
+                    send(gi, request, decoder, timeout, callback, retry, true);
                 } catch (Throwable e) {
-                    handleSendEx(request, callback, e, getPermit);
+                    handleSendEx(callback, e);
                 }
             }
         });
     }
 
-    private <T> void handleSendEx(WritePacket request, RpcCallback<T> callback, Throwable e, boolean getPermit) {
+    private <T> void handleSendEx(RpcCallback<T> callback, Throwable e) {
         Throwable root = DtUtil.rootCause(e);
         if (e instanceof InterruptedException || root instanceof InterruptedException) {
             DtUtil.restoreInterruptStatus();
-        }
-        if (getPermit) {
-            nioClient.releasePermit(request);
         }
         invokeOriginCallback(callback, null, e);
     }
 
     private <T> void send(GroupInfo groupInfo, WritePacket request, DecoderCallbackCreator<T> decoder,
-                          DtTime timeout, RpcCallback<T> c, int retry, boolean getPermit, boolean afterLookup) {
+                          DtTime timeout, RpcCallback<T> c, int retry, boolean afterLookup) {
+        // Let NIO own the permit per attempt. Lookup and retry callbacks must never wait for one.
+        if (afterLookup) {
+            request.acquirePermitNoWait = true;
+        }
         RpcCallback<T> newCallback = (result, ex) -> wrapCallback(groupInfo, request, decoder, timeout, c,
-                retry, getPermit, result, ex, afterLookup);
+                retry, result, ex, afterLookup);
         sendRpcToPeer(groupInfo.leader.peer, request, decoder, timeout, newCallback);
     }
 
@@ -365,9 +357,8 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     private <T> void wrapCallback(GroupInfo groupInfo, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                  DtTime timeout, RpcCallback<T> c, int retry, boolean getPermit,
+                                  DtTime timeout, RpcCallback<T> c, int retry,
                                   ReadPacket<T> result, Throwable ex, boolean afterLookup) {
-        boolean shouldRelease = getPermit;
         boolean shouldInvokeCallback = true;
         try {
             if (ex instanceof NetCodeException) {
@@ -383,17 +374,14 @@ public class RaftClient extends AbstractLifeCircle {
                                 try {
                                     request.prepareRetry();
                                     if (newGroupInfo.leader.peer.status == PeerStatus.connected) {
-                                        send(newGroupInfo, request, decoder, timeout, c, 1, getPermit, true);
+                                        send(newGroupInfo, request, decoder, timeout, c, 1, true);
                                     } else {
                                         sendAfterUpdateLeader(groupInfo.groupId, request, decoder, 1, timeout,
-                                                c, newGroupInfo, getPermit);
+                                                c, newGroupInfo);
                                     }
-                                    // not release permit, it's released in the callback of send()
                                 } catch (Throwable retryEx) {
-                                    // release in handleSendEx
-                                    handleSendEx(request, c, retryEx, getPermit);
+                                    handleSendEx(c, retryEx);
                                 }
-                                shouldRelease = false;
                                 shouldInvokeCallback = false;
                                 return;
                             }
@@ -410,14 +398,10 @@ public class RaftClient extends AbstractLifeCircle {
                             try {
                                 request.prepareRetry();
                                 // the groupInfo is not latest, it's ok here
-                                sendAfterUpdateLeader(groupInfo.groupId, request, decoder, 1, timeout,
-                                        c, groupInfo, getPermit);
-                                // not release permit, it's released in the callback of send()
+                                sendAfterUpdateLeader(groupInfo.groupId, request, decoder, 1, timeout, c, groupInfo);
                             } catch (Throwable retryEx) {
-                                // release in handleSendEx
-                                handleSendEx(request, c, retryEx, getPermit);
+                                handleSendEx(c, retryEx);
                             }
-                            shouldRelease = false;
                             shouldInvokeCallback = false;
                             return;
                         }
@@ -446,9 +430,6 @@ public class RaftClient extends AbstractLifeCircle {
                 ex.addSuppressed(wrapperCallbackEx);
             }
         } finally {
-            if (shouldRelease) {
-                nioClient.releasePermit(request);
-            }
             if (shouldInvokeCallback) {
                 invokeOriginCallback(c, result, ex);
             }

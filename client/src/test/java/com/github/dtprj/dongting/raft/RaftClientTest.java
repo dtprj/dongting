@@ -246,9 +246,16 @@ public class RaftClientTest extends RaftClientTestBase {
         NetCodeException nce = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader");
         client.failLastSend(nce);
 
-        // Should NOT retry
+        // Do not retry this request, but the next one must look up the leader.
         assertEquals(1, client.sendCount);
-        assertNotNull(exRef.get());
+        assertSame(nce, exRef.get());
+        assertNull(client.getGroupInfoManager().getGroup(1).leader);
+
+        client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                timeout, null);
+        WaitUtil.waitUtil(() -> client.sendCount == 2);
+        assertEquals(2, client.queryCount);
+        client.completeLastSend(new ReadPacket<>());
     }
 
     @Test
@@ -304,8 +311,9 @@ public class RaftClientTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testSendRequestNoLeaderUpdateFirst() {
+    public void testSendRequestNoLeaderUpdateFirst() throws Exception {
         client = new TestRaftClient();
+        client.getNioClient().getConfig().maxOutRequests = 1;
         client.start();
         setupNodes();
 
@@ -328,14 +336,16 @@ public class RaftClientTest extends RaftClientTestBase {
         client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
                 timeout, (result, ex) -> exRef.set(ex));
 
-        // No send yet since leader not found
+        // A waiting request must leave the only permit available for the next probe.
         assertEquals(0, client.sendCount);
+        MockWritePacket probe = new MockWritePacket(false);
+        probe.acquirePermitNoWait = true;
+        assertTrue(client.getNioClient().acquirePermit(probe, timeout));
+        client.getNioClient().releasePermit(probe);
 
-        // Complete the query with leader info
-        QueryStatusResp resp = createStatusResp(1, 2);
-        pending1.complete(resp);
-
+        pending1.complete(createStatusResp(1, 2));
         WaitUtil.waitUtil(() -> client.sendCount == 1);
+        assertTrue(request.acquirePermitNoWait);
 
         NetTimeoutException ex = new NetTimeoutException("response timeout");
         client.failLastSend(ex);

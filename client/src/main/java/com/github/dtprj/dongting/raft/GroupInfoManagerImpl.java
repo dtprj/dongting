@@ -470,39 +470,35 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     GroupInfo updateLeaderFromExtra(byte[] extra, GroupInfo lastReqGroupInfo) {
-        if (extra == null) {
-            log.warn("receive NOT_RAFT_LEADER, but no new leader info, groupId={}", lastReqGroupInfo.groupId);
-            return null;
-        }
-        int suggestLeaderId;
-        try {
-            suggestLeaderId = Integer.parseInt(new String(extra, StandardCharsets.UTF_8));
-        } catch (NumberFormatException e) {
-            log.error("receive NOT_RAFT_LEADER with invalid new leader, groupId={}", lastReqGroupInfo.groupId);
-            return null;
+        int groupId = lastReqGroupInfo.groupId;
+        int suggestedId = 0;
+        if (extra != null) {
+            try {
+                suggestedId = Integer.parseInt(new String(extra, StandardCharsets.UTF_8));
+            } catch (NumberFormatException e) {
+                log.error("receive NOT_RAFT_LEADER with invalid new leader, groupId={}", groupId);
+            }
         }
         lock.lock();
         try {
-            GroupInfo currentGroupInfo = groups.get(lastReqGroupInfo.groupId);
-            if (currentGroupInfo == null) {
-                log.error("group {} is removed", lastReqGroupInfo.groupId);
+            GroupInfo current = groups.get(groupId);
+            if (current == null) {
                 return null;
             }
-            if (currentGroupInfo.generation != lastReqGroupInfo.generation) {
-                if (currentGroupInfo.leader != null && currentGroupInfo.leader.nodeId == suggestLeaderId) {
-                    return currentGroupInfo;
-                } else {
-                    // group info changed, drop the result
-                    log.warn("groupInfo changed, groupId={}", lastReqGroupInfo.groupId);
-                    return null;
-                }
+            if (current.generation != lastReqGroupInfo.generation) {
+                return current.leader != null && current.leader != lastReqGroupInfo.leader
+                        && current.leader.nodeId == suggestedId ? current : null;
             }
-            RaftNode leader = parseLeader(currentGroupInfo, suggestLeaderId);
-            if (leader != null) {
-                return finishLeaderLookup(currentGroupInfo, currentGroupInfo.withLeader(leader), null);
-            } else {
-                return null;
+            RaftNode leader = suggestedId > 0 ? parseLeader(current, suggestedId) : null;
+            if (leader != null && leader != lastReqGroupInfo.leader) {
+                return finishLeaderLookup(current, current.withLeader(leader), null);
             }
+            if (current.leader != null) {
+                log.warn("receive NOT_RAFT_LEADER without a usable redirect, groupId={}, nodeId={}",
+                        groupId, current.leader.nodeId);
+                groups.put(groupId, current.invalidateLeader());
+            }
+            return null;
         } finally {
             lock.unlock();
         }
