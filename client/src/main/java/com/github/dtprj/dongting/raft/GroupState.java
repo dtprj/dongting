@@ -33,9 +33,18 @@ final class GroupState {
         this.groupId = groupId;
     }
 
-    void setLeader(RaftNode leader, long firstFailMillis) {
+    void setLeader(RaftNode leader) {
         GroupInfo current = info;
-        info = new GroupInfo(this, current.servers, new LeaderRoute(leader, firstFailMillis), current.readCache);
+        info = new GroupInfo(this, current.servers, new LeaderRoute(leader), current.readCache);
+    }
+
+    void renewLeaderRoute() {
+        GroupInfo current = info;
+        if (current.leader != null) {
+            LeaderRoute route = new LeaderRoute(current.leader);
+            route.firstFailMillis = current.route.firstFailMillis;
+            info = new GroupInfo(this, current.servers, route, current.readCache);
+        }
     }
 
     GroupInfo cacheReadServer(Server server) {

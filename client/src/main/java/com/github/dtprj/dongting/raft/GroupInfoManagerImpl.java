@@ -419,7 +419,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             if (current.leader != null) {
                 log.warn("receive NOT_RAFT_LEADER without a usable redirect, groupId={}, nodeId={}",
                         state.groupId, current.leader.nodeId);
-                state.setLeader(null, 0);
+                state.setLeader(null);
             }
             return null;
         } finally {
@@ -460,11 +460,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     private CompletableFuture<GroupInfo> startLeaderLookup(GroupState state) {
-        GroupInfo current = state.info;
-        if (current.leader != null) {
-            // Ignore feedback from requests sent before this lookup, even for the same leader.
-            state.setLeader(current.leader, current.route.firstFailMillis);
-        }
+        // Ignore feedback from requests sent before this lookup, even for the same leader.
+        state.renewLeaderRoute();
         log.info("find leader for group {}", state.groupId);
         LeaderLookup lookup = new LeaderLookup(state);
         state.lastFindLeaderFailTime = null;
@@ -474,7 +471,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     private GroupInfo acceptLeader(GroupState state, RaftNode leader) {
-        state.setLeader(leader, 0);
+        state.setLeader(leader);
         return completeLeaderLookup(state, null);
     }
 
@@ -513,7 +510,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         void probeNext() {
             if (!candidates.hasNext()) {
                 log.warn("can't find leader for group {}", groupId);
-                state.setLeader(null, 0);
+                state.setLeader(null);
                 state.lastFindLeaderFailTime = new DtTime();
                 completeLeaderLookup(state, new RaftException("can't find leader for group " + groupId));
                 return;
@@ -593,7 +590,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             } else if (!cancelOnClientError(DtUtil.rootCause(ex))) {
                 state.info.server(leader).lastFailureMillis = System.currentTimeMillis();
                 log.warn("connect to leader {} fail", leader, ex);
-                state.setLeader(null, 0);
+                state.setLeader(null);
                 completeLeaderLookup(state, new RaftException("connect to leader " + leader + " fail", ex));
             }
         }

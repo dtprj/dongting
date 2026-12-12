@@ -40,9 +40,8 @@ public final class GroupInfo {
         final RaftNode node;
         volatile long firstFailMillis;
 
-        LeaderRoute(RaftNode node, long firstFailMillis) {
+        LeaderRoute(RaftNode node) {
             this.node = node;
-            this.firstFailMillis = firstFailMillis;
         }
 
         boolean isHealthy() {
@@ -72,7 +71,7 @@ public final class GroupInfo {
             servers[i] = existing == null ? new Server(node) : existing;
         }
         LeaderRoute route = old != null && findServer(servers, old.leader) != null
-                ? old.route : new LeaderRoute(null, 0);
+                ? old.route : new LeaderRoute(null);
         Server read = old == null ? null : findServer(servers, old.readServer);
         return new GroupInfo(state, servers, route, read);
     }
