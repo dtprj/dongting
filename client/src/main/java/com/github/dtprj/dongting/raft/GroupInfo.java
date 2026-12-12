@@ -73,7 +73,7 @@ public final class GroupInfo {
             servers[i] = existing == null ? new Server(node) : existing;
         }
         LeaderRoute route = old != null && findServer(servers, old.leader) != null
-                ? new LeaderRoute(old.leader, old.route.firstFailTime) : new LeaderRoute(null, null);
+                ? old.route : new LeaderRoute(null, null);
         Server read = old == null ? null : findServer(servers, old.readServer);
         return new GroupInfo(state, servers, route, read);
     }
