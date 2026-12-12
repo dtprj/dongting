@@ -15,7 +15,6 @@
  */
 package com.github.dtprj.dongting.raft;
 
-import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.PeerStatus;
 
 import java.util.Map;
@@ -39,15 +38,15 @@ public final class GroupInfo {
     // RPC feedback belongs to one leader route, independent of read-server changes.
     static final class LeaderRoute {
         final RaftNode node;
-        volatile DtTime firstFailTime;
+        volatile long firstFailMillis;
 
-        LeaderRoute(RaftNode node, DtTime firstFailTime) {
+        LeaderRoute(RaftNode node, long firstFailMillis) {
             this.node = node;
-            this.firstFailTime = firstFailTime;
+            this.firstFailMillis = firstFailMillis;
         }
 
         boolean isHealthy() {
-            return node != null && node.peer.status == PeerStatus.connected && firstFailTime == null;
+            return node != null && node.peer.status == PeerStatus.connected && firstFailMillis == 0;
         }
     }
 
@@ -73,7 +72,7 @@ public final class GroupInfo {
             servers[i] = existing == null ? new Server(node) : existing;
         }
         LeaderRoute route = old != null && findServer(servers, old.leader) != null
-                ? old.route : new LeaderRoute(null, null);
+                ? old.route : new LeaderRoute(null, 0);
         Server read = old == null ? null : findServer(servers, old.readServer);
         return new GroupInfo(state, servers, route, read);
     }
@@ -92,8 +91,12 @@ public final class GroupInfo {
         if (leader == null || leader.peer.status != PeerStatus.connected) {
             return false;
         }
-        DtTime failure = route.firstFailTime;
-        return failure == null || System.nanoTime() - failure.createTimeNanos < 1_000_000_000;
+        long firstFailMillis = route.firstFailMillis;
+        if (firstFailMillis == 0) {
+            return true;
+        }
+        long age = System.currentTimeMillis() - firstFailMillis;
+        return age >= 0 && age < 1_000;
     }
 
     /** A registration survives membership changes but ends when the group is removed. */

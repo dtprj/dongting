@@ -476,8 +476,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         // Feedback still applies until a membership update starts a new lookup.
         manager.updateFirstLeaderFailTime(gi1);
-        assertNotNull(gi2.route.firstFailTime);
+        long firstFailMillis = gi2.route.firstFailMillis;
+        assertTrue(firstFailMillis > 0);
         manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
+        assertEquals(firstFailMillis, manager.getGroup(1).route.firstFailMillis);
         assertEquals(2, client.queryCount);
         CompletableFuture<GroupInfo> lookup = manager.fetchLeader(1);
         manager.updateLeaderFromExtra(new byte[]{'3'}, gi2);
@@ -620,7 +622,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         CompletableFuture<GroupInfo> lookup = manager.updateLeaderInfo(before, true);
         GroupInfo gi = manager.getGroup(1);
         manager.updateFirstLeaderFailTime(before);
-        assertNull(gi.route.firstFailTime);
+        assertEquals(0, gi.route.firstFailMillis);
         assertFalse(lookup.isDone());
 
         QueryStatusResp status = createStatusResp(1, 2);
@@ -641,7 +643,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         manager.updateFirstLeaderFailTime(gi);
         GroupInfo updated = client.getGroupInfoManager().getGroup(1);
         assertNotSame(gi, updated);
-        assertNotNull(updated.route.firstFailTime);
+        assertTrue(updated.route.firstFailMillis > 0);
         assertSame(readServer, updated.readServer);
         assertSame(lookup, manager.updateLeaderInfo(updated, false));
 
@@ -649,7 +651,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfo result = lookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertEquals(2, result.leader.nodeId);
         manager.updateFirstLeaderFailTime(gi);
-        assertNull(result.route.firstFailTime);
+        assertEquals(0, result.route.firstFailMillis);
     }
 
     @Test

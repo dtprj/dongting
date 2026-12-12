@@ -33,9 +33,9 @@ final class GroupState {
         this.groupId = groupId;
     }
 
-    void setLeader(RaftNode leader, DtTime firstFailTime) {
+    void setLeader(RaftNode leader, long firstFailMillis) {
         GroupInfo current = info;
-        info = new GroupInfo(this, current.servers, new LeaderRoute(leader, firstFailTime), current.readCache);
+        info = new GroupInfo(this, current.servers, new LeaderRoute(leader, firstFailMillis), current.readCache);
     }
 
     GroupInfo cacheReadServer(Server server) {
