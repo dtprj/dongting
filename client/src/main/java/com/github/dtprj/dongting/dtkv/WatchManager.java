@@ -307,8 +307,8 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private boolean groupContainsPeer(int groupId, Peer peer) {
         GroupInfo gi = groupInfoManager.getGroup(groupId);
         if (gi != null) {
-            for (RaftNode node : gi.servers) {
-                if (node.peer == peer) {
+            for (int i = 0; i < gi.serverCount(); i++) {
+                if (gi.serverAt(i).peer == peer) {
                     return true;
                 }
             }
@@ -399,9 +399,9 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 removeGroupWatches(gw);
                 return;
             }
-            if (gi.servers != gw.group.servers) {
+            if (!gi.sameMembership(gw.group)) {
                 // A retained member can keep serving across updates, but not across group removal.
-                if (!gi.sameGroup(gw.group) || gw.server == null || !gi.contains(gw.server)) {
+                if (!gi.sameRegistration(gw.group) || gw.server == null || !gi.contains(gw.server)) {
                     gw.server = null;
                     gw.busy = false;
                 }
@@ -429,7 +429,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     // onGroupChanged is async, a callback may run before gw.group is refreshed
     private boolean serversChanged(GroupWatches gw) {
         GroupInfo current = groupInfoManager.getGroup(gw.groupId);
-        return current == null || current.servers != gw.group.servers;
+        return current == null || !current.sameMembership(gw.group);
     }
 
     // in-flight callbacks hold busy
@@ -632,7 +632,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         gw.syncAll = true;
         if (failed == null) {
             GroupInfo current = groupInfoManager.getGroup(gw.groupId);
-            if (current != null && current.servers == gi.servers) {
+            if (current != null && current.sameMembership(gi)) {
                 gw.server = groupInfoManager.getCachedReadServer(current);
             }
             if (gw.server != null) {

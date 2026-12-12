@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 /** Manages the raft groups configured on this client. */
 public interface GroupInfoManager {
 
+    /** The caller must never reuse a groupId for different data on the same RaftClient, even after removal. */
     void addOrUpdateGroup(int groupId, int[] serverIds) throws NetException;
 
     void removeGroup(int groupId);

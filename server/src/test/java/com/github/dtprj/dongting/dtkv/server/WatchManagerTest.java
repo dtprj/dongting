@@ -32,6 +32,7 @@ import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.GroupInfo;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -624,6 +625,11 @@ public class WatchManagerTest implements KvListener {
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
 
+    private RaftNode otherServer(RaftNode current) {
+        GroupInfo group = raftClient.getGroupInfoManager().getGroup(groupId);
+        return group.serverAt(0) == current ? group.serverAt(1) : group.serverAt(0);
+    }
+
     @Test
     public void testServerConnectedReattach() throws Exception {
         init(10000, true);
@@ -646,14 +652,7 @@ public class WatchManagerTest implements KvListener {
         WaitUtil.waitUtil(() -> rejected.get() >= 2);
 
         raftClient.probe = null;
-        Peer other = null;
-        for (RaftNode node : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
-            if (node != current) {
-                other = node.peer;
-                break;
-            }
-        }
-        assertNotNull(other);
+        Peer other = otherServer(current).peer;
         // reconnect a server to fire the onConnected callback, heartbeat (10s) is far away
         client.getRaftClient().getNioClient().disconnect(other).get(5, TimeUnit.SECONDS);
         client.getRaftClient().getNioClient().connect(other).get(5, TimeUnit.SECONDS);
@@ -778,14 +777,7 @@ public class WatchManagerTest implements KvListener {
         assertNotNull(current);
         // the real push goes through KvClientProcessor, lock in the server nodeId assumption
         assertEquals(current.nodeId, manager.lastNotifyNodeId);
-        int oldNodeId = 0;
-        for (RaftNode node : client.getRaftClient().getGroupInfoManager().getGroup(groupId).servers) {
-            if (node != current) {
-                oldNodeId = node.nodeId;
-                break;
-            }
-        }
-        assertTrue(oldNodeId > 0);
+        int oldNodeId = otherServer(current).nodeId;
 
         WatchNotifyReq req = new WatchNotifyReq(groupId, current.nodeId, List.of(new WatchNotify(
                 10000, WatchEvent.STATE_VALUE_EXISTS, key1.getBytes(), "value1".getBytes())));

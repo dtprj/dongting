@@ -351,7 +351,7 @@ public class RaftClientTest extends RaftClientTestBase {
         assertSame(ex, exRef.get());
         GroupInfo selected = client.getGroupInfoManager().getGroup(1);
         assertNull(selected.route.firstFailTime);
-        assertEquals(0, selected.state.server(selected.leader).lastFailureMillis);
+        assertEquals(0, selected.server(selected.leader).lastFailureMillis);
     }
 
     @Test

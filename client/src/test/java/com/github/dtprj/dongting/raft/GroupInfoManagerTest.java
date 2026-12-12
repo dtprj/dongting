@@ -55,7 +55,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertNotNull(gi);
         assertEquals(1, gi.groupId);
-        assertEquals(3, gi.servers.size());
+        assertEquals(3, gi.serverCount());
         assertNotNull(gi.leader);
         assertEquals(2, gi.leader.nodeId);
         assertNull(gi.state.leaderLookup);
@@ -73,11 +73,8 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         // first query resolves leader to node 2
         assertNotNull(gi1.leader);
 
-        // add same members again - should be no-op
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi2 = client.getGroupInfoManager().getGroup(1);
-        // same object, no change
-        assertSame(gi1, gi2);
+        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{3, 2, 1});
+        assertSame(gi1, client.getGroupInfoManager().getGroup(1));
     }
 
     @Test
@@ -103,7 +100,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2});
 
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertEquals(2, gi.servers.size());
+        assertEquals(2, gi.serverCount());
         WaitUtil.waitUtil(() -> replacement.getNumberOfDependents() > 0);
         CompletableFuture<GroupInfo> newLookup = client.getGroupInfoManager().fetchReadServer(1);
         QueryStatusResp ready = createStatusResp(1, 2);
@@ -111,7 +108,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         replacement.complete(ready);
         GroupInfo selected = oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
-        assertSame(gi.servers, selected.servers);
+        assertTrue(gi.sameMembership(selected));
         assertNotNull(selected.readServer);
         pending.completeExceptionally(new NetTimeoutBeforeSendException("expired"));
         assertSame(selected, client.getGroupInfoManager().getGroup(1));
@@ -152,14 +149,14 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         (oldProbeFirst ? pending : replacement).complete(ready);
         GroupInfo selected = oldLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
-        assertSame(gi.servers, selected.servers);
+        assertTrue(gi.sameMembership(selected));
         assertSame(selected, client.getGroupInfoManager().getGroup(1));
         assertTrue(selected.contains(selected.readServer));
 
         (oldProbeFirst ? replacement : pending).complete(createStatusResp(1, 2));
         assertEquals(3, client.queryCount);
         assertSame(selected, client.getGroupInfoManager().getGroup(1));
-        for (GroupState.Server server : selected.state.members) {
+        for (GroupInfo.Server server : selected.servers) {
             assertEquals(0, server.lastFailureMillis);
         }
     }
@@ -342,7 +339,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfo current = manager.getGroup(1);
         assertSame(client.getNode(2), current.leader);
         assertNull(current.readServer);
-        assertEquals(0, current.state.server(current.leader).lastFailureMillis);
+        assertEquals(0, current.server(current.leader).lastFailureMillis);
     }
 
     @ParameterizedTest
@@ -376,7 +373,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
             } else {
                 assertSame(failure, assertInstanceOf(RaftException.class, ex).getCause());
                 assertNull(current.leader);
-                assertTrue(current.state.server(leader).lastFailureMillis > 0);
+                assertTrue(current.server(leader).lastFailureMillis > 0);
             }
             return null;
         });
@@ -467,13 +464,13 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertEquals(2, gi1.leader.nodeId);
         assertNull(gi1.state.leaderLookup);
 
-        // Update with different members that still include node 2
-        // The old leader (node 2) should be reused
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{2, 3});
         GroupInfo gi2 = client.getGroupInfoManager().getGroup(1);
-        assertNotNull(gi2.leader);
-        assertEquals(2, gi2.leader.nodeId);
-        // Should not create a new leaderFuture since old leader is still valid
+        assertFalse(gi1.sameMembership(gi2));
+        assertSame(client.getNode(1), gi1.serverAt(0));
+        assertNull(gi2.findNode(1));
+        assertSame(gi1.leader, gi2.leader);
+        assertSame(gi1.server(gi1.leader), gi2.server(gi2.leader));
         assertNull(gi2.state.leaderLookup);
     }
 
@@ -531,7 +528,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertSame(client.getNode(2), manager.getGroup(1).leader);
         GroupInfo selected = manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertNotNull(selected.readServer);
-        for (GroupState.Server server : selected.state.members) {
+        for (GroupInfo.Server server : selected.servers) {
             assertEquals(0, server.lastFailureMillis);
         }
         NetPermitException noPermit = new NetPermitException("no permit");

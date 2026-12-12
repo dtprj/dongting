@@ -85,6 +85,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
+ * The caller must never reuse a groupId for different data on the same RaftServer, even after removal.
+ *
  * @author huangli
  */
 public class RaftServer extends AbstractLifeCircle implements ChannelListener {

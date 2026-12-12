@@ -25,7 +25,7 @@ import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
-import com.github.dtprj.dongting.raft.GroupState.Server;
+import com.github.dtprj.dongting.raft.GroupInfo.Server;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -94,33 +94,27 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
     private void addOrUpdateGroupInLock(int groupId, int[] serverIds) {
         GroupState state = groups.get(groupId);
-        GroupInfo old = state == null ? null : state.info;
-        if (old != null && sameMembers(old, serverIds)) {
+        boolean added = state == null;
+        if (added) {
+            state = new GroupState(groupId);
+        } else if (state.info.hasServerIds(serverIds)) {
             return;
         }
-        List<RaftNode> nodes = new ArrayList<>(serverIds.length);
-        for (int id : serverIds) {
-            RaftNode node = client.allNodes.get(id);
-            if (node == null) {
-                throw new RaftException("node " + id + " not exist");
-            }
-            nodes.add(node);
-        }
-        for (RaftNode node : nodes) {
+        GroupInfo updated = GroupInfo.forServers(state, serverIds, client.allNodes);
+        for (Server server : updated.servers) {
+            RaftNode node = server.node;
             if (node.peer.status == PeerStatus.not_connect) {
                 nioClient.connect(node.peer);
             }
         }
 
-        if (state == null) {
-            state = new GroupState(groupId);
-        }
         ReadServerLookup readLookup;
         synchronized (state) {
-            state.replaceServers(nodes);
+            state.lastFindLeaderFailTime = null;
+            state.info = updated;
             readLookup = state.readLookup;
         }
-        if (old == null) {
+        if (added) {
             groups.put(groupId, state);
         } else {
             client.fireGroupChanged(groupId);
@@ -131,18 +125,6 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         if (readLookup != null) {
             readLookup.start(state.info);
         }
-    }
-
-    private static boolean sameMembers(GroupInfo group, int[] ids) {
-        if (group.servers.size() != ids.length) {
-            return false;
-        }
-        for (int id : ids) {
-            if (group.findNode(id) == null) {
-                return false;
-            }
-        }
-        return true;
     }
 
     @Override
@@ -234,7 +216,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     private List<Server> orderedCandidates(GroupInfo gi, boolean forRead) {
-        List<Server> candidates = new ArrayList<>(gi.state.members);
+        List<Server> candidates = new ArrayList<>(gi.serverCount());
+        Collections.addAll(candidates, gi.servers);
         Collections.shuffle(candidates);
         long now = System.currentTimeMillis();
         Comparator<Server> order = Comparator.comparingLong(s -> recentFailure(s, now));
@@ -263,7 +246,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
         void start(GroupInfo group) {
             client.executeInBizExecutor(() -> runInLock(current -> {
-                if (failed != null || current.servers == group.servers) {
+                if (failed != null || current.sameMembership(group)) {
                     probeMembers(current);
                 }
             }));
@@ -318,10 +301,10 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         private void onResponse(GroupInfo current, GroupInfo group, Iterator<Server> candidates, Server server,
                                 QueryStatusResp resp, Throwable ex) {
             RaftNode node = server.node;
-            boolean sameMembers = current.servers == group.servers;
+            boolean sameMembers = current.sameMembership(group);
             // A ready reply already in flight is useful if the node is still a member.
             if (ex == null && resp != null && resp.isReadyForLocalRead()) {
-                Server member = sameMembers ? server : state.server(node);
+                Server member = sameMembers ? server : current.server(node);
                 if (member != null) {
                     GroupInfo selected = state.cacheReadServer(member);
                     finish(() -> result.complete(selected));
@@ -399,7 +382,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             if (current == null || current.route != group.route || group.leader == null) {
                 return;
             }
-            group.state.server(group.leader).lastFailureMillis = System.currentTimeMillis();
+            current.server(group.leader).lastFailureMillis = System.currentTimeMillis();
             if (group.route.firstFailTime == null) {
                 group.route.firstFailTime = new DtTime();
             }
@@ -606,7 +589,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 log.info("group {} connected to leader: {}", groupId, leader);
                 acceptLeader(state, leader);
             } else if (!cancelOnClientError(DtUtil.rootCause(ex))) {
-                state.server(leader).lastFailureMillis = System.currentTimeMillis();
+                state.info.server(leader).lastFailureMillis = System.currentTimeMillis();
                 log.warn("connect to leader {} fail", leader, ex);
                 state.setLeader(null, null);
                 completeLeaderLookup(state, new RaftException("connect to leader " + leader + " fail", ex));

@@ -118,9 +118,9 @@ final class ReplicaPull {
                 callback.call(null, ex);
             } else {
                 GroupInfo current = groupInfoManager.getGroup(req.groupId);
-                if (current == null || !current.sameGroup(selected)) {
+                if (current == null || !current.sameRegistration(selected)) {
                     callback.call(null, new NoSuchGroupException(req.groupId));
-                } else if (current.servers != selected.servers && !current.contains(selected.readServer)) {
+                } else if (!current.sameMembership(selected) && !current.contains(selected.readServer)) {
                     select(current, req, timeout, callback);
                 } else {
                     send(current, selected.readServer, req, timeout, callback, true);
