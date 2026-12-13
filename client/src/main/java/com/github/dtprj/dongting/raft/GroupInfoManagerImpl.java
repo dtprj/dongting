@@ -109,7 +109,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
 
     private void addOrUpdateGroupInLock(int groupId, int[] serverIds) {
         GroupInfo old = groups.get(groupId);
-        if (old != null && old.hasServerIds(serverIds)) {
+        if (old != null && old.hasSameServerIds(serverIds)) {
             return;
         }
         GroupInfo updated = GroupInfo.forServers(groupId, old, serverIds, client.allNodes);

@@ -174,7 +174,7 @@ public final class GroupInfo {
         return null;
     }
 
-    boolean hasServerIds(int[] ids) {
+    boolean hasSameServerIds(int[] ids) {
         if (servers.length != ids.length) {
             return false;
         }
