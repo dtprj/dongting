@@ -15,7 +15,6 @@
  */
 package com.github.dtprj.dongting.raft;
 
-import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.raft.GroupInfoManagerImpl.LeaderLookup;
 import com.github.dtprj.dongting.raft.GroupInfoManagerImpl.ReadServerLookup;
@@ -42,7 +41,7 @@ public final class GroupInfo {
     // Only access on the current snapshot under the RaftClient lock.
     LeaderLookup leaderLookup;
     ReadServerLookup readLookup;
-    DtTime lastFindLeaderFailTime;
+    long lastFindLeaderFailMillis;
 
     static final class Server {
         final RaftNode node;
@@ -71,7 +70,7 @@ public final class GroupInfo {
         Server read = findServer(servers, old.readServer);
         long version = leader == old.leader ? old.leaderVersion : old.leaderVersion + 1;
         GroupInfo updated = new GroupInfo(old, servers, leader, read, version);
-        updated.lastFindLeaderFailTime = null;
+        updated.lastFindLeaderFailMillis = 0;
         return updated;
     }
 
@@ -98,7 +97,7 @@ public final class GroupInfo {
         }
         this.leaderLookup = old.leaderLookup;
         this.readLookup = old.readLookup;
-        this.lastFindLeaderFailTime = old.lastFindLeaderFailTime;
+        this.lastFindLeaderFailMillis = old.lastFindLeaderFailMillis;
     }
 
     GroupInfo withLeader(RaftNode leader) {

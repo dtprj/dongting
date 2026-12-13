@@ -343,6 +343,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         CompletableFuture<GroupInfo> f2 = client.groupInfoManager.updateLeaderInfo(gi, false);
         assertTrue(f2.isCompletedExceptionally());
         assertEquals(3, client.queryCount);
+
+        gi.lastFindLeaderFailMillis = Long.MAX_VALUE; // clock moved backwards
+        client.groupInfoManager.updateLeaderInfo(gi, false);
+        assertEquals(4, client.queryCount);
     }
 
     @Test

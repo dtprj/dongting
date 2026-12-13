@@ -464,9 +464,11 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             if (current.leaderLookup != null) {
                 return current.leaderLookup.result;
             }
-            if (!force && current.lastFindLeaderFailTime != null
-                    && System.nanoTime() - current.lastFindLeaderFailTime.createTimeNanos < 1_000_000_000) {
-                return DtUtil.failedFuture(new RaftException("find leader fail recently"));
+            if (!force && current.lastFindLeaderFailMillis != 0) {
+                long age = System.currentTimeMillis() - current.lastFindLeaderFailMillis;
+                if (age >= 0 && age < 1_000) {
+                    return DtUtil.failedFuture(new RaftException("find leader fail recently"));
+                }
             }
             return startLeaderLookup(current);
         } finally {
@@ -481,7 +483,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
         log.info("find leader for group {}", current.groupId);
         LeaderLookup lookup = new LeaderLookup(current);
-        current.lastFindLeaderFailTime = null;
+        current.lastFindLeaderFailMillis = 0;
         current.leaderLookup = lookup;
         lookup.probeNext(current); // may complete inline
         return lookup.result;
@@ -525,7 +527,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
             if (!candidates.hasNext()) {
                 log.warn("can't find leader for group {}", groupId);
                 GroupInfo updated = publish(current.withLeader(null));
-                updated.lastFindLeaderFailTime = new DtTime();
+                updated.lastFindLeaderFailMillis = System.currentTimeMillis();
                 completeLeaderLookup(updated, new RaftException("can't find leader for group " + groupId));
                 return;
             }
