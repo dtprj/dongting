@@ -15,20 +15,26 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.TestUtil;
 import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.DtChannel;
+import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
+import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
+import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.NioServer;
 import com.github.dtprj.dongting.net.NioServerConfig;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
+import com.github.dtprj.dongting.net.ReqContext;
+import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.test.TestPorts;
@@ -42,6 +48,7 @@ import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -259,95 +266,123 @@ public class RaftClientTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testSendRequestErrorCodeRetry() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-        setupGroupWithLeader();
+    public void testRetryWithSinglePermit() throws Exception {
+        NioServerConfig sc = new NioServerConfig();
+        sc.port = TestPorts.getPort();
+        NioServer server = new NioServer(sc);
+        AtomicInteger attempts = new AtomicInteger();
+        CompletableFuture<ReqContext> retryProbe = new CompletableFuture<>();
+        server.register(Commands.RAFT_QUERY_STATUS, new NioServer.PingProcessor() {
+            @Override
+            public WritePacket process(ReadPacket<RefBuffer> packet, ReqContext ctx) {
+                packet.clean();
+                if (attempts.get() == 0) {
+                    return new EncodableBodyWritePacket(createStatusResp(1, 1));
+                }
+                retryProbe.complete(ctx);
+                return null;
+            }
+        });
+        server.register(Commands.DTKV_GET, new NioServer.PingProcessor() {
+            @Override
+            public WritePacket process(ReadPacket<RefBuffer> packet, ReqContext ctx) {
+                packet.clean();
+                return new EmptyBodyRespPacket(attempts.incrementAndGet() == 1 ? CmdCodes.NOT_INIT : CmdCodes.SUCCESS);
+            }
+        });
+        WritePacket request = new SimpleWritePacket(Commands.DTKV_GET, null);
+        NioClientConfig cc = new NioClientConfig();
+        cc.maxOutRequests = 1;
+        cc.maxOutBytes = request.calcMaxPacketSize(); // Even an idle client cannot fit a status probe in this budget.
+        RaftClient raftClient = new RaftClient(new RaftClientConfig(), cc);
+        try {
+            server.start();
+            raftClient.start();
+            raftClient.clientAddNode("1,127.0.0.1:" + sc.port);
+            raftClient.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1});
+            DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
+            CompletableFuture<ReadPacket<Void>> result = new CompletableFuture<>();
+            raftClient.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                    timeout, RpcCallback.fromFuture(result));
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
+            ReqContext probe = retryProbe.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            WritePacket next = new SimpleWritePacket(Commands.CMD_PING, null);
+            next.acquirePermitNoWait = true;
+            assertThrows(NetPermitException.class, () -> raftClient.getNioClient().acquirePermit(next, timeout));
+            probe.writeRespInBizThreads(new EncodableBodyWritePacket(createStatusResp(1, 1)));
+            assertNotNull(result.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertEquals(2, attempts.get());
+            assertPermitAvailable(raftClient);
+        } finally {
+            TestUtil.stop(raftClient, server);
+        }
+    }
 
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        AtomicReference<ReadPacket<Void>> resultRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    } else {
-                        resultRef.set(result);
-                    }
-                });
-
-        assertEquals(1, client.sendCount);
-
-        // Fail with NOT_INIT - should trigger updateLeader and retry
-        NetCodeException nce = new NetCodeException(CmdCodes.NOT_INIT, "not init");
-        client.failLastSend(nce);
-
-        WaitUtil.waitUtil(() -> client.sendCount == 2);
-
-        // Complete the retry successfully
-        ReadPacket<Void> resp = new ReadPacket<>();
-        resp.respCode = CmdCodes.SUCCESS;
-        client.completeLastSend(resp);
-
-        assertNull(exRef.get());
-        assertNotNull(resultRef.get());
+    private static void assertPermitAvailable(RaftClient client) throws InterruptedException {
+        MockWritePacket next = new MockWritePacket(false);
+        next.acquirePermitNoWait = true;
+        assertTrue(client.getNioClient().acquirePermit(next, client.createDefaultTimeout()));
+        client.getNioClient().releasePermit(next);
     }
 
     @Test
-    public void testLookupFailureBeforeAndAfterWait() {
+    public void testLookupFailureBeforeAndAfterWait() throws Exception {
         client = new TestRaftClient();
+        client.getNioClient().getConfig().maxOutRequests = 1;
         client.start();
-        CompletableFuture<GroupInfo> lookup = new CompletableFuture<>();
+        setupNodes();
+        CompletableFuture<QueryStatusResp> probe = new CompletableFuture<>();
+        client.queryResponses.add(probe);
+        client.groupInfoManager.addOrUpdateGroup(1, new int[]{1});
+        CompletableFuture<GroupInfo> lookup = client.groupInfoManager.updateLeaderInfo(
+                client.groupInfoManager.getGroup(1), false);
         DtTime timeout = client.createDefaultTimeout();
-        CompletableFuture<GroupInfo> pending = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
-        RaftException failure = new RaftException("lookup failed");
-        lookup.completeExceptionally(failure);
+        CompletableFuture<Throwable> pending = new CompletableFuture<>();
+        client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                timeout, (result, ex) -> pending.complete(ex));
+        TimeoutException failure = new TimeoutException("lookup failed");
+        probe.completeExceptionally(failure);
+        assertSame(failure, pending.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertEquals(0, client.sendCount);
+        assertPermitAvailable(client);
+
         CompletableFuture<GroupInfo> done = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
-        assertSame(failure, pending.handle((v, ex) -> ex).join());
         assertSame(failure, done.handle((v, ex) -> ex).join());
     }
 
     @Test
     public void testSendRequestNoLeaderUpdateFirst() throws Exception {
         client = new TestRaftClient();
-        client.getNioClient().getConfig().maxOutRequests = 1;
+        MockWritePacket request = new MockWritePacket(true);
+        client.getNioClient().getConfig().maxOutBytes = request.calcMaxPacketSize();
         client.start();
         setupNodes();
 
-        // Add group but without leader - all queries return pending futures initially
-        // so the leader won't be resolved immediately
-        CompletableFuture<QueryStatusResp> pending1 = new CompletableFuture<>();
-        client.queryResponses.add(pending1);
-
+        CompletableFuture<QueryStatusResp> probe = new CompletableFuture<>();
+        client.queryResponses.add(probe);
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertNull(gi.leader);
-
-        // Now send request - should wait for leader to be found
-        MockWritePacket request = new MockWritePacket(true);
         DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
 
         AtomicReference<Throwable> exRef = new AtomicReference<>();
         client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
                 timeout, (result, ex) -> exRef.set(ex));
 
-        // A waiting request must leave the only permit available for the next probe.
+        // A request waiting for the leader already counts against maxOutBytes.
         assertEquals(0, client.sendCount);
-        MockWritePacket probe = new MockWritePacket(false);
-        probe.acquirePermitNoWait = true;
-        assertTrue(client.getNioClient().acquirePermit(probe, timeout));
-        client.getNioClient().releasePermit(probe);
+        MockWritePacket next = new MockWritePacket(false);
+        next.acquirePermitNoWait = true;
+        AtomicReference<Throwable> rejected = new AtomicReference<>();
+        client.sendRequest(1, next, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                timeout, (result, ex) -> rejected.set(ex));
+        assertInstanceOf(NetPermitException.class, rejected.get());
 
-        pending1.complete(createStatusResp(1, 2));
+        probe.complete(createStatusResp(1, 2));
         WaitUtil.waitUtil(() -> client.sendCount == 1);
-        assertTrue(request.acquirePermitNoWait);
 
         NetTimeoutException ex = new NetTimeoutException("response timeout");
         client.failLastSend(ex);
         assertSame(ex, exRef.get());
+        assertPermitAvailable(client);
         GroupInfo selected = client.getGroupInfoManager().getGroup(1);
         assertEquals(0, selected.firstFailMillis);
         assertEquals(0, selected.server(selected.leader).lastFailureMillis);

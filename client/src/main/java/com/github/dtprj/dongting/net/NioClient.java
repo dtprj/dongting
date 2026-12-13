@@ -362,17 +362,15 @@ public class NioClient extends NioNet implements ChannelListener {
 
     @Override
     protected void releasePermit(int bytes) {
-        if (config.maxOutRequests > 150 && config.maxOutBytes > 1_500_000) {
-            worker.doInIoThread(() -> {
-                WorkerStatus ws = worker.workerStatus;
-                ws.toReleaseCount++;
-                ws.toReleaseBytes += bytes;
-                if (ws.toReleaseCount >= 15 || ws.toReleaseBytes >= 150_000) {
-                    super.releasePermit(ws.toReleaseCount, ws.toReleaseBytes);
-                    ws.toReleaseCount = 0;
-                    ws.toReleaseBytes = 0;
-                }
-            }, null);
+        if (Thread.currentThread() == worker.thread && config.maxOutRequests > 150 && config.maxOutBytes > 1_500_000) {
+            WorkerStatus ws = worker.workerStatus;
+            ws.toReleaseCount++;
+            ws.toReleaseBytes += bytes;
+            if (ws.toReleaseCount >= 15 || ws.toReleaseBytes >= 150_000) {
+                super.releasePermit(ws.toReleaseCount, ws.toReleaseBytes);
+                ws.toReleaseCount = 0;
+                ws.toReleaseBytes = 0;
+            }
         } else {
             super.releasePermit(1, bytes);
         }

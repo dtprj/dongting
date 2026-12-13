@@ -226,8 +226,8 @@ public class RaftClient extends AbstractLifeCircle {
 
     public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout) {
         PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
-        // never wait for a permit: some callers hold the raft lock or run on the biz executor
-        req.acquirePermitNoWait = true;
+        // Requests waiting for this probe may already hold all permits.
+        req.skipPermit = true;
         CompletableFuture<QueryStatusResp> f = new CompletableFuture<>();
         RpcCallback<QueryStatusResp> callback = RpcCallback.fromUnwrapFuture(f);
         nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, callback);
@@ -286,63 +286,7 @@ public class RaftClient extends AbstractLifeCircle {
     public <T> void sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
                                 DtTime timeout, RpcCallback<T> callback) {
         checkStatus();
-        GroupInfo groupInfo = groupInfoManager.getGroup(groupId);
-        if (groupInfo == null) {
-            invokeOriginCallback(callback, null, new NoSuchGroupException(groupId));
-            return;
-        }
-        try {
-            if (groupInfo.canSendToLeader()) {
-                send(groupInfo, request, decoder, timeout, callback, 0, false);
-            } else {
-                sendAfterUpdateLeader(groupInfo, request, decoder, 0, timeout, callback);
-            }
-        } catch (Throwable e) {
-            handleSendEx(callback, e);
-        }
-    }
-
-    private <T> void sendAfterUpdateLeader(GroupInfo group, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                           int retry, DtTime timeout, RpcCallback<T> callback) {
-        int groupId = group.groupId;
-        CompletableFuture<GroupInfo> leaderFuture = groupInfoManager.updateLeaderInfo(group, false);
-        CompletableFuture<GroupInfo> waiter = awaitLookup(leaderFuture, timeout,
-                () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
-        waiter.whenComplete((gi, ex) -> {
-            if (ex != null) {
-                invokeOriginCallback(callback, null, ex);
-            } else if (groupInfoManager.currentGroup(group) == null) {
-                invokeOriginCallback(callback, null, new NoSuchGroupException(groupId));
-            } else if (timeout.isTimeout()) {
-                invokeOriginCallback(callback, null, new RaftTimeoutException(
-                        "timeout after find leader for group " + groupId));
-            } else {
-                try {
-                    send(gi, request, decoder, timeout, callback, retry, true);
-                } catch (Throwable e) {
-                    handleSendEx(callback, e);
-                }
-            }
-        });
-    }
-
-    private <T> void handleSendEx(RpcCallback<T> callback, Throwable e) {
-        Throwable root = DtUtil.rootCause(e);
-        if (e instanceof InterruptedException || root instanceof InterruptedException) {
-            DtUtil.restoreInterruptStatus();
-        }
-        invokeOriginCallback(callback, null, e);
-    }
-
-    private <T> void send(GroupInfo groupInfo, WritePacket request, DecoderCallbackCreator<T> decoder,
-                          DtTime timeout, RpcCallback<T> c, int retry, boolean afterLookup) {
-        // Let NIO own the permit per attempt. Lookup and retry callbacks must never wait for one.
-        if (afterLookup) {
-            request.acquirePermitNoWait = true;
-        }
-        RpcCallback<T> newCallback = (result, ex) -> wrapCallback(groupInfo, request, decoder, timeout, c,
-                retry, result, ex, afterLookup);
-        sendRpcToPeer(groupInfo.leader.peer, request, decoder, timeout, newCallback);
+        new RaftRequest<>(request, decoder, timeout, callback).start(groupId);
     }
 
     protected <T> void sendRpcToPeer(Peer peer, WritePacket request, DecoderCallbackCreator<T> decoder,
@@ -350,80 +294,161 @@ public class RaftClient extends AbstractLifeCircle {
         nioClient.sendRequest(peer, request, decoder, timeout, callback);
     }
 
-    private <T> void wrapCallback(GroupInfo groupInfo, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                  DtTime timeout, RpcCallback<T> c, int retry,
-                                  ReadPacket<T> result, Throwable ex, boolean afterLookup) {
-        boolean shouldInvokeCallback = true;
-        try {
-            if (ex instanceof NetCodeException) {
-                NetCodeException ncEx = (NetCodeException) ex;
-                switch (ncEx.getCode()) {
-                    case CmdCodes.NOT_RAFT_LEADER: {
-                        GroupInfo newGroupInfo = groupInfoManager.updateLeaderFromExtra(ncEx.getExtra(), groupInfo);
-                        if (request.canRetry() && retry == 0) {
-                            if (status == STATUS_RUNNING && newGroupInfo != null && newGroupInfo.leader != null
-                                    && !timeout.isTimeout()) {
-                                log.info("leader changed, update leader from node {} to {}, request will auto retry",
-                                        groupInfo.leader.nodeId, newGroupInfo.leader.nodeId);
-                                try {
-                                    request.prepareRetry();
-                                    if (newGroupInfo.leader.peer.status == PeerStatus.connected) {
-                                        send(newGroupInfo, request, decoder, timeout, c, 1, true);
-                                    } else {
-                                        sendAfterUpdateLeader(newGroupInfo, request, decoder, 1, timeout, c);
-                                    }
-                                } catch (Throwable retryEx) {
-                                    handleSendEx(c, retryEx);
-                                }
-                                shouldInvokeCallback = false;
-                                return;
-                            }
-                        }
-                        break;
+    // One callback owns the business request's permit across leader lookup and retry.
+    private final class RaftRequest<T> implements RpcCallback<T> {
+        private final WritePacket request;
+        private final DecoderCallbackCreator<T> decoder;
+        private final DtTime timeout;
+        private final RpcCallback<T> callback;
+        private boolean ownsPermit;
+        private GroupInfo group;
+        private boolean afterLookup;
+        private boolean retried;
+
+        RaftRequest(WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout, RpcCallback<T> callback) {
+            this.request = requireNonNull(request);
+            this.decoder = decoder;
+            this.timeout = timeout;
+            this.callback = callback;
+        }
+
+        void start(Integer groupId) {
+            try {
+                ownsPermit = nioClient.acquirePermit(request, timeout);
+                GroupInfo current = groupInfoManager.getGroup(groupId);
+                if (current == null) {
+                    failBeforeSend(new NoSuchGroupException(groupId));
+                } else if (current.canSendToLeader()) {
+                    send(current);
+                } else {
+                    lookupLeader(current);
+                }
+            } catch (Throwable e) {
+                handleSendEx(e);
+            }
+        }
+
+        private void lookupLeader(GroupInfo current) {
+            afterLookup = true;
+            int groupId = current.groupId;
+            CompletableFuture<GroupInfo> leaderFuture = groupInfoManager.updateLeaderInfo(current, false);
+            CompletableFuture<GroupInfo> waiter = awaitLookup(leaderFuture, timeout,
+                    () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
+            waiter.whenComplete((gi, ex) -> {
+                if (ex != null) {
+                    failBeforeSend(ex);
+                } else if (groupInfoManager.currentGroup(current) == null) {
+                    failBeforeSend(new NoSuchGroupException(groupId));
+                } else if (timeout.isTimeout()) {
+                    failBeforeSend(new RaftTimeoutException("timeout after find leader for group " + groupId));
+                } else {
+                    try {
+                        send(gi);
+                    } catch (Throwable e) {
+                        handleSendEx(e);
                     }
-                    case CmdCodes.NOT_INIT:
-                    case CmdCodes.STOPPING:
-                    case CmdCodes.RAFT_GROUP_NOT_INIT:
-                    case CmdCodes.RAFT_GROUP_NOT_FOUND:
-                    case CmdCodes.RAFT_GROUP_STOPPED: {
-                        groupInfoManager.updateFirstLeaderFailTime(groupInfo);
-                        if (request.canRetry() && retry == 0 && status == STATUS_RUNNING) {
-                            try {
-                                request.prepareRetry();
-                                sendAfterUpdateLeader(groupInfo, request, decoder, 1, timeout, c);
-                            } catch (Throwable retryEx) {
-                                handleSendEx(c, retryEx);
-                            }
-                            shouldInvokeCallback = false;
+                }
+            });
+        }
+
+        private void send(GroupInfo target) {
+            group = target;
+            sendRpcToPeer(target.leader.peer, request, decoder, timeout, this);
+        }
+
+        private void handleSendEx(Throwable e) {
+            if (e instanceof InterruptedException || DtUtil.rootCause(e) instanceof InterruptedException) {
+                DtUtil.restoreInterruptStatus();
+            }
+            failBeforeSend(e);
+        }
+
+        private void failBeforeSend(Throwable e) {
+            request.clean();
+            finish(null, e);
+        }
+
+        private void finish(ReadPacket<T> result, Throwable ex) {
+            if (ownsPermit) {
+                nioClient.releasePermit(request);
+            }
+            invokeOriginCallback(callback, result, ex);
+        }
+
+        @Override
+        public void call(ReadPacket<T> result, Throwable ex) {
+            if (ex != null) {
+                try {
+                    if (ex instanceof NetCodeException) {
+                        if (handleCodeAndRetry((NetCodeException) ex)) {
                             return;
                         }
-                        break;
+                    } else if (shouldMarkServerFailed(ex, afterLookup || retried)) {
+                        groupInfoManager.updateFirstLeaderFailTime(group);
                     }
-                    case CmdCodes.SYS_ERROR:
-                    case CmdCodes.FLOW_CONTROL:
-                    case CmdCodes.RAFT_GROUP_ERROR:
-                        groupInfoManager.updateFirstLeaderFailTime(groupInfo);
-                        break;
-                    case CmdCodes.COMMAND_NOT_SUPPORT:
-                    case CmdCodes.CLIENT_ERROR:
-                    case CmdCodes.DECODE_ERROR:
-                        break;
-                    default:
-                        log.error("unknown error code: {}", ncEx.getCode());
-                        groupInfoManager.updateFirstLeaderFailTime(groupInfo);
+                } catch (Throwable e) {
+                    log.error("raft client callback error", e);
+                    if (ex != e) {
+                        ex.addSuppressed(e);
+                    }
                 }
-            } else if (ex != null && shouldMarkServerFailed(ex, afterLookup)) {
-                groupInfoManager.updateFirstLeaderFailTime(groupInfo);
             }
-        } catch (Exception wrapperCallbackEx) {
-            log.error("raft client callback error", wrapperCallbackEx);
-            //noinspection ConstantValue
-            if (ex != null && ex != wrapperCallbackEx) {
-                ex.addSuppressed(wrapperCallbackEx);
+            finish(result, ex);
+        }
+
+        private boolean handleCodeAndRetry(NetCodeException ex) {
+            switch (ex.getCode()) {
+                case CmdCodes.NOT_RAFT_LEADER:
+                    GroupInfo updated = groupInfoManager.updateLeaderFromExtra(ex.getExtra(), group);
+                    if (canRetry() && updated != null && updated.leader != null && !timeout.isTimeout()) {
+                        log.info("leader changed, update leader from node {} to {}, request will auto retry",
+                                group.leader.nodeId, updated.leader.nodeId);
+                        retry(updated, updated.leader.peer.status == PeerStatus.connected);
+                        return true;
+                    }
+                    break;
+                case CmdCodes.NOT_INIT:
+                case CmdCodes.STOPPING:
+                case CmdCodes.RAFT_GROUP_NOT_INIT:
+                case CmdCodes.RAFT_GROUP_NOT_FOUND:
+                case CmdCodes.RAFT_GROUP_STOPPED:
+                    groupInfoManager.updateFirstLeaderFailTime(group);
+                    if (canRetry()) {
+                        retry(group, false);
+                        return true;
+                    }
+                    break;
+                case CmdCodes.SYS_ERROR:
+                case CmdCodes.FLOW_CONTROL:
+                case CmdCodes.RAFT_GROUP_ERROR:
+                    groupInfoManager.updateFirstLeaderFailTime(group);
+                    break;
+                case CmdCodes.COMMAND_NOT_SUPPORT:
+                case CmdCodes.CLIENT_ERROR:
+                case CmdCodes.DECODE_ERROR:
+                    break;
+                default:
+                    log.error("unknown error code: {}", ex.getCode());
+                    groupInfoManager.updateFirstLeaderFailTime(group);
             }
-        } finally {
-            if (shouldInvokeCallback) {
-                invokeOriginCallback(c, result, ex);
+            return false;
+        }
+
+        private boolean canRetry() {
+            return !retried && status == STATUS_RUNNING && request.canRetry();
+        }
+
+        private void retry(GroupInfo target, boolean direct) {
+            retried = true;
+            request.prepareRetry();
+            try {
+                if (direct) {
+                    send(target);
+                } else {
+                    lookupLeader(target);
+                }
+            } catch (Throwable e) {
+                handleSendEx(e);
             }
         }
     }

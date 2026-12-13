@@ -37,8 +37,11 @@ public abstract class WritePacket extends Packet implements Encodable {
 
     private byte[] msgBytes;
 
+    /** Bypass maxOutRequests and maxOutBytes for internal control RPCs. */
+    public boolean skipPermit;
+    /** Fail rather than wait if a required permit is unavailable. */
     public boolean acquirePermitNoWait;
-    boolean acquirePermit;
+    boolean permitAcquired;
     int maxPacketSize;
 
     boolean use;

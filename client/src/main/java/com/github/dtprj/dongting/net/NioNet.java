@@ -99,13 +99,13 @@ public abstract class NioNet extends AbstractLifeCircle {
     private <T> void send0(NioWorker worker, Peer peer, DtChannelImpl dtc, WritePacket request,
                            DecoderCallbackCreator<T> decoder, DtTime timeout,
                            RpcCallback<T> callback) {
-        boolean acquirePermit = false;
+        boolean acquired = false;
         try {
-            generalCheck(request, timeout, callback);
+            int estimateSize = generalCheck(request, timeout, callback);
             request.packetType = decoder != null ? PacketType.TYPE_REQ : PacketType.TYPE_ONE_WAY;
 
-            if (!server && request.command != Commands.CMD_HANDSHAKE && !request.acquirePermit) {
-                acquirePermit = acquirePermit(request, timeout);
+            if (!server && !request.permitAcquired) {
+                acquired = acquirePermit(request, timeout, estimateSize);
             }
         } catch (Throwable e) {
             if (e instanceof InterruptedException) {
@@ -115,13 +115,21 @@ public abstract class NioNet extends AbstractLifeCircle {
             request.clean();
             return;
         }
-        PacketInfo wd = new PacketInfoReq(acquirePermit ? this : null, peer, peer != null ? null : dtc,
+        PacketInfo wd = new PacketInfoReq(acquired ? this : null, peer, peer != null ? null : dtc,
                 request, timeout, callback, decoder, true);
         worker.writeReqInBizThreads(wd);
     }
 
+    /** If this returns true, the caller owns the permit across sends and must release it. */
     public boolean acquirePermit(WritePacket request, DtTime timeout) throws InterruptedException {
-        // permits are released by io thread only, waiting in io thread blocks the worker until rpc timeout
+        return acquirePermit(request, timeout, checkPacketSize(request));
+    }
+
+    private boolean acquirePermit(WritePacket request, DtTime timeout, int estimateSize) throws InterruptedException {
+        if (request.skipPermit) {
+            return false;
+        }
+        // Waiting in the I/O thread would prevent other requests from completing.
         boolean noWait = request.acquirePermitNoWait || Thread.currentThread() instanceof WorkerThread;
         while (true) {
             int maxPending = config.maxOutRequests;
@@ -133,8 +141,8 @@ public abstract class NioNet extends AbstractLifeCircle {
             long t = perfCallback.takeTime(PerfConsts.RPC_D_ACQUIRE);
             lock.lock();
             try {
-                if (request.acquirePermit) {
-                    throw new IllegalStateException("current request is already acquired permit");
+                if (request.permitAcquired) {
+                    throw new IllegalStateException("request already holds a permit");
                 }
                 if (maxPending > 0 && nioStatus.outPendingRequests + 1 > maxPending) {
                     if (noWait) {
@@ -147,7 +155,6 @@ public abstract class NioNet extends AbstractLifeCircle {
                     // re-check all
                     continue;
                 }
-                int estimateSize = request.calcMaxPacketSize();
                 if (maxPendingBytes > 0 && nioStatus.outPendingBytes + estimateSize > maxPendingBytes) {
                     if (noWait) {
                         throw new NetPermitException("too many pending bytes");
@@ -159,7 +166,7 @@ public abstract class NioNet extends AbstractLifeCircle {
                     // re-check all
                     continue;
                 }
-                request.acquirePermit = true;
+                request.permitAcquired = true;
                 nioStatus.outPendingRequests++;
                 nioStatus.outPendingBytes += estimateSize;
             } finally {
@@ -170,7 +177,7 @@ public abstract class NioNet extends AbstractLifeCircle {
         }
     }
 
-    private <T> void generalCheck(WritePacket request, DtTime timeout, RpcCallback<T> callback) {
+    private <T> int generalCheck(WritePacket request, DtTime timeout, RpcCallback<T> callback) {
         Objects.requireNonNull(timeout);
         Objects.requireNonNull(callback);
         Objects.requireNonNull(request);
@@ -180,6 +187,12 @@ public abstract class NioNet extends AbstractLifeCircle {
             throw new NetException("error NioNet state: " + status, true);
         }
 
+        int estimateSize = checkPacketSize(request);
+        DtUtil.JDK_OPS.acquireFence();
+        return estimateSize;
+    }
+
+    private int checkPacketSize(WritePacket request) {
         // can't invoke actualSize() here because seq and timeout field is not set yet
         int estimateSize = request.calcMaxPacketSize();
         if (estimateSize > config.maxPacketSize || estimateSize < 0) {
@@ -190,12 +203,12 @@ public abstract class NioNet extends AbstractLifeCircle {
             throw new NetException("packet body size " + bodySize
                     + " exceeds max body size " + config.maxBodySize, true);
         }
-        DtUtil.JDK_OPS.acquireFence();
+        return estimateSize;
     }
 
     public final void releasePermit(WritePacket request) {
-        if (!request.acquirePermit) {
-            BugLog.log("current request is not acquired permit");
+        if (!request.permitAcquired) {
+            BugLog.log("request does not hold a permit");
             return;
         }
         try {
@@ -204,7 +217,7 @@ public abstract class NioNet extends AbstractLifeCircle {
         } catch (Throwable e) {
             log.error("release permit fail", e);
         } finally {
-            request.acquirePermit = false;
+            request.permitAcquired = false;
         }
     }
 
