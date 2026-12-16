@@ -18,8 +18,6 @@ package com.github.dtprj.dongting.common;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 
-import java.util.concurrent.CompletableFuture;
-
 /**
  * @author huangli
  */
@@ -48,15 +46,5 @@ public interface FutureCallback<T> {
         } catch (Throwable ex) {
             log.error("FutureCallback error", ex);
         }
-    }
-
-    static <T> FutureCallback<T> fromFuture(CompletableFuture<T> f) {
-        return (result, ex) -> {
-            if (ex != null) {
-                f.completeExceptionally(ex);
-            } else {
-                f.complete(result);
-            }
-        };
     }
 }

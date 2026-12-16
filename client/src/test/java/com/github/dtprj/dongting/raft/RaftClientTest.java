@@ -34,7 +34,7 @@ import com.github.dtprj.dongting.net.NioServerConfig;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.ReqContext;
-import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WorkerThread;
 import com.github.dtprj.dongting.net.WritePacket;
@@ -130,9 +130,9 @@ public class RaftClientTest extends RaftClientTestBase {
     // ==================== Send Request ====================
 
     private CompletableFuture<ReadPacket<Void>> send(int groupId, WritePacket request) {
-        CompletableFuture<ReadPacket<Void>> result = new CompletableFuture<>();
+        RpcFuture<Void> result = new RpcFuture<>();
         client.sendRequest(groupId, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS), RpcCallback.fromFuture(result));
+                new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS), result);
         return result;
     }
 
@@ -264,9 +264,8 @@ public class RaftClientTest extends RaftClientTestBase {
             raftClient.clientAddNode("1,127.0.0.1:" + sc.port);
             raftClient.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1});
             DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-            CompletableFuture<ReadPacket<Void>> result = new CompletableFuture<>();
-            raftClient.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                    timeout, RpcCallback.fromFuture(result));
+            RpcFuture<Void> result = new RpcFuture<>();
+            raftClient.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR, timeout, result);
 
             ReqContext probe = retryProbe.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
             WritePacket next = new SimpleWritePacket(Commands.CMD_PING, null);

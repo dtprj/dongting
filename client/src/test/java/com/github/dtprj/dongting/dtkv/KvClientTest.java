@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.dtkv;
 
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.net.Commands;
@@ -558,8 +559,8 @@ class KvClientTest {
         MockKvClient c = createClient();
         c.setAsyncResponse(createEmptySuccessResp());
 
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        c.put(GROUP_ID, bs("k"), bs("v"), FutureCallback.fromFuture(future));
+        CallbackFuture<Void> future = new CallbackFuture<>();
+        c.put(GROUP_ID, bs("k"), bs("v"), future);
 
         assertEquals(Commands.DTKV_PUT, c.capturedCmd);
         assertNull(future.join());
@@ -570,8 +571,8 @@ class KvClientTest {
         MockKvClient c = createClient();
         c.setAsyncResponse(createResponse(KvCodes.IS_TEMP_NODE, null));
 
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        c.put(GROUP_ID, bs("k"), bs("v"), FutureCallback.fromFuture(future));
+        CallbackFuture<Void> future = new CallbackFuture<>();
+        c.put(GROUP_ID, bs("k"), bs("v"), future);
 
         ExecutionExceptionHolder holder = getAsyncException(future);
         assertInstanceOf(KvException.class, holder.cause);
@@ -583,8 +584,8 @@ class KvClientTest {
         MockKvClient c = createClient();
         c.setAsyncResponse(createKvNodeResp(bs("data")));
 
-        CompletableFuture<KvNode> future = new CompletableFuture<>();
-        c.get(GROUP_ID, bs("k"), FutureCallback.fromFuture(future));
+        CallbackFuture<KvNode> future = new CallbackFuture<>();
+        c.get(GROUP_ID, bs("k"), future);
 
         KvNode node = future.join();
         assertNotNull(node);
@@ -597,8 +598,8 @@ class KvClientTest {
         KvResult r = new KvResult(KvCodes.SUCCESS, new KvNode(1, 1, 1, 1, 0, bs("d")), null);
         c.setAsyncResponse(createKvResultListResp(r));
 
-        CompletableFuture<List<KvResult>> future = new CompletableFuture<>();
-        c.list(GROUP_ID, bs("k"), FutureCallback.fromFuture(future));
+        CallbackFuture<List<KvResult>> future = new CallbackFuture<>();
+        c.list(GROUP_ID, bs("k"), future);
 
         List<KvResult> results = future.join();
         assertEquals(1, results.size());
@@ -612,8 +613,8 @@ class KvClientTest {
         KvResult r = new KvResult(KvCodes.SUCCESS, n, null);
         c.setAsyncResponse(createKvResultListResp(r));
 
-        CompletableFuture<List<KvNode>> future = new CompletableFuture<>();
-        c.batchGet(GROUP_ID, Collections.singletonList(bs("k")), FutureCallback.fromFuture(future));
+        CallbackFuture<List<KvNode>> future = new CallbackFuture<>();
+        c.batchGet(GROUP_ID, Collections.singletonList(bs("k")), future);
 
         List<KvNode> nodes = future.join();
         assertEquals(1, nodes.size());
@@ -625,9 +626,8 @@ class KvClientTest {
         MockKvClient c = createClient();
         c.setAsyncResponse(createResponse(KvCodes.CAS_MISMATCH, null));
 
-        CompletableFuture<Boolean> future = new CompletableFuture<>();
-        c.compareAndSet(GROUP_ID, bs("k"), bs("old"), bs("new"),
-                FutureCallback.fromFuture(future));
+        CallbackFuture<Boolean> future = new CallbackFuture<>();
+        c.compareAndSet(GROUP_ID, bs("k"), bs("old"), bs("new"), future);
 
         assertFalse(future.join());
     }
@@ -637,8 +637,8 @@ class KvClientTest {
         MockKvClient c = createClient();
         c.setAsyncException(new RuntimeException("network error"));
 
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        c.put(GROUP_ID, bs("k"), bs("v"), FutureCallback.fromFuture(future));
+        CallbackFuture<Void> future = new CallbackFuture<>();
+        c.put(GROUP_ID, bs("k"), bs("v"), future);
 
         ExecutionExceptionHolder holder = getAsyncException(future);
         assertEquals("network error", holder.cause.getMessage());

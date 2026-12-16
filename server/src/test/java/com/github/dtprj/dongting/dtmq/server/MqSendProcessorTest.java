@@ -34,7 +34,7 @@ import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
-import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.raft.impl.DecodeContextEx;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfig;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -188,9 +188,9 @@ class MqSendProcessorTest extends ServerTestBase {
     private CompletableFuture<ReadPacket<byte[]>> rpc(NioClient client, Peer peer, int command, MessageLite req) {
         ByteBufferWritePacket packet = new ByteBufferWritePacket(ByteBuffer.wrap(req.toByteArray()));
         packet.command = command;
-        CompletableFuture<ReadPacket<byte[]>> result = new CompletableFuture<>();
+        RpcFuture<byte[]> result = new RpcFuture<>();
         client.sendRequest(peer, packet, ctx -> new BytesDecoderCallback(),
-                new DtTime(tick(5000), TimeUnit.MILLISECONDS), RpcCallback.fromFuture(result));
+                new DtTime(tick(5000), TimeUnit.MILLISECONDS), result);
         return result;
     }
 

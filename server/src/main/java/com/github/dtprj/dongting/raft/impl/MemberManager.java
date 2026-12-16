@@ -34,6 +34,7 @@ import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -456,10 +457,10 @@ public class MemberManager {
                 return;
             }
             PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
-            CompletableFuture<ReadPacket<QueryStatusResp>> f = new CompletableFuture<>();
+            RpcFuture<QueryStatusResp> f = new RpcFuture<>();
             try {
                 client.sendRequest(m.node.peer, req, QueryStatusResp.DECODER,
-                        new DtTime(3, TimeUnit.SECONDS), RpcCallback.fromFuture(f));
+                        new DtTime(3, TimeUnit.SECONDS), f);
             } catch (Throwable e) {
                 log.warn("send query status fail, groupId={}, remote={}", groupId, m.nodeId, e);
                 onResp(m, false);
@@ -1009,9 +1010,9 @@ public class MemberManager {
                     return Fiber.frameReturn();
                 }
                 PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
-                CompletableFuture<ReadPacket<QueryStatusResp>> queryFuture = new CompletableFuture<>();
+                RpcFuture<QueryStatusResp> queryFuture = new RpcFuture<>();
                 client.sendRequest(node.peer, req, QueryStatusResp.DECODER,
-                        new DtTime(3, TimeUnit.SECONDS), RpcCallback.fromFuture(queryFuture));
+                        new DtTime(3, TimeUnit.SECONDS), queryFuture);
                 queryFuture.whenCompleteAsync((resp, ex) -> afterQuery(node, resp, ex),
                         groupConfig.fiberGroup.getExecutor());
                 return Fiber.frameReturn();

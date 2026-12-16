@@ -15,8 +15,8 @@
  */
 package com.github.dtprj.dongting.dtmq.server;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.dtmq.MqClient;
 import com.github.dtprj.dongting.dtmq.MqClientConfig;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
@@ -31,7 +31,7 @@ import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
-import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.raft.server.RaftCallback;
@@ -168,8 +168,8 @@ class MqPullProcessorTest extends ServerTestBase {
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{follower.nodeId});
-            CompletableFuture<MqPullResp> result = new CompletableFuture<>();
-            client.pull(1, 11, 0, 1, 100, 0, FutureCallback.fromFuture(result));
+            CallbackFuture<MqPullResp> result = new CallbackFuture<>();
+            client.pull(1, 11, 0, 1, 100, 0, result);
             assertEquals(0, result.get(tick(3000), TimeUnit.MILLISECONDS).count);
             assertSame(raft.getNode(follower.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
@@ -203,9 +203,9 @@ class MqPullProcessorTest extends ServerTestBase {
     private CompletableFuture<ReadPacket<MqPullResp>> send(NioClient client, Peer peer, DtMq.MqPullReq req) {
         ByteBufferWritePacket packet = new ByteBufferWritePacket(ByteBuffer.wrap(req.toByteArray()));
         packet.command = Commands.DTMQ_PULL;
-        CompletableFuture<ReadPacket<MqPullResp>> result = new CompletableFuture<>();
+        RpcFuture<MqPullResp> result = new RpcFuture<>();
         client.sendRequest(peer, packet, ctx -> ctx.toDecoderCallback(new MqPullRespCallback()),
-                new DtTime(tick(30_000), TimeUnit.MILLISECONDS), RpcCallback.fromFuture(result));
+                new DtTime(tick(30_000), TimeUnit.MILLISECONDS), result);
         return result;
     }
 

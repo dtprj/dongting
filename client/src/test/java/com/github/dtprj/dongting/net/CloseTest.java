@@ -99,9 +99,8 @@ public class CloseTest {
 
         ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(1));
         wf.command = CMD;
-        CompletableFuture<ReadPacket<RefBuffer>> f = new CompletableFuture<>();
-        client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(),
-                new DtTime(10, TimeUnit.SECONDS), RpcCallback.fromFuture(f));
+        RpcFuture<RefBuffer> f = new RpcFuture<>();
+        client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(), new DtTime(10, TimeUnit.SECONDS), f);
 
         WaitUtil.waitUtil(() -> received);
 
@@ -174,16 +173,16 @@ public class CloseTest {
         DtChannelImpl dtc = peer.dtChannel;
         ByteBufferWritePacket first = new ByteBufferWritePacket(null);
         ByteBufferWritePacket second = new ByteBufferWritePacket(null);
-        CompletableFuture<ReadPacket<Void>> firstResult = new CompletableFuture<>();
-        CompletableFuture<ReadPacket<Void>> secondResult = new CompletableFuture<>();
+        RpcFuture<Void> firstResult = new RpcFuture<>();
+        RpcFuture<Void> secondResult = new RpcFuture<>();
         runInIoThread(() -> {
             peer.shouldAutoReconnect = false;
             first.packetType = PacketType.TYPE_REQ;
             second.packetType = PacketType.TYPE_REQ;
             peer.addToWaitConnectList(new PacketInfoReq(client, peer, null, first, new DtTime(10, TimeUnit.SECONDS),
-                    RpcCallback.fromFuture(firstResult), null, false));
+                    firstResult, null, false));
             peer.addToWaitConnectList(new PacketInfoReq(client, peer, null, second, new DtTime(10, TimeUnit.SECONDS),
-                    RpcCallback.fromFuture(secondResult), null, false));
+                    secondResult, null, false));
             DtUtil.close(dtc.getChannel());
             peer.enqueueAfterConnect(dtc);
             assertTrue(first.cleaned && second.cleaned);
@@ -245,11 +244,10 @@ public class CloseTest {
         }), 100);
         DtChannelImpl oldChannel = client.getPeers().get(0).dtChannel;
 
-        CompletableFuture<ReadPacket<RefBuffer>> f = new CompletableFuture<>();
+        RpcFuture<RefBuffer> f = new RpcFuture<>();
         ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(1));
         wf.command = CMD;
-        client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(),
-                new DtTime(10, TimeUnit.SECONDS), RpcCallback.fromFuture(f));
+        client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(), new DtTime(10, TimeUnit.SECONDS), f);
         try {
             f.get(10, TimeUnit.SECONDS);
             fail();
@@ -385,9 +383,8 @@ public class CloseTest {
             }
         };
         req.command = Commands.CMD_PING;
-        CompletableFuture<ReadPacket<RefBuffer>> result = new CompletableFuture<>();
-        client.sendRequest(req, ctx -> new RefBufferDecoderCallback(),
-                new DtTime(10, TimeUnit.SECONDS), RpcCallback.fromFuture(result));
+        RpcFuture<RefBuffer> result = new RpcFuture<>();
+        client.sendRequest(req, ctx -> new RefBufferDecoderCallback(), new DtTime(10, TimeUnit.SECONDS), result);
         assertFalse(closedInEncoder.get(10, TimeUnit.SECONDS));
         assertInstanceOf(NetException.class,
                 assertThrows(ExecutionException.class, () -> result.get(10, TimeUnit.SECONDS)).getCause());
@@ -413,8 +410,8 @@ public class CloseTest {
             Peer otherPeer = client.addPeer(new HostPort("127.0.0.1", OTHER_PORT)).get(10, TimeUnit.SECONDS);
             client.connect(otherPeer).get(10, TimeUnit.SECONDS);
             DtChannelImpl second = otherPeer.dtChannel;
-            CompletableFuture<ReadPacket<Void>> pendingResult = new CompletableFuture<>();
-            CompletableFuture<ReadPacket<Void>> queuedResult = new CompletableFuture<>();
+            RpcFuture<Void> pendingResult = new RpcFuture<>();
+            RpcFuture<Void> queuedResult = new RpcFuture<>();
             ByteBufferWritePacket queued = new ByteBufferWritePacket(null);
             WorkerStatus ws = client.worker.workerStatus;
             runInIoThread(() -> {
@@ -430,10 +427,10 @@ public class CloseTest {
                 pending.packetType = PacketType.TYPE_REQ;
                 pending.seq = second.getAndIncSeq();
                 ws.addPendingReq(new PacketInfoReq(client, null, second, pending, new DtTime(10, TimeUnit.SECONDS),
-                        RpcCallback.fromFuture(pendingResult), null, false));
+                        pendingResult, null, false));
                 queued.packetType = PacketType.TYPE_REQ;
                 second.subQueue.enqueue(new PacketInfoReq(client, null, second, queued, new DtTime(10, TimeUnit.SECONDS),
-                        RpcCallback.fromFuture(queuedResult), null, false));
+                        queuedResult, null, false));
                 if (cleanMode == 0) {
                     client.worker.close(first);
                 } else if (cleanMode == 1) {

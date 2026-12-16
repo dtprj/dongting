@@ -15,9 +15,9 @@
  */
 package com.github.dtprj.dongting.it.support;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
-import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvCodes;
@@ -35,7 +35,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -144,8 +143,8 @@ public class StressAdvancedValidator implements Runnable {
                 // For lock: createLock -> unlock -> close
                 // Any failure will propagate and fail the test
                 DistributedLock lock = client.createLock(groupId, childKey);
-                CompletableFuture<Void> f = new CompletableFuture<>();
-                lock.unlock(FutureCallback.fromFuture(f), true);
+                CallbackFuture<Void> f = new CallbackFuture<>();
+                lock.unlock(f, true);
                 try {
                     f.get(5, TimeUnit.SECONDS);
                 } catch (ExecutionException | TimeoutException e) {

@@ -87,8 +87,8 @@ public class TimeoutTest {
     private CompletableFuture<?> send(DtTime timeout, int bytes) {
         ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(bytes));
         wf.command = CMD;
-        CompletableFuture<ReadPacket<RefBuffer>> f = new CompletableFuture<>();
-        client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(), timeout, RpcCallback.fromFuture(f));
+        RpcFuture<RefBuffer> f = new RpcFuture<>();
+        client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(), timeout, f);
         return f;
     }
 

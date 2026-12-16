@@ -130,16 +130,13 @@ public class NioClient extends NioNet implements ChannelListener {
     }
 
     public <T> ReadPacket<T> sendRequest(WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
-        Objects.requireNonNull(decoder);
-        CompletableFuture<ReadPacket<T>> f = new CompletableFuture<>();
-        sendRequest(null, request, decoder, timeout, RpcCallback.fromFuture(f));
-        return waitFuture(f, timeout);
+        return sendRequest(null, request, decoder, timeout);
     }
 
     public <T> ReadPacket<T> sendRequest(Peer peer, WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
         Objects.requireNonNull(decoder);
-        CompletableFuture<ReadPacket<T>> f = new CompletableFuture<>();
-        send(worker, peer, request, decoder, timeout, RpcCallback.fromFuture(f));
+        RpcFuture<T> f = new RpcFuture<>();
+        send(worker, peer, request, decoder, timeout, f);
         return waitFuture(f, timeout);
     }
 
@@ -175,8 +172,8 @@ public class NioClient extends NioNet implements ChannelListener {
     }
 
     public CompletableFuture<Void> sendOneWay(Peer peer, WritePacket request, DtTime timeout) {
-        CompletableFuture<Void> f = new CompletableFuture<>();
-        send(worker, peer, request, null, timeout, RpcCallback.fromUnwrapFuture(f));
+        RpcBodyFuture<Void> f = new RpcBodyFuture<>();
+        send(worker, peer, request, null, timeout, f);
         return f;
     }
 

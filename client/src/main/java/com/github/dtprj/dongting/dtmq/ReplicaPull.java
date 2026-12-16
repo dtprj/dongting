@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.dtmq;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.FutureCallback;
@@ -30,7 +31,6 @@ import com.github.dtprj.dongting.raft.NoSuchGroupException;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftNode;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -49,8 +49,8 @@ final class ReplicaPull {
     }
 
     MqPullResp pull(MqPullReq req, DtTime timeout) {
-        CompletableFuture<MqPullResp> f = new CompletableFuture<>();
-        start(req, timeout, FutureCallback.fromFuture(f));
+        CallbackFuture<MqPullResp> f = new CallbackFuture<>();
+        start(req, timeout, f);
         try {
             return f.get(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {

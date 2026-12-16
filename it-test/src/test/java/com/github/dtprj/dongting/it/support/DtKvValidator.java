@@ -15,8 +15,8 @@
  */
 package com.github.dtprj.dongting.it.support;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvClientConfig;
@@ -31,7 +31,6 @@ import com.github.dtprj.dongting.test.WaitUtil;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static com.github.dtprj.dongting.test.Tick.tick;
@@ -368,9 +367,9 @@ public class DtKvValidator {
             assertTrue(acquired1, "Client1 should acquire lock successfully");
 
             // Client2 tries to acquire with wait timeout (async to avoid blocking main thread)
-            CompletableFuture<Boolean> future = new CompletableFuture<>();
+            CallbackFuture<Boolean> future = new CallbackFuture<>();
             long acquireStartNanos = System.nanoTime();
-            lock2.tryLock(leaseMillis, waitTimeoutMillis, FutureCallback.fromFuture(future));
+            lock2.tryLock(leaseMillis, waitTimeoutMillis, future);
 
             // Client1 releases lock
             lock1.unlock();

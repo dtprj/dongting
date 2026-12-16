@@ -41,7 +41,9 @@ import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.ReqContext;
 import com.github.dtprj.dongting.net.ReqProcessor;
+import com.github.dtprj.dongting.net.RpcBodyFuture;
 import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.net.WritePacket;
 
 import java.util.ArrayList;
@@ -229,9 +231,8 @@ public class RaftClient extends AbstractLifeCircle {
         PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
         // Requests waiting for this probe may already hold all permits.
         req.skipPermit = true;
-        CompletableFuture<QueryStatusResp> f = new CompletableFuture<>();
-        RpcCallback<QueryStatusResp> callback = RpcCallback.fromUnwrapFuture(f);
-        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, callback);
+        RpcBodyFuture<QueryStatusResp> f = new RpcBodyFuture<>();
+        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, f);
         return f;
     }
 
@@ -242,20 +243,9 @@ public class RaftClient extends AbstractLifeCircle {
      */
     public <T> ReadPacket<T> sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
         checkStatus();
-        SyncFuture<ReadPacket<T>> f = new SyncFuture<>();
+        RpcFuture<T> f = new RpcFuture<>();
         new RaftRequest<>(request, decoder, timeout, f, false).start(groupId);
         return waitFuture(f, timeout);
-    }
-
-    private static final class SyncFuture<T> extends CompletableFuture<T> implements FutureCallback<T> {
-        @Override
-        public void call(T result, Throwable ex) {
-            if (ex == null) {
-                complete(result);
-            } else {
-                completeExceptionally(ex);
-            }
-        }
     }
 
     private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout) {
@@ -309,7 +299,7 @@ public class RaftClient extends AbstractLifeCircle {
         private WritePacket request;
         private DecoderCallbackCreator<T> decoder;
         private final DtTime timeout;
-        private final FutureCallback<ReadPacket<T>> callback;
+        private final RpcCallback<T> callback;
         private final boolean callbackInBiz;
         private ReadPacket<T> callbackResult;
         private Throwable callbackEx;
@@ -319,7 +309,7 @@ public class RaftClient extends AbstractLifeCircle {
         private boolean retried;
 
         RaftRequest(WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout,
-                    FutureCallback<ReadPacket<T>> callback, boolean callbackInBiz) {
+                    RpcCallback<T> callback, boolean callbackInBiz) {
             this.request = requireNonNull(request);
             this.decoder = decoder;
             this.timeout = timeout;

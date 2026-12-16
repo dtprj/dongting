@@ -256,14 +256,14 @@ public class NioClientTest {
         AtomicReference<RefBuffer> partialBody = new AtomicReference<>();
         ByteBufferWritePacket request = new ByteBufferWritePacket(ByteBuffer.allocate(1024));
         request.command = Commands.CMD_PING;
-        CompletableFuture<ReadPacket<RefBuffer>> future = new CompletableFuture<>();
+        RpcFuture<RefBuffer> future = new RpcFuture<>();
         client.sendRequest(request, ctx -> new RefBufferDecoderCallback() {
             @Override
             public void doDecode(DecodeContext context, ByteBuffer buffer, int bodyLen, int currentPos) {
                 super.doDecode(context, buffer, bodyLen, currentPos);
                 partialBody.set(getResult(context));
             }
-        }, new DtTime(tick(500), TimeUnit.MILLISECONDS), RpcCallback.fromFuture(future));
+        }, new DtTime(tick(500), TimeUnit.MILLISECONDS), future);
 
         ExecutionException ex = assertThrows(ExecutionException.class,
                 () -> future.get(tick(2), TimeUnit.SECONDS));
@@ -395,9 +395,9 @@ public class NioClientTest {
         ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.wrap(bs));
         wf.command = Commands.CMD_PING;
 
-        CompletableFuture<ReadPacket<RefBuffer>> f = new CompletableFuture<>();
+        RpcFuture<RefBuffer> f = new RpcFuture<>();
         client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(),
-                new DtTime(timeoutMillis, TimeUnit.MILLISECONDS), RpcCallback.fromFuture(f));
+                new DtTime(timeoutMillis, TimeUnit.MILLISECONDS), f);
         return f.thenApply(rf -> {
             assertEquals(wf.seq, rf.seq);
             assertEquals(PacketType.TYPE_RESP, rf.packetType);
@@ -806,9 +806,8 @@ public class NioClientTest {
                     return null;
                 }
             };
-            CompletableFuture<ReadPacket<Object>> f = new CompletableFuture<>();
-            client.sendRequest(wf, ctx -> decoderCallback, new DtTime(tick(1), TimeUnit.SECONDS),
-                    RpcCallback.fromFuture(f));
+            RpcFuture<Object> f = new RpcFuture<>();
+            client.sendRequest(wf, ctx -> decoderCallback, new DtTime(tick(1), TimeUnit.SECONDS), f);
 
             try {
                 f.get(tick(5), TimeUnit.SECONDS);
@@ -847,9 +846,8 @@ public class NioClientTest {
                 }
             };
             wf.command = Commands.CMD_PING;
-            CompletableFuture<ReadPacket<byte[]>> f = new CompletableFuture<>();
-            client.sendRequest(wf, ctx -> new BytesDecoderCallback(),
-                    new DtTime(tick(1), TimeUnit.SECONDS), RpcCallback.fromFuture(f));
+            RpcFuture<byte[]> f = new RpcFuture<>();
+            client.sendRequest(wf, ctx -> new BytesDecoderCallback(), new DtTime(tick(1), TimeUnit.SECONDS), f);
 
             try {
                 f.get(tick(5), TimeUnit.SECONDS);
@@ -878,9 +876,8 @@ public class NioClientTest {
                 }
             };
             wf.command = Commands.CMD_PING;
-            CompletableFuture<ReadPacket<byte[]>> f = new CompletableFuture<>();
-            client.sendRequest(wf, ctx -> new BytesDecoderCallback(),
-                    new DtTime(tick(1), TimeUnit.SECONDS), RpcCallback.fromFuture(f));
+            RpcFuture<byte[]> f = new RpcFuture<>();
+            client.sendRequest(wf, ctx -> new BytesDecoderCallback(), new DtTime(tick(1), TimeUnit.SECONDS), f);
 
             try {
                 f.get(tick(5), TimeUnit.SECONDS);

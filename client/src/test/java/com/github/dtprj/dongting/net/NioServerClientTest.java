@@ -28,7 +28,6 @@ import org.junit.jupiter.api.Test;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.Random;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -127,12 +126,12 @@ public class NioServerClientTest {
             ByteBufferWritePacket wf2 = new ByteBufferWritePacket(SimpleByteBufferPool.EMPTY_BUFFER);
             wf2.command = 12345;
 
-            CompletableFuture<ReadPacket<RefBuffer>> f1 = new CompletableFuture<>();
-            client.sendRequest(wf1, ctx -> new RefBufferDecoderCallback(), new DtTime(1, TimeUnit.SECONDS), RpcCallback.fromFuture(f1));
+            RpcFuture<RefBuffer> f1 = new RpcFuture<>();
+            client.sendRequest(wf1, ctx -> new RefBufferDecoderCallback(), new DtTime(1, TimeUnit.SECONDS), f1);
             Thread.sleep(10);// wait dispatch thread
             dtc.seq = dtc.seq - 1;
-            CompletableFuture<ReadPacket<RefBuffer>> f2 = new CompletableFuture<>();
-            client.sendRequest(wf2, ctx -> new RefBufferDecoderCallback(), new DtTime(1, TimeUnit.SECONDS), RpcCallback.fromFuture(f2));
+            RpcFuture<RefBuffer> f2 = new RpcFuture<>();
+            client.sendRequest(wf2, ctx -> new RefBufferDecoderCallback(), new DtTime(1, TimeUnit.SECONDS), f2);
             ReadPacket<RefBuffer> rf2 = f2.get(1, TimeUnit.SECONDS);
             Assertions.assertEquals(CmdCodes.SUCCESS, rf2.respCode);
 

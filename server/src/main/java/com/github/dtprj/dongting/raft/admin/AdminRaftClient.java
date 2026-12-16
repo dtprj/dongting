@@ -23,8 +23,7 @@ import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.EmptyBodyReqPacket;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.PbIntWritePacket;
-import com.github.dtprj.dongting.net.ReadPacket;
-import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcBodyFuture;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
@@ -88,9 +87,9 @@ public class AdminRaftClient extends RaftClient {
             SimpleWritePacket p = new SimpleWritePacket(req);
             p.command = Commands.RAFT_ADMIN_TRANSFER_LEADER;
             DecoderCallbackCreator<Void> dc = DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR;
-            CompletableFuture<ReadPacket<Void>> f = new CompletableFuture<>();
-            nioClient.sendRequest(leaderGroup.leader.peer, p, dc, timeout, RpcCallback.fromFuture(f));
-            return f.thenApply(rp -> null);
+            RpcBodyFuture<Void> f = new RpcBodyFuture<>();
+            nioClient.sendRequest(leaderGroup.leader.peer, p, dc, timeout, f);
+            return f;
         });
     }
 
@@ -110,8 +109,8 @@ public class AdminRaftClient extends RaftClient {
         req.preparedObservers = new HashSet<>(newObservers);
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_PREPARE_CHANGE, req);
         DecoderCallbackCreator<Long> dc = PbLongCallback.CALLBACK_CREATOR;
-        CompletableFuture<Long> r = new CompletableFuture<>();
-        sendRequestWithBizCallback(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
+        RpcBodyFuture<Long> r = new RpcBodyFuture<>();
+        sendRequestWithBizCallback(groupId, p, dc, timeout, r);
         return r;
     }
 
@@ -125,8 +124,8 @@ public class AdminRaftClient extends RaftClient {
         req.prepareIndex = prepareIndex;
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_COMMIT_CHANGE, req);
         DecoderCallbackCreator<Long> dc = PbLongCallback.CALLBACK_CREATOR;
-        CompletableFuture<Long> r = new CompletableFuture<>();
-        sendRequestWithBizCallback(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
+        RpcBodyFuture<Long> r = new RpcBodyFuture<>();
+        sendRequestWithBizCallback(groupId, p, dc, timeout, r);
         return r;
     }
 
@@ -139,8 +138,8 @@ public class AdminRaftClient extends RaftClient {
         req.groupId = groupId;
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_ABORT_CHANGE, req);
         DecoderCallbackCreator<Long> dc = PbLongCallback.CALLBACK_CREATOR;
-        CompletableFuture<Long> r = new CompletableFuture<>();
-        sendRequestWithBizCallback(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
+        RpcBodyFuture<Long> r = new RpcBodyFuture<>();
+        sendRequestWithBizCallback(groupId, p, dc, timeout, r);
         return r;
     }
 
@@ -153,8 +152,8 @@ public class AdminRaftClient extends RaftClient {
         if (n == null) {
             return DtUtil.failedFuture(new RaftException("node not found: " + nodeId));
         }
-        CompletableFuture<T> f = new CompletableFuture<>();
-        nioClient.sendRequest(n.peer, p, dc, timeout, RpcCallback.fromUnwrapFuture(f));
+        RpcBodyFuture<T> f = new RpcBodyFuture<>();
+        nioClient.sendRequest(n.peer, p, dc, timeout, f);
         return f;
     }
 

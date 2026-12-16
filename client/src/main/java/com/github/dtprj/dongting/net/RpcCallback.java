@@ -17,30 +17,9 @@ package com.github.dtprj.dongting.net;
 
 import com.github.dtprj.dongting.common.FutureCallback;
 
-import java.util.concurrent.CompletableFuture;
-
 /**
  * @author huangli
  */
 @FunctionalInterface
 public interface RpcCallback<T> extends FutureCallback<ReadPacket<T>> {
-    static <T> RpcCallback<T> fromUnwrapFuture(CompletableFuture<T> f) {
-        return (result, ex) -> {
-            if (ex != null) {
-                f.completeExceptionally(ex);
-            } else {
-                f.complete(result == null ? null : result.body);
-            }
-        };
-    }
-
-    static <T> RpcCallback<T> fromFuture(CompletableFuture<ReadPacket<T>> f) {
-        return (result, ex) -> {
-            if (ex != null) {
-                f.completeExceptionally(ex);
-            } else {
-                f.complete(result);
-            }
-        };
-    }
 }

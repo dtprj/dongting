@@ -29,7 +29,7 @@ import com.github.dtprj.dongting.net.NioServer;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.ReqContext;
-import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftException;
@@ -186,9 +186,8 @@ public class NodeManager extends AbstractLifeCircle {
         DtTime timeout = new DtTime(config.rpcTimeout, TimeUnit.MILLISECONDS);
         SimpleWritePacket packet = new SimpleWritePacket(new NodePing(selfNodeId, nodeEx.nodeId, uuid));
         packet.command = Commands.NODE_PING;
-        CompletableFuture<ReadPacket<NodePing>> f = new CompletableFuture<>();
-        client.sendRequest(nodeEx.peer, packet, ctx -> ctx.toDecoderCallback(new NodePing()),
-                timeout, RpcCallback.fromFuture(f));
+        RpcFuture<NodePing> f = new RpcFuture<>();
+        client.sendRequest(nodeEx.peer, packet, ctx -> ctx.toDecoderCallback(new NodePing()), timeout, f);
         CompletableFuture<Void> f2 = f.thenAccept(rf -> whenRpcFinish(rf, nodeEx));
         // we should set connecting status in schedule thread
         return f2.whenComplete((v, ex) -> {

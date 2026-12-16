@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.dtkv;
 
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.ByteArray;
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtBugException;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.FutureCallback;
@@ -344,10 +345,9 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public boolean tryLock(long leaseMillis, long waitLockTimeoutMillis) throws KvException, NetException {
-        CompletableFuture<Boolean> future = new CompletableFuture<>();
-        tryLock(leaseMillis, waitLockTimeoutMillis, FutureCallback.fromFuture(future));
-
-        return getFuture(future);
+        CallbackFuture<Boolean> f = new CallbackFuture<>();
+        tryLock(leaseMillis, waitLockTimeoutMillis, f);
+        return getFuture(f);
     }
 
     private <T> T getFuture(CompletableFuture<T> f) throws KvException, NetException {
@@ -465,8 +465,8 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void unlock() throws KvException, NetException {
-        CompletableFuture<Void> f = new CompletableFuture<>();
-        unlock(FutureCallback.fromFuture(f), false);
+        CallbackFuture<Void> f = new CallbackFuture<>();
+        unlock(f, false);
         getFuture(f);
     }
 
@@ -534,8 +534,8 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void updateLease(long newLeaseMillis) {
-        CompletableFuture<Void> f = new CompletableFuture<>();
-        updateLease(newLeaseMillis, FutureCallback.fromFuture(f));
+        CallbackFuture<Void> f = new CallbackFuture<>();
+        updateLease(newLeaseMillis, f);
         getFuture(f);
     }
 
