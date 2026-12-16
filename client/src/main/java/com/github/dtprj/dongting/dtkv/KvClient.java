@@ -78,7 +78,7 @@ public class KvClient extends AbstractLifeCircle {
         this.ownRaftClient = ownRaftClient;
         this.watchManager = createClientWatchManager();
         this.lockManager = createLockManager();
-        // push processors take the manager locks, never run them in io thread (bizThreads may be 0)
+        // push processors take the manager locks, never run them in io thread
         Executor pushExecutor = raftClient::executeInBizExecutor;
         NioClient nioClient = raftClient.getNioClient();
         KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager,

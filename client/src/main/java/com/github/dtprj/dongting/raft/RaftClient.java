@@ -89,7 +89,7 @@ public class RaftClient extends AbstractLifeCircle {
         DtUtil.checkPositive(config.probeTimeoutMillis, "probeTimeoutMillis");
         this.nioClient = new NioClient(nioClientConfig);
         this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
-        // listeners may take locks, never run them in io thread (bizThreads may be 0)
+        // listeners may take locks, never run them in io thread
         nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
     }
 
@@ -587,7 +587,7 @@ public class RaftClient extends AbstractLifeCircle {
 
     /**
      * Submit a task to the biz executor of NioClient, or to the shared single-thread fallback executor
-     * if there is no biz executor (bizThreads is 0) or it rejects the task (e.g. the client is stopping).
+     * if the biz executor has not started or rejects the task (e.g. the client is stopping).
      * Tasks must be short and non-blocking.
      */
     public Future<?> submitInBizExecutor(Runnable task) {

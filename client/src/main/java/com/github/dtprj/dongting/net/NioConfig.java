@@ -31,7 +31,7 @@ import java.util.function.BiFunction;
  */
 public abstract class NioConfig {
 
-    public int bizThreads;
+    public int bizThreads; // must be positive
     public String name;
 
     // back pressure config

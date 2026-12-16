@@ -125,6 +125,7 @@ public class NioServerTest {
 
     @Test
     public void simpleTest() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> setupServer(c -> c.bizThreads = 0));
         setupServer(null);
         server.start();
         Socket s = new Socket("127.0.0.1", PORT);

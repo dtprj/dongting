@@ -608,6 +608,9 @@ public class NioClientTest {
     public void clientStatusTest() throws Exception {
         server1 = new BioServer(PORT1);
         NioClientConfig c = new NioClientConfig();
+        c.bizThreads = 0;
+        assertThrows(IllegalArgumentException.class, () -> new NioClient(c));
+        c.bizThreads = 1;
         c.hostPorts = Collections.singletonList(new HostPort("127.0.0.1", PORT1));
         client = new NioClient(c);
         client.stop(new DtTime(1, TimeUnit.SECONDS));
@@ -622,6 +625,7 @@ public class NioClientTest {
 
         TestUtil.stop(client);
 
+        assertFalse(client.runInIoThread(() -> fail("rejected task ran")));
         assertThrows(NetException.class, () -> sendSync(5000, client, tick(1000)));
 
         try {

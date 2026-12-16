@@ -55,6 +55,7 @@ public abstract class NioNet extends AbstractLifeCircle {
     private final boolean server;
 
     public NioNet(NioConfig config) {
+        DtUtil.checkPositive(config.bizThreads, "bizThreads");
         this.config = config;
         this.nioStatus = DtUtil.JDK_OPS.newNioStatus();
         this.perfCallback = config.perfCallback;
@@ -252,11 +253,10 @@ public abstract class NioNet extends AbstractLifeCircle {
     }
 
     protected void createBizExecutor() {
-        if (config.bizThreads > 0) {
-            bizExecutor = new ThreadPoolExecutor(config.bizThreads, config.bizThreads,
-                    1, TimeUnit.MINUTES, new LinkedBlockingQueue<>(),
-                    new DtThreadFactory(config.name + "Biz", false));
-        }
+        int bizThreads = config.bizThreads;
+        bizExecutor = new ThreadPoolExecutor(bizThreads, bizThreads,
+                1, TimeUnit.MINUTES, new LinkedBlockingQueue<>(),
+                new DtThreadFactory(config.name + "Biz", false));
     }
 
     void stopWorker(NioWorker worker, DtTime timeout) {

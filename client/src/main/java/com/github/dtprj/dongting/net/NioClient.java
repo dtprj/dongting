@@ -299,7 +299,13 @@ public class NioClient extends NioNet implements ChannelListener {
         return f;
     }
 
-    private boolean runInIoThread(Runnable task) {
+    /**
+     * Schedules a short, non-blocking task on this client's IO thread, never inline.
+     * Call only after startup. The IO thread can still defer tasks while draining callbacks at shutdown.
+     * @return {@code false} if the queue is closed; the task will not run and the caller owns cleanup
+     */
+    public boolean runInIoThread(Runnable task) {
+        Objects.requireNonNull(task);
         if (Thread.currentThread() == worker.thread) {
             worker.deferInIoThread(task);
             return true;

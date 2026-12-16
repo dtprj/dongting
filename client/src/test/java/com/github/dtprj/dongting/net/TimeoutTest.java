@@ -145,13 +145,13 @@ public class TimeoutTest {
         ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(1));
         wf.command = CMD;
         CompletableFuture<Boolean> acquireResult = new CompletableFuture<>();
-        client.worker.doInIoThread(() -> {
+        assertTrue(client.runInIoThread(() -> {
             try {
                 acquireResult.complete(client.acquirePermit(wf, new DtTime(5, TimeUnit.SECONDS)));
             } catch (Throwable e) {
                 acquireResult.completeExceptionally(e);
             }
-        });
+        }));
         try {
             acquireResult.get(5, TimeUnit.SECONDS);
             fail();

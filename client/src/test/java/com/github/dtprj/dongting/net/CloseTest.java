@@ -222,10 +222,9 @@ public class CloseTest {
                                 && e instanceof NetException && waiting.cleaned && next.cleaned
                                 && Thread.currentThread() == callbackWorker.thread));
                     };
-                    if (Thread.currentThread() == callbackWorker.thread) {
-                        callbackWorker.deferInIoThread(task);
-                    } else {
-                        callbackWorker.doInIoThread(task);
+                    boolean accepted = crossWorker ? callbackWorker.doInIoThread(task) : client.runInIoThread(task);
+                    if (!accepted) {
+                        result.complete(false);
                     }
                 }, null, true)));
         client.stop(new DtTime(Tick.tick(1), TimeUnit.SECONDS));
@@ -268,7 +267,7 @@ public class CloseTest {
     }
 
     private void runInIoThread(Runnable task) throws Exception {
-        CompletableFuture.runAsync(task, r -> client.worker.doInIoThread(r)).get(10, TimeUnit.SECONDS);
+        CompletableFuture.runAsync(task, r -> assertTrue(client.runInIoThread(r))).get(Tick.tick(1), TimeUnit.SECONDS);
     }
 
     @ParameterizedTest
