@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.BugLog;
@@ -446,8 +447,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     public CompletableFuture<GroupInfo> fetchLeader(int groupId) {
         client.checkStatus();
         GroupInfo group = getGroup(groupId);
-        return group == null ? DtUtil.failedFuture(new NoSuchGroupException(groupId))
-                : RaftClient.copyLookup(updateLeaderInfo(group, true));
+        return client.toUserFuture(group == null ? DtUtil.failedFuture(new NoSuchGroupException(groupId))
+                : updateLeaderInfo(group, true));
     }
 
     CompletableFuture<GroupInfo> updateLeaderInfo(GroupInfo group, boolean force) {
@@ -499,25 +500,19 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         if (lookup != null) {
             updated.leaderLookup = null;
             // An inline probe or connect may hold the raft lock reentrantly.
-            client.executeInBizExecutor(() -> {
-                if (ex == null) {
-                    lookup.result.complete(updated);
-                } else {
-                    lookup.result.completeExceptionally(ex);
-                }
-            });
+            client.lookupExecutor.execute(() -> lookup.result.call(updated, ex));
         }
     }
 
     final class LeaderLookup {
         private final int groupId;
-        private final CompletableFuture<GroupInfo> result;
+        private final CallbackFuture<GroupInfo> result;
         private final Iterator<Server> candidates;
 
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
             // A membership change replaces the probe, not the waiters.
-            result = group.leaderLookup == null ? new CompletableFuture<>() : group.leaderLookup.result;
+            result = group.leaderLookup == null ? new CallbackFuture<>() : group.leaderLookup.result;
             candidates = orderedCandidates(group, false).iterator();
         }
 

@@ -295,7 +295,8 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.start();
 
         CompletableFuture<GroupInfo> f = client.getGroupInfoManager().fetchLeader(1);
-        assertTrue(f.isCompletedExceptionally());
+        assertInstanceOf(NoSuchGroupException.class, assertThrows(ExecutionException.class,
+                () -> f.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
     }
 
     @Test
@@ -435,7 +436,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         assertSame(client.getNode(2), manager.getGroup(1).leader);
-        bizTasks.remove().run(); // deliver the leader lookup result
+        assertTrue(bizTasks.isEmpty());
         CompletableFuture<GroupInfo> read = manager.fetchReadServer(1);
         assertEquals(4, client.queryCount);
         GroupInfo selected = manager.getGroup(1);

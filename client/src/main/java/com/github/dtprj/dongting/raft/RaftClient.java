@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtThreadFactory;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
@@ -53,6 +54,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -81,6 +83,7 @@ public class RaftClient extends AbstractLifeCircle {
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();
     final GroupInfoManagerImpl groupInfoManager;
+    final Executor lookupExecutor;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -91,6 +94,12 @@ public class RaftClient extends AbstractLifeCircle {
         this.config = raftClientConfig;
         DtUtil.checkPositive(config.probeTimeoutMillis, "probeTimeoutMillis");
         this.nioClient = new NioClient(nioClientConfig);
+        this.lookupExecutor = task -> {
+            if (!nioClient.runInIoThread(task)) {
+                // The worker has closed. Don't run cleanup under the raft lock or on the timer thread.
+                getFallbackExecutor().execute(task);
+            }
+        };
         this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
         // listeners may take locks, never run them in io thread
         nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
@@ -339,7 +348,8 @@ public class RaftClient extends AbstractLifeCircle {
             CompletableFuture<GroupInfo> leaderFuture = groupInfoManager.updateLeaderInfo(current, false);
             CompletableFuture<GroupInfo> waiter = awaitLookup(leaderFuture, timeout,
                     () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
-            waiter.whenComplete((gi, ex) -> {
+            // The lookup may already be complete when the caller registers this waiter.
+            waiter.whenCompleteAsync((target, ex) -> {
                 if (ex != null) {
                     failBeforeSend(ex);
                 } else if (groupInfoManager.currentGroup(current) == null) {
@@ -348,12 +358,12 @@ public class RaftClient extends AbstractLifeCircle {
                     failBeforeSend(new RaftTimeoutException("timeout after find leader for group " + groupId));
                 } else {
                     try {
-                        send(gi);
+                        send(target);
                     } catch (Throwable e) {
                         handleSendEx(e);
                     }
                 }
-            });
+            }, lookupExecutor);
         }
 
         private void send(GroupInfo target) {
@@ -513,15 +523,15 @@ public class RaftClient extends AbstractLifeCircle {
         return new DtTime(Math.min(config.rpcTimeoutMillis, config.probeTimeoutMillis), TimeUnit.MILLISECONDS);
     }
 
+    <T> CompletableFuture<T> toUserFuture(CompletableFuture<T> internal) {
+        CallbackFuture<T> result = new CallbackFuture<>();
+        internal.whenCompleteAsync(result::call, this::executeInBizExecutor);
+        return result;
+    }
+
     static <T> CompletableFuture<T> copyLookup(CompletableFuture<T> lookup) {
-        CompletableFuture<T> copy = new CompletableFuture<>();
-        lookup.whenComplete((v, ex) -> {
-            if (ex == null) {
-                copy.complete(v);
-            } else {
-                copy.completeExceptionally(ex);
-            }
-        });
+        CallbackFuture<T> copy = new CallbackFuture<>();
+        lookup.whenComplete(copy::call);
         return copy;
     }
 
@@ -534,18 +544,16 @@ public class RaftClient extends AbstractLifeCircle {
         }
         DtTime probeDeadline = createProbeTimeout();
         DtTime deadline = probeDeadline.compareTo(callerDeadline) < 0 ? probeDeadline : callerDeadline;
-        CompletableFuture<T> result = new CompletableFuture<>();
-        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> executeInBizExecutor(
+        CallbackFuture<T> result = new CallbackFuture<>();
+        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> lookupExecutor.execute(
                 () -> result.completeExceptionally(timeoutException.get())),
                 deadline.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         lookup.whenComplete((v, ex) -> {
             timer.cancel(false);
             if (deadline.isTimeout()) {
                 result.completeExceptionally(timeoutException.get());
-            } else if (ex == null) {
-                result.complete(v);
             } else {
-                result.completeExceptionally(ex);
+                result.call(v, ex);
             }
         });
         return result;

@@ -290,6 +290,61 @@ public class RaftClientTest extends RaftClientTestBase {
         }
     }
 
+    @Test
+    public void testLeaderLookupWithSingleBizThreadAndPermit() throws Exception {
+        NioServerConfig sc = new NioServerConfig();
+        sc.port = TestPorts.getPort();
+        NioServer server = new NioServer(sc);
+        CompletableFuture<ReqContext> firstProbe = new CompletableFuture<>();
+        server.register(Commands.RAFT_QUERY_STATUS, new NioServer.PingProcessor() {
+            @Override
+            public WritePacket process(ReadPacket<RefBuffer> packet, ReqContext ctx) {
+                packet.clean();
+                return firstProbe.complete(ctx) ? null : new EncodableBodyWritePacket(createStatusResp(2, 1));
+            }
+        });
+        NioClientConfig cc = new NioClientConfig();
+        cc.bizThreads = 1;
+        cc.maxOutRequests = 1;
+        RaftClient raftClient = new RaftClient(new RaftClientConfig(), cc);
+        raftClient.getConfig().probeTimeoutMillis = Tick.tick(3000);
+        try {
+            server.start();
+            raftClient.start();
+            raftClient.clientAddNode("1,127.0.0.1:" + sc.port);
+            GroupInfoManager manager = raftClient.getGroupInfoManager();
+            manager.addOrUpdateGroup(1, new int[]{1});
+            ReqContext probe = firstProbe.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            CompletableFuture<Thread> delivery = manager.fetchLeader(1).thenApply(g -> Thread.currentThread());
+            manager.addOrUpdateGroup(2, new int[]{1});
+
+            RpcFuture<Void> a = new RpcFuture<>();
+            RpcFuture<Void> b = new RpcFuture<>();
+            CompletableFuture<Thread> sendingB = new CompletableFuture<>();
+            DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
+            DecoderCallbackCreator<Void> decoder = DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR;
+            raftClient.sendRequest(2, new SimpleWritePacket(Commands.CMD_PING, null), decoder, timeout, (r, ex) -> {
+                if (ex != null) {
+                    sendingB.completeExceptionally(ex);
+                    return;
+                }
+                raftClient.sendRequest(1, new SimpleWritePacket(Commands.CMD_PING, null), decoder, timeout, a);
+                sendingB.complete(Thread.currentThread());
+                raftClient.sendRequest(2, new SimpleWritePacket(Commands.CMD_PING, null), decoder, timeout, b);
+            });
+            Thread biz = sendingB.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            // Only A's response can release the permit B is waiting for.
+            WaitUtil.waitUtil(() -> biz.getState() == Thread.State.TIMED_WAITING, Tick.tick(1000));
+            probe.writeRespInBizThreads(new EncodableBodyWritePacket(createStatusResp(1, 1)));
+            assertNotNull(a.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertNotNull(b.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertSame(biz, delivery.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertPermitAvailable(raftClient);
+        } finally {
+            TestUtil.stop(raftClient, server);
+        }
+    }
+
     private static void assertPermitAvailable(RaftClient client) throws InterruptedException {
         MockWritePacket next = new MockWritePacket(false);
         next.acquirePermitNoWait = true;
@@ -318,6 +373,41 @@ public class RaftClientTest extends RaftClientTestBase {
 
         CompletableFuture<GroupInfo> done = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
         assertSame(ex, failure(done));
+    }
+
+    @Test
+    public void testLeaderWaitTimeoutAndGroupRemoval() throws Exception {
+        client = new TestRaftClient();
+        client.getNioClient().getConfig().bizThreads = 1;
+        client.getNioClient().getConfig().maxOutRequests = 1;
+        client.getConfig().useBizExecutor = false;
+        client.start();
+        setupNodes();
+        CompletableFuture<QueryStatusResp> probe = new CompletableFuture<>();
+        client.queryResponses.add(probe);
+        client.groupInfoManager.addOrUpdateGroup(1, new int[]{1});
+        CompletableFuture<GroupInfo> leader = client.groupInfoManager.fetchLeader(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        client.executeInBizExecutor(release::join);
+        try {
+            RpcFuture<Void> first = new RpcFuture<>();
+            client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                    new DtTime(Tick.tick(20), TimeUnit.MILLISECONDS), first);
+            assertInstanceOf(RaftTimeoutException.class, failure(first));
+            assertPermitAvailable(client);
+
+            CompletableFuture<ReadPacket<Void>> second = send(1, new MockWritePacket(true));
+            assertEquals(1, client.queryCount);
+            client.groupInfoManager.removeGroup(1);
+            assertInstanceOf(NoSuchGroupException.class, failure(second));
+            assertPermitAvailable(client);
+            assertFalse(leader.isDone());
+        } finally {
+            release.complete(null);
+        }
+        assertInstanceOf(NoSuchGroupException.class, failure(leader));
+        probe.complete(createStatusResp(1, 1));
+        assertEquals(0, client.sendCount);
     }
 
     @Test

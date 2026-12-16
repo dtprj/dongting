@@ -31,8 +31,8 @@ public interface GroupInfoManager {
     GroupInfo getGroup(Integer groupId);
 
     /**
-     * Refreshes the leader and returns the group snapshot containing it. Concurrent calls for
-     * the same group share the lookup. Callbacks must not block the client executor.
+     * Refreshes the leader and returns the group snapshot containing it. Concurrent calls share
+     * the probe, not the returned future. Asynchronous results are delivered on the biz executor.
      */
     CompletableFuture<GroupInfo> fetchLeader(int groupId);
 
