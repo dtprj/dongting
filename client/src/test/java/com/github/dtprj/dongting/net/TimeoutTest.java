@@ -151,7 +151,7 @@ public class TimeoutTest {
             } catch (Throwable e) {
                 acquireResult.completeExceptionally(e);
             }
-        }, null);
+        });
         try {
             acquireResult.get(5, TimeUnit.SECONDS);
             fail();
@@ -199,7 +199,7 @@ public class TimeoutTest {
                 assertTrue(e.getCause().getMessage().contains("timeout before send"), e.getCause().getMessage());
             }
         }
-        assertTrue(BugLog.getCount() == 0);
+        assertEquals(0, BugLog.getCount());
         assertEquals(0, client.nioStatus.outPendingBytes);
         assertEquals(0, client.nioStatus.outPendingRequests);
         //ensure connection status is correct after timeout

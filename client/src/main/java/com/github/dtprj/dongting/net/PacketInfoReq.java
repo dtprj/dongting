@@ -30,27 +30,27 @@ final class PacketInfoReq extends PacketInfo implements Runnable {
     PacketInfoReq nearTimeoutQueueNext;
     PacketInfoReq nearTimeoutQueuePrev;
 
-    private final NioNet ownerUsedToReleasePermit;
+    private final NioNet owner;
+    private final boolean releasePermit;
     final Peer peer;
     final RpcCallback<?> callback;
     final DecoderCallbackCreator<?> respDecoderCallback;
-    private final boolean deferCallback;
     private boolean finished;
     private ReadPacket<?> callbackResult;
     private Throwable callbackException;
 
-    public <T> PacketInfoReq(NioNet ownerUsedToReleasePermit, Peer peer, DtChannelImpl dtc, WritePacket packet,
+    public <T> PacketInfoReq(NioNet owner, Peer peer, DtChannelImpl dtc, WritePacket packet,
                              DtTime timeout, RpcCallback<T> callback, DecoderCallbackCreator<T> respDecoderCallback,
-                             boolean deferCallback) {
+                             boolean releasePermit) {
         super(dtc, packet, timeout);
         if (peer != null && dtc != null) {
             throw new IllegalArgumentException();
         }
-        this.ownerUsedToReleasePermit = ownerUsedToReleasePermit;
+        this.owner = owner;
+        this.releasePermit = releasePermit;
         this.peer = peer;
         this.callback = callback;
         this.respDecoderCallback = respDecoderCallback;
-        this.deferCallback = deferCallback;
     }
 
     void callSuccess(ReadPacket<?> resp) {
@@ -58,8 +58,8 @@ final class PacketInfoReq extends PacketInfo implements Runnable {
             return;
         }
         finished = true;
-        if (ownerUsedToReleasePermit != null) {
-            ownerUsedToReleasePermit.releasePermit(packet);
+        if (releasePermit) {
+            owner.releasePermit(packet);
         }
         if (packet.packetType == PacketType.TYPE_REQ && resp != null && resp.respCode != CmdCodes.SUCCESS) {
             resp.clean();
@@ -75,16 +75,17 @@ final class PacketInfoReq extends PacketInfo implements Runnable {
             return;
         }
         finished = true;
-        if (ownerUsedToReleasePermit != null) {
-            ownerUsedToReleasePermit.releasePermit(packet);
+        if (releasePermit) {
+            owner.releasePermit(packet);
         }
         callbackException = ex;
         dispatchCallback();
     }
 
     private void dispatchCallback() {
-        if (deferCallback) {
-            NioWorker.dispatchCallback(this);
+        Thread current = Thread.currentThread();
+        if (current instanceof WorkerThread) {
+            ((WorkerThread) current).worker.deferInIoThread(this);
         } else {
             run();
         }

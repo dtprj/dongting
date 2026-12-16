@@ -111,12 +111,17 @@ public abstract class NioNet extends AbstractLifeCircle {
             if (e instanceof InterruptedException) {
                 DtUtil.restoreInterruptStatus();
             }
-            NioWorker.dispatchCallback(() -> FutureCallback.callFail(callback, e));
+            Thread current = Thread.currentThread();
+            if (current instanceof WorkerThread) {
+                ((WorkerThread) current).worker.deferInIoThread(() -> FutureCallback.callFail(callback, e));
+            } else {
+                FutureCallback.callFail(callback, e);
+            }
             request.clean();
             return;
         }
-        PacketInfo wd = new PacketInfoReq(acquired ? this : null, peer, peer != null ? null : dtc,
-                request, timeout, callback, decoder, true);
+        PacketInfo wd = new PacketInfoReq(this, peer, peer != null ? null : dtc,
+                request, timeout, callback, decoder, acquired);
         worker.writeReqInBizThreads(wd);
     }
 

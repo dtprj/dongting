@@ -232,7 +232,7 @@ public class NioClient extends NioNet implements ChannelListener {
         Objects.requireNonNull(hostPort);
         Peer peer = new Peer(hostPort, this);
         CompletableFuture<Peer> f = new CompletableFuture<>();
-        worker.doInIoThread(() -> {
+        if (!runInIoThread(() -> {
             for (Peer p : peers) {
                 if (p.endPoint.equals(hostPort)) {
                     f.complete(p);
@@ -241,20 +241,24 @@ public class NioClient extends NioNet implements ChannelListener {
             }
             peers.add(peer);
             f.complete(peer);
-        }, f);
+        })) {
+            f.completeExceptionally(new NetException("closed"));
+        }
         return f;
     }
 
     public CompletableFuture<Void> removePeer(Peer peer) {
         checkOwner(peer);
         CompletableFuture<Void> f = new CompletableFuture<>();
-        worker.doInIoThread(() -> {
+        if (!runInIoThread(() -> {
             if (!peers.contains(peer)) {
                 f.complete(null);
                 return;
             }
             removePeer(peer, f);
-        }, f);
+        })) {
+            f.completeExceptionally(new NetException("closed"));
+        }
         return f;
     }
 
@@ -276,7 +280,7 @@ public class NioClient extends NioNet implements ChannelListener {
     public CompletableFuture<Void> removePeer(HostPort hp) {
         Objects.requireNonNull(hp);
         CompletableFuture<Void> f = new CompletableFuture<>();
-        worker.doInIoThread(() -> {
+        if (!runInIoThread(() -> {
             Peer peer = null;
             for (Peer p : peers) {
                 if (p.endPoint.equals(hp)) {
@@ -289,8 +293,18 @@ public class NioClient extends NioNet implements ChannelListener {
             } else {
                 f.complete(null);
             }
-        }, f);
+        })) {
+            f.completeExceptionally(new NetException("closed"));
+        }
         return f;
+    }
+
+    private boolean runInIoThread(Runnable task) {
+        if (Thread.currentThread() == worker.thread) {
+            worker.deferInIoThread(task);
+            return true;
+        }
+        return worker.doInIoThread(task);
     }
 
     // if ts is null, then clean all

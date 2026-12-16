@@ -449,8 +449,10 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         CompletableFuture<Void> f = new CompletableFuture<>();
         if (status >= STATUS_PREPARE_STOP) {
             f.completeExceptionally(new NetException("worker closed"));
-        } else {
-            doInIoThread(() -> doConnect(f, peer, deadline, false), f);
+        } else if (Thread.currentThread() == thread) {
+            deferInIoThread(() -> doConnect(f, peer, deadline, false));
+        } else if (!doInIoThread(() -> doConnect(f, peer, deadline, false))) {
+            f.completeExceptionally(new NetException("closed"));
         }
         return f;
     }
@@ -603,7 +605,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         p.packetType = PacketType.TYPE_REQ;
         p.command = Commands.CMD_HANDSHAKE;
 
-        PacketInfoReq wd = new PacketInfoReq(null, null, dtc, p, ci.deadline, rpcCallback,
+        PacketInfoReq wd = new PacketInfoReq(owner, null, dtc, p, ci.deadline, rpcCallback,
                 ctx -> ctx.toDecoderCallback(new HandshakeBody()), false);
         dtc.subQueue.enqueue(wd);
         // send pending request as quickly as possible, even before handshake finished
@@ -616,6 +618,11 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
             NetException e = new NetException("worker closed");
             ci.future.completeExceptionally(e);
             close(dtc, e);
+            return;
+        }
+        if (dtc.closed) {
+            log.info("handshake while channel closed, ignore it: {}", dtc.getChannel());
+            ci.future.completeExceptionally(new NetException("channel closed"));
             return;
         }
         if (resp.getBody() == null || resp.getBody().config == null) {
@@ -639,13 +646,11 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         ci.peer.connectInfo = null;
     }
 
-    static void dispatchCallback(Runnable callback) {
-        Thread current = Thread.currentThread();
-        if (current instanceof WorkerThread) {
-            ((WorkerThread) current).worker.pendingActions.addLast(callback);
-        } else {
-            callback.run();
-        }
+    /**
+     * should call in io thread
+     */
+    void deferInIoThread(Runnable r) {
+        pendingActions.addLast(r);
     }
 
     void executePendingActions() {
@@ -667,16 +672,12 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         }
     }
 
-    public void doInIoThread(Runnable runnable, CompletableFuture<?> future) {
-        if (Thread.currentThread() == thread) {
-            runnable.run();
-        } else {
-            boolean b = ioWorkerQueue.scheduleFromBizThread(runnable);
+    public boolean doInIoThread(Runnable runnable) {
+        boolean b = ioWorkerQueue.scheduleFromBizThread(runnable);
+        if (b) {
             wakeup();
-            if (!b && future != null) {
-                future.completeExceptionally(new NetException("closed"));
-            }
         }
+        return b;
     }
 
     public CompletableFuture<Void> disconnect(Peer peer) {
@@ -737,7 +738,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         if (dtc.encodingOrDecoding) {
             if (!dtc.closePending) {
                 dtc.closePending = true;
-                pendingActions.addLast(() -> {
+                deferInIoThread(() -> {
                     if (!dtc.closed) {
                         doClose(dtc, dtc.closeCause);
                     }

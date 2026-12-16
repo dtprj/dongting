@@ -77,7 +77,12 @@ class HandshakeProcessor extends ReqProcessor<HandshakeBody> {
             DtChannelImpl oldDtc = (DtChannelImpl) old;
             log.info("client re-connected, close stale channel: old={}, new={}", oldDtc, dtc);
             NioWorker oldWorker = oldDtc.workerStatus.worker;
-            oldWorker.doInIoThread(() -> oldWorker.close(oldDtc, null), null);
+            Runnable closeTask = () -> oldWorker.close(oldDtc, null);
+            if (Thread.currentThread() == oldWorker.thread) {
+                oldWorker.deferInIoThread(closeTask);
+            } else {
+                oldWorker.doInIoThread(closeTask);
+            }
         }
 
         return p;
