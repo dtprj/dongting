@@ -18,13 +18,10 @@ package com.github.dtprj.dongting.raft.server;
 import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
-import com.github.dtprj.dongting.dtkv.KvClientConfig;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvNode;
 import com.github.dtprj.dongting.dtkv.KvResult;
 import com.github.dtprj.dongting.dtkv.server.KvServerConfig;
-import com.github.dtprj.dongting.net.NioClientConfig;
-import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.raft.test.MockExecutors;
 import com.github.dtprj.dongting.raft.test.TestUtil;
 import com.github.dtprj.dongting.test.WaitUtil;
@@ -74,9 +71,8 @@ public class DtKVServerTest extends ServerTestBase {
         this.useSepExecutor = useSepExecutor;
         this.readInDtKvExecutor = readInDtKvExecutor;
         ServerInfo s1 = null;
-        RaftClientConfig raftClientConfig = new RaftClientConfig();
-        raftClientConfig.useBizExecutor = clientUseBizExecutor;
-        KvClient client = new KvClient(new KvClientConfig(), raftClientConfig, new NioClientConfig());
+        KvClient client = new KvClient();
+        client.getRaftClient().getConfig().useBizExecutor = clientUseBizExecutor;
 
         try {
             s1 = createServer(1, replicateServers(1), "1", "");

@@ -36,6 +36,7 @@ import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.ReqContext;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.SimpleWritePacket;
+import com.github.dtprj.dongting.net.WorkerThread;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.test.TestPorts;
 import com.github.dtprj.dongting.test.Tick;
@@ -46,11 +47,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -126,39 +127,38 @@ public class RaftClientTest extends RaftClientTestBase {
         assertThrows(RaftException.class, () -> client.clientRemoveNode(1));
     }
 
-    // ==================== Send Request (12 tests) ====================
+    // ==================== Send Request ====================
+
+    private CompletableFuture<ReadPacket<Void>> send(int groupId, WritePacket request) {
+        CompletableFuture<ReadPacket<Void>> result = new CompletableFuture<>();
+        client.sendRequest(groupId, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS), RpcCallback.fromFuture(result));
+        return result;
+    }
+
+    private static Throwable failure(CompletableFuture<?> result) {
+        return assertThrows(ExecutionException.class,
+                () -> result.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause();
+    }
 
     @Test
-    public void testSendRequestHappyPath() {
+    public void testSendRequestHappyPath() throws Exception {
         client = new TestRaftClient();
+        client.getConfig().useBizExecutor = false;
         client.start();
         setupNodes();
         setupGroupWithLeader();
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<ReadPacket<Void>> resultRef = new AtomicReference<>();
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    } else {
-                        resultRef.set(result);
-                    }
-                });
-
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         assertEquals(1, client.sendCount);
         assertNotNull(client.lastSendCallback);
 
-        // Simulate successful response
+        CompletableFuture<Thread> callbackThread = result.thenApply(r -> Thread.currentThread());
         ReadPacket<Void> resp = new ReadPacket<>();
         resp.respCode = CmdCodes.SUCCESS;
-        client.completeLastSend(resp);
-
-        assertNull(exRef.get());
-        assertNotNull(resultRef.get());
+        client.getNioClient().runInIoThread(() -> client.completeLastSend(resp));
+        assertInstanceOf(WorkerThread.class, callbackThread.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertSame(resp, result.getNow(null));
     }
 
     @Test
@@ -166,24 +166,11 @@ public class RaftClientTest extends RaftClientTestBase {
         client = new TestRaftClient();
         client.start();
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(999, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
-
-        // NoSuchGroupException is passed directly to callback
-        assertNotNull(exRef.get());
-        assertInstanceOf(NoSuchGroupException.class, exRef.get());
+        assertInstanceOf(NoSuchGroupException.class, failure(send(999, new MockWritePacket(true))));
     }
 
     @Test
-    public void testSendRequestNotRaftLeaderRedirect() {
+    public void testSendRequestNotRaftLeaderRedirect() throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
@@ -192,20 +179,7 @@ public class RaftClientTest extends RaftClientTestBase {
         // Node 3 must be connected so redirect can succeed
         client.getNode(3).peer.status = PeerStatus.connected;
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        AtomicReference<ReadPacket<Void>> resultRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    } else {
-                        resultRef.set(result);
-                    }
-                });
-
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         assertEquals(1, client.sendCount);
 
         // Fail with NOT_RAFT_LEADER + extra indicating new leader is node 3
@@ -220,9 +194,7 @@ public class RaftClientTest extends RaftClientTestBase {
         ReadPacket<Void> resp = new ReadPacket<>();
         resp.respCode = CmdCodes.SUCCESS;
         client.completeLastSend(resp);
-
-        assertNull(exRef.get());
-        assertNotNull(resultRef.get());
+        assertSame(resp, result.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
 
         // Verify the group now has leader = node 3
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
@@ -236,17 +208,7 @@ public class RaftClientTest extends RaftClientTestBase {
         setupNodes();
         setupGroupWithLeader();
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
-
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         assertEquals(1, client.sendCount);
 
         // Fail with NOT_RAFT_LEADER but no extra (no new leader info)
@@ -255,11 +217,11 @@ public class RaftClientTest extends RaftClientTestBase {
 
         // Do not retry this request, but the next one must look up the leader.
         assertEquals(1, client.sendCount);
-        assertSame(nce, exRef.get());
+        assertSame(nce, failure(result));
         assertNull(client.getGroupInfoManager().getGroup(1).leader);
 
         client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, null);
+                client.createDefaultTimeout(), null);
         WaitUtil.waitUtil(() -> client.sendCount == 2);
         assertEquals(2, client.queryCount);
         client.completeLastSend(new ReadPacket<>());
@@ -292,6 +254,7 @@ public class RaftClientTest extends RaftClientTestBase {
         });
         WritePacket request = new SimpleWritePacket(Commands.DTKV_GET, null);
         NioClientConfig cc = new NioClientConfig();
+        cc.bizThreads = 1;
         cc.maxOutRequests = 1;
         cc.maxOutBytes = request.calcMaxPacketSize(); // Even an idle client cannot fit a status probe in this budget.
         RaftClient raftClient = new RaftClient(new RaftClientConfig(), cc);
@@ -309,9 +272,19 @@ public class RaftClientTest extends RaftClientTestBase {
             WritePacket next = new SimpleWritePacket(Commands.CMD_PING, null);
             next.acquirePermitNoWait = true;
             assertThrows(NetPermitException.class, () -> raftClient.getNioClient().acquirePermit(next, timeout));
+
+            // The sole biz thread can make a synchronous request to the now known leader.
+            Thread biz = raftClient.getNioClient().getBizExecutor().submit(Thread::currentThread)
+                    .get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            CompletableFuture<ReadPacket<Void>> nested = result.thenApply(r -> {
+                assertSame(biz, Thread.currentThread());
+                assertNotNull(r);
+                return raftClient.sendRequest(1, new SimpleWritePacket(Commands.DTKV_GET, null),
+                        DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR, timeout);
+            });
             probe.writeRespInBizThreads(new EncodableBodyWritePacket(createStatusResp(1, 1)));
-            assertNotNull(result.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
-            assertEquals(2, attempts.get());
+            assertNotNull(nested.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertEquals(3, attempts.get());
             assertPermitAvailable(raftClient);
         } finally {
             TestUtil.stop(raftClient, server);
@@ -337,17 +310,15 @@ public class RaftClientTest extends RaftClientTestBase {
         CompletableFuture<GroupInfo> lookup = client.groupInfoManager.updateLeaderInfo(
                 client.groupInfoManager.getGroup(1), false);
         DtTime timeout = client.createDefaultTimeout();
-        CompletableFuture<Throwable> pending = new CompletableFuture<>();
-        client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> pending.complete(ex));
-        TimeoutException failure = new TimeoutException("lookup failed");
-        probe.completeExceptionally(failure);
-        assertSame(failure, pending.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        CompletableFuture<ReadPacket<Void>> pending = send(1, new MockWritePacket(true));
+        TimeoutException ex = new TimeoutException("lookup failed");
+        probe.completeExceptionally(ex);
+        assertSame(ex, failure(pending));
         assertEquals(0, client.sendCount);
         assertPermitAvailable(client);
 
         CompletableFuture<GroupInfo> done = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
-        assertSame(failure, done.handle((v, ex) -> ex).join());
+        assertSame(ex, failure(done));
     }
 
     @Test
@@ -361,27 +332,20 @@ public class RaftClientTest extends RaftClientTestBase {
         CompletableFuture<QueryStatusResp> probe = new CompletableFuture<>();
         client.queryResponses.add(probe);
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> exRef.set(ex));
+        CompletableFuture<ReadPacket<Void>> result = send(1, request);
 
         // A request waiting for the leader already counts against maxOutBytes.
         assertEquals(0, client.sendCount);
         MockWritePacket next = new MockWritePacket(false);
         next.acquirePermitNoWait = true;
-        AtomicReference<Throwable> rejected = new AtomicReference<>();
-        client.sendRequest(1, next, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> rejected.set(ex));
-        assertInstanceOf(NetPermitException.class, rejected.get());
+        assertInstanceOf(NetPermitException.class, failure(send(1, next)));
 
         probe.complete(createStatusResp(1, 2));
         WaitUtil.waitUtil(() -> client.sendCount == 1);
 
         NetTimeoutException ex = new NetTimeoutException("response timeout");
         client.failLastSend(ex);
-        assertSame(ex, exRef.get());
+        assertSame(ex, failure(result));
         assertPermitAvailable(client);
         GroupInfo selected = client.getGroupInfoManager().getGroup(1);
         assertEquals(0, selected.firstFailMillis);
@@ -395,18 +359,7 @@ public class RaftClientTest extends RaftClientTestBase {
         setupNodes();
         setupGroupWithLeader();
 
-        // canRetry() returns false by default, use MockWritePacket with canRetry=false
-        MockWritePacket request = new MockWritePacket(false);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
-
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(false));
         assertEquals(1, client.sendCount);
 
         // Fail with NOT_RAFT_LEADER + extra
@@ -416,7 +369,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         // Should NOT retry since canRetry() is false
         assertEquals(1, client.sendCount);
-        assertNotNull(exRef.get());
+        assertSame(nce, failure(result));
     }
 
     @Test
@@ -428,17 +381,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         client.getNode(3).peer.status = PeerStatus.connected;
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
-
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         assertEquals(1, client.sendCount);
 
         // First NOT_RAFT_LEADER triggers retry with retry=1
@@ -455,7 +398,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         // Should NOT retry again
         assertEquals(2, client.sendCount);
-        assertNotNull(exRef.get());
+        assertSame(nce2, failure(result));
     }
 
     @Test
@@ -465,24 +408,14 @@ public class RaftClientTest extends RaftClientTestBase {
         setupNodes();
         setupGroupWithLeader();
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
-
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertEquals(0, gi.firstFailMillis);
 
         NetCodeException nce = new NetCodeException(CmdCodes.SYS_ERROR, "sys error");
         client.failLastSend(nce);
 
-        assertSame(nce, exRef.get());
+        assertSame(nce, failure(result));
         assertEquals(1, client.sendCount);
         assertTrue(gi.firstFailMillis > 0);
         assertEquals(gi.firstFailMillis, gi.server(gi.leader).lastFailureMillis);
@@ -502,21 +435,12 @@ public class RaftClientTest extends RaftClientTestBase {
         setupNodes();
         setupGroupWithLeader();
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
 
         NetCodeException nce = new NetCodeException(CmdCodes.CLIENT_ERROR, "client error");
         client.failLastSend(nce);
 
-        assertNotNull(exRef.get());
+        assertSame(nce, failure(result));
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertEquals(0, gi.firstFailMillis);
         assertEquals(1, client.sendCount);
@@ -529,21 +453,12 @@ public class RaftClientTest extends RaftClientTestBase {
         setupNodes();
         setupGroupWithLeader();
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        AtomicReference<Throwable> exRef = new AtomicReference<>();
-        client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                timeout, (result, ex) -> {
-                    if (ex != null) {
-                        exRef.set(ex);
-                    }
-                });
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
 
         RuntimeException ex = new RuntimeException("connection reset");
         client.failLastSend(ex);
 
-        assertNotNull(exRef.get());
+        assertSame(ex, failure(result));
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
         assertTrue(gi.firstFailMillis > 0);
         assertEquals(1, client.sendCount);
@@ -558,12 +473,7 @@ public class RaftClientTest extends RaftClientTestBase {
 
         TestUtil.stop(client);
 
-        MockWritePacket request = new MockWritePacket(true);
-        DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
-
-        assertThrows(IllegalStateException.class, () ->
-                client.sendRequest(1, request, DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                        timeout, (result, ex) -> {}));
+        assertThrows(IllegalStateException.class, () -> send(1, new MockWritePacket(true)));
     }
 
     // ==================== Server Event Push ====================

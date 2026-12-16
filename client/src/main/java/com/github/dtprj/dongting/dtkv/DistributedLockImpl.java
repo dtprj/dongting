@@ -429,7 +429,7 @@ public class DistributedLockImpl implements DistributedLock {
 
     // for unit test mock
     protected void sendRpc(WritePacket packet, RpcCallback<Void> callback) {
-        lockManager.kvClient.raftClient.sendRequest(groupId, packet,
+        lockManager.kvClient.raftClient.sendRequestWithBizCallback(groupId, packet,
                 DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
                 lockManager.kvClient.raftClient.createDefaultTimeout(), callback);
     }

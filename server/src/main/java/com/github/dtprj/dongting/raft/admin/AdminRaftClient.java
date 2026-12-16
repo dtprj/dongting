@@ -111,7 +111,7 @@ public class AdminRaftClient extends RaftClient {
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_PREPARE_CHANGE, req);
         DecoderCallbackCreator<Long> dc = PbLongCallback.CALLBACK_CREATOR;
         CompletableFuture<Long> r = new CompletableFuture<>();
-        sendRequest(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
+        sendRequestWithBizCallback(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
         return r;
     }
 
@@ -126,7 +126,7 @@ public class AdminRaftClient extends RaftClient {
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_COMMIT_CHANGE, req);
         DecoderCallbackCreator<Long> dc = PbLongCallback.CALLBACK_CREATOR;
         CompletableFuture<Long> r = new CompletableFuture<>();
-        sendRequest(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
+        sendRequestWithBizCallback(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
         return r;
     }
 
@@ -140,7 +140,7 @@ public class AdminRaftClient extends RaftClient {
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_ABORT_CHANGE, req);
         DecoderCallbackCreator<Long> dc = PbLongCallback.CALLBACK_CREATOR;
         CompletableFuture<Long> r = new CompletableFuture<>();
-        sendRequest(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
+        sendRequestWithBizCallback(groupId, p, dc, timeout, RpcCallback.fromUnwrapFuture(r));
         return r;
     }
 

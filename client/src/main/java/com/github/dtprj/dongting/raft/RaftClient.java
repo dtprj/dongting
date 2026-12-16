@@ -22,6 +22,7 @@ import com.github.dtprj.dongting.common.AbstractLifeCircle;
 import com.github.dtprj.dongting.common.DtThreadFactory;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
+import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.CmdCodes;
@@ -234,29 +235,27 @@ public class RaftClient extends AbstractLifeCircle {
         return f;
     }
 
-    private static class SyncFutureCallback<T> implements RpcCallback<T> {
-
-        private final CompletableFuture<ReadPacket<T>> future = new CompletableFuture<>();
-
-        @Override
-        public void call(ReadPacket<T> result, Throwable ex) {
-            if (ex != null) {
-                future.completeExceptionally(ex);
-            } else {
-                future.complete(result);
-            }
-        }
-    }
-
     /**
      * Sync send request to raft leader of the group.
      * If current leader is unknown try to find leader first.
      * If receive NOT_RAFT_LEADER and with new leader info in extra, redirect the request to new leader.
      */
     public <T> ReadPacket<T> sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
-        SyncFutureCallback<T> c = new SyncFutureCallback<>();
-        sendRequest(groupId, request, decoder, timeout, c);
-        return waitFuture(c.future, timeout);
+        checkStatus();
+        SyncFuture<ReadPacket<T>> f = new SyncFuture<>();
+        new RaftRequest<>(request, decoder, timeout, f, false).start(groupId);
+        return waitFuture(f, timeout);
+    }
+
+    private static final class SyncFuture<T> extends CompletableFuture<T> implements FutureCallback<T> {
+        @Override
+        public void call(T result, Throwable ex) {
+            if (ex == null) {
+                complete(result);
+            } else {
+                completeExceptionally(ex);
+            }
+        }
     }
 
     private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout) {
@@ -282,11 +281,22 @@ public class RaftClient extends AbstractLifeCircle {
      * Async send request to raft leader of the group.
      * If current leader is unknown try to find leader first.
      * If receive NOT_RAFT_LEADER and with new leader info in extra, redirect the request to new leader.
+     * Callback dispatch follows {@link RaftClientConfig#useBizExecutor}.
      */
     public <T> void sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
                                 DtTime timeout, RpcCallback<T> callback) {
         checkStatus();
-        new RaftRequest<>(request, decoder, timeout, callback).start(groupId);
+        new RaftRequest<>(request, decoder, timeout, callback, config.useBizExecutor).start(groupId);
+    }
+
+    /**
+     * For internal use only. Always dispatches the callback via {@link #executeInBizExecutor(Runnable)},
+     * regardless of {@link RaftClientConfig#useBizExecutor}.
+     */
+    public <T> void sendRequestWithBizCallback(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
+                                               DtTime timeout, RpcCallback<T> callback) {
+        checkStatus();
+        new RaftRequest<>(request, decoder, timeout, callback, true).start(groupId);
     }
 
     protected <T> void sendRpcToPeer(Peer peer, WritePacket request, DecoderCallbackCreator<T> decoder,
@@ -295,21 +305,26 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     // One callback owns the business request's permit across leader lookup and retry.
-    private final class RaftRequest<T> implements RpcCallback<T> {
-        private final WritePacket request;
-        private final DecoderCallbackCreator<T> decoder;
+    private final class RaftRequest<T> implements RpcCallback<T>, Runnable {
+        private WritePacket request;
+        private DecoderCallbackCreator<T> decoder;
         private final DtTime timeout;
-        private final RpcCallback<T> callback;
+        private final FutureCallback<ReadPacket<T>> callback;
+        private final boolean callbackInBiz;
+        private ReadPacket<T> callbackResult;
+        private Throwable callbackEx;
         private boolean ownsPermit;
         private GroupInfo group;
         private boolean afterLookup;
         private boolean retried;
 
-        RaftRequest(WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout, RpcCallback<T> callback) {
+        RaftRequest(WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout,
+                    FutureCallback<ReadPacket<T>> callback, boolean callbackInBiz) {
             this.request = requireNonNull(request);
             this.decoder = decoder;
             this.timeout = timeout;
             this.callback = callback;
+            this.callbackInBiz = callbackInBiz;
         }
 
         void start(Integer groupId) {
@@ -372,7 +387,26 @@ public class RaftClient extends AbstractLifeCircle {
             if (ownsPermit) {
                 nioClient.releasePermit(request);
             }
-            invokeOriginCallback(callback, result, ex);
+            if (callbackInBiz && callback != null) {
+                // Don't retain request data while the callback is queued.
+                request = null;
+                decoder = null;
+                group = null;
+                callbackResult = result;
+                callbackEx = ex;
+                executeInBizExecutor(this);
+            } else {
+                callCallback(callback, result, ex);
+            }
+        }
+
+        @Override
+        public void run() {
+            ReadPacket<T> result = callbackResult;
+            Throwable ex = callbackEx;
+            callbackResult = null;
+            callbackEx = null;
+            callCallback(callback, result, ex);
         }
 
         @Override
@@ -453,37 +487,21 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
-    private <T> void invokeOriginCallback(RpcCallback<T> c, ReadPacket<T> result, Throwable ex) {
-        if (c != null) {
-            boolean callInBizExecutor = config.useBizExecutor && nioClient.getBizExecutor() != null
-                    && (!(c instanceof SyncFutureCallback));
-            if (callInBizExecutor) {
-                try {
-                    nioClient.getBizExecutor().submit(() -> {
-                        try {
-                            c.call(result, ex);
-                        } catch (Throwable callbackEx) {
-                            log.error("RaftClient callback error", callbackEx);
-                        }
-                    });
-                } catch (RejectedExecutionException rejectEx) {
-                    log.error("callback task submit rejected");
-                    try {
-                        if (ex != null && ex != rejectEx) {
-                            ex.addSuppressed(rejectEx);
-                        }
-                        c.call(result, ex);
-                    } catch (Throwable callbackEx) {
-                        log.error("RaftClient callback error", callbackEx);
-                    }
-                }
-            } else {
-                try {
-                    c.call(result, ex);
-                } catch (Throwable callbackEx) {
-                    log.error("RaftClient callback error", callbackEx);
-                }
-            }
+    public <T> FutureCallback<T> wrapUserCallback(FutureCallback<T> callback) {
+        if (callback == null) {
+            return (r, ex) -> {};
+        }
+        if (config.useBizExecutor) {
+            return (r, ex) -> executeInBizExecutor(() -> callCallback(callback, r, ex));
+        }
+        return (r, ex) -> callCallback(callback, r, ex);
+    }
+
+    private static <T> void callCallback(FutureCallback<T> callback, T result, Throwable ex) {
+        if (ex == null) {
+            FutureCallback.callSuccess(callback, result);
+        } else {
+            FutureCallback.callFail(callback, ex);
         }
     }
 
@@ -588,7 +606,6 @@ public class RaftClient extends AbstractLifeCircle {
     /**
      * Submit a task to the biz executor of NioClient, or to the shared single-thread fallback executor
      * if the biz executor has not started or rejects the task (e.g. the client is stopping).
-     * Tasks must be short and non-blocking.
      */
     public Future<?> submitInBizExecutor(Runnable task) {
         ExecutorService es = nioClient.getBizExecutor();

@@ -40,8 +40,6 @@ class TestRaftClient extends RaftClient {
 
     TestRaftClient() {
         super(new RaftClientConfig(), createNioClientConfig());
-        // disable biz executor so callbacks run in current thread
-        getConfig().useBizExecutor = false;
     }
 
     private static NioClientConfig createNioClientConfig() {

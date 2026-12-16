@@ -32,8 +32,6 @@ import com.github.dtprj.dongting.raft.RaftNode;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -72,26 +70,7 @@ final class ReplicaPull {
     }
 
     void pull(MqPullReq req, DtTime timeout, FutureCallback<MqPullResp> callback) {
-        Executor executor = raftClient.getConfig().useBizExecutor ? nioClient.getBizExecutor() : null;
-        start(req, timeout, (result, ex) -> {
-            if (executor != null) {
-                try {
-                    executor.execute(() -> complete(callback, result, ex));
-                    return;
-                } catch (RejectedExecutionException ignored) {
-                    // Complete inline if the executor is shutting down.
-                }
-            }
-            complete(callback, result, ex);
-        });
-    }
-
-    private static void complete(FutureCallback<MqPullResp> callback, MqPullResp result, Throwable ex) {
-        if (ex == null) {
-            FutureCallback.callSuccess(callback, result);
-        } else {
-            FutureCallback.callFail(callback, ex);
-        }
+        start(req, timeout, raftClient.wrapUserCallback(callback));
     }
 
     private void start(MqPullReq req, DtTime timeout, FutureCallback<MqPullResp> callback) {

@@ -20,12 +20,12 @@ package com.github.dtprj.dongting.raft;
  */
 public class RaftClientConfig {
     /**
-     * This is an advanced option, usually you don't need to change it.
+     * Advanced option. Most applications should keep the default ({@code true}), which dispatches
+     * async RPC callbacks to the biz executor.
      * <p>
-     * If false, the callback of async operations will be executed in NioWorker IO thread, it's single thread,
-     * you should never perform any blocking or CPU-intensive operations within the callbacks.
-     * If true, the callback will be executed in NioClient's bizExecutor, which is configurable use bizThreads
-     * fields in NioClientConfig when constructing RaftClient.
+     * With {@code false}, callbacks run on the thread that completes the request, usually the client's
+     * only IO thread. They must not block or perform CPU-intensive work.
+     * This option does not affect listeners or futures returned by the client.
      */
     public boolean useBizExecutor = true;
 
