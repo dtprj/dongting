@@ -171,6 +171,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
             log.error("close error", e);
         } finally {
             executePendingActions();
+            workerStatus.flushPermits();
             if (readBuffer != null) {
                 releaseReadBuffer();
             }
@@ -236,6 +237,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
             log.error("NioWorker loop exception", e);
         } finally {
             executePendingActions();
+            workerStatus.flushPermits();
             workEnd(ts, workStartTime);
         }
     }

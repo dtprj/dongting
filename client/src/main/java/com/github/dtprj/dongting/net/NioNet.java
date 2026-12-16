@@ -105,7 +105,7 @@ public abstract class NioNet extends AbstractLifeCircle {
             int estimateSize = generalCheck(request, timeout, callback);
             request.packetType = decoder != null ? PacketType.TYPE_REQ : PacketType.TYPE_ONE_WAY;
 
-            if (!server && !request.permitAcquired) {
+            if (!server && request.permitBytes == 0) {
                 acquired = acquirePermit(request, timeout, estimateSize);
             }
         } catch (Throwable e) {
@@ -147,7 +147,7 @@ public abstract class NioNet extends AbstractLifeCircle {
             long t = perfCallback.takeTime(PerfConsts.RPC_D_ACQUIRE);
             lock.lock();
             try {
-                if (request.permitAcquired) {
+                if (request.permitBytes != 0) {
                     throw new IllegalStateException("request already holds a permit");
                 }
                 if (maxPending > 0 && nioStatus.outPendingRequests + 1 > maxPending) {
@@ -172,7 +172,7 @@ public abstract class NioNet extends AbstractLifeCircle {
                     // re-check all
                     continue;
                 }
-                request.permitAcquired = true;
+                request.permitBytes = estimateSize;
                 nioStatus.outPendingRequests++;
                 nioStatus.outPendingBytes += estimateSize;
             } finally {
@@ -201,7 +201,7 @@ public abstract class NioNet extends AbstractLifeCircle {
     private int checkPacketSize(WritePacket request) {
         // can't invoke actualSize() here because seq and timeout field is not set yet
         int estimateSize = request.calcMaxPacketSize();
-        if (estimateSize > config.maxPacketSize || estimateSize < 0) {
+        if (estimateSize > config.maxPacketSize || estimateSize <= 0) {
             throw new NetException("estimateSize overflow", true);
         }
         int bodySize = request.actualBodySize();
@@ -213,18 +213,13 @@ public abstract class NioNet extends AbstractLifeCircle {
     }
 
     public final void releasePermit(WritePacket request) {
-        if (!request.permitAcquired) {
+        int bytes = request.permitBytes;
+        if (bytes == 0) {
             BugLog.log("request does not hold a permit");
             return;
         }
-        try {
-            int estimateSize = request.calcMaxPacketSize();
-            releasePermit(estimateSize);
-        } catch (Throwable e) {
-            log.error("release permit fail", e);
-        } finally {
-            request.permitAcquired = false;
-        }
+        request.permitBytes = 0;
+        releasePermit(bytes);
     }
 
     protected void releasePermit(int bytes) {

@@ -229,11 +229,21 @@ public class NioClientTest {
         server1 = new BioServer(PORT1);
         NioClientConfig c = new NioClientConfig();
         c.readBufferSize = 2048;
+        c.maxOutBytes = c.maxPacketSize;
         c.hostPorts = Collections.singletonList(new HostPort("127.0.0.1", PORT1));
         client = new NioClient(c);
         client.start();
         client.waitStart(new DtTime(1, TimeUnit.SECONDS));
         sendSync(5000, client, tick(1000));
+
+        // The last partial batch must free the entire byte budget without more traffic.
+        WritePacket next = new SimpleWritePacket(null);
+        next.maxPacketSize = c.maxPacketSize;
+        assertTrue(client.acquirePermit(next, new DtTime(tick(1), TimeUnit.SECONDS)));
+        next.maxPacketSize = 0; // Discard the cached estimate before release.
+        client.releasePermit(next);
+        assertEquals(0, client.nioStatus.outPendingRequests);
+        assertEquals(0, client.nioStatus.outPendingBytes);
     }
 
     @Test

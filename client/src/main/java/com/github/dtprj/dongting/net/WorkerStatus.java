@@ -55,8 +55,8 @@ class WorkerStatus {
 
     private long addOrder;
 
-    int toReleaseCount;
-    long toReleaseBytes;
+    private int toReleaseCount;
+    private long toReleaseBytes;
 
     public WorkerStatus(NioWorker worker, IoWorkerQueue ioWorkerQueue, Buffers buffers,
                         Timestamp ts, long nearTimeoutThresholdMillis) {
@@ -70,6 +70,22 @@ class WorkerStatus {
 
     public void addPacketsToWrite(int delta) {
         this.packetsToWrite = Math.max(packetsToWrite + delta, 0);
+    }
+
+    void batchReleasePermit(int bytes) {
+        toReleaseCount++;
+        toReleaseBytes += bytes;
+        if (toReleaseCount >= 15 || toReleaseBytes >= 150_000) {
+            flushPermits();
+        }
+    }
+
+    void flushPermits() {
+        if (toReleaseCount > 0) {
+            worker.owner.releasePermit(toReleaseCount, toReleaseBytes);
+            toReleaseCount = 0;
+            toReleaseBytes = 0;
+        }
     }
 
     void addToDecodeList(DtChannelImpl dtc) {

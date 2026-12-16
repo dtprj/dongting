@@ -41,7 +41,7 @@ public abstract class WritePacket extends Packet implements Encodable {
     public boolean skipPermit;
     /** Fail rather than wait if a required permit is unavailable. */
     public boolean acquirePermitNoWait;
-    boolean permitAcquired;
+    int permitBytes; // Original charge across retries, zero if no permit is held.
     int maxPacketSize;
 
     boolean use;
