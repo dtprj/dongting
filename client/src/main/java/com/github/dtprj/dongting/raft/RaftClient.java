@@ -85,9 +85,10 @@ public class RaftClient extends AbstractLifeCircle {
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();
     final GroupInfoManagerImpl groupInfoManager;
-    // Always defer completion: an inline probe or connect may still hold the raft lock.
-    final Executor lookupExecutor;
+    // Always defer: the caller may still hold the raft lock.
+    final Executor ioExecutor;
     protected final Executor bizExecutor = this::executeInBizExecutor;
+    final CopyOnWriteArrayList<ServerEventListener> internalServerEventListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -98,15 +99,14 @@ public class RaftClient extends AbstractLifeCircle {
         this.config = raftClientConfig;
         DtUtil.checkPositive(config.probeTimeoutMillis, "probeTimeoutMillis");
         this.nioClient = new NioClient(nioClientConfig);
-        this.lookupExecutor = task -> {
+        this.ioExecutor = task -> {
             if (!nioClient.runInIoThread(task)) {
                 // The worker has closed. Don't run cleanup under the raft lock or on the timer thread.
                 getFallbackExecutor().execute(task);
             }
         };
         this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
-        // listeners may take locks, never run them in io thread
-        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), bizExecutor);
+        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), null);
     }
 
     void checkStatus() {
@@ -554,12 +554,12 @@ public class RaftClient extends AbstractLifeCircle {
     void awaitLookup(CompletableFuture<GroupInfo> lookup, DtTime callerDeadline, int groupId,
                      boolean findLeader, BiConsumer<GroupInfo, Throwable> callback) {
         if (callerDeadline != null && callerDeadline.isTimeout()) {
-            lookupExecutor.execute(() -> callback.accept(null, lookupTimeout(groupId, findLeader)));
+            ioExecutor.execute(() -> callback.accept(null, lookupTimeout(groupId, findLeader)));
             return;
         }
         if (lookup.isDone()) {
             // Never re-enter the registering caller, even on the IO thread.
-            lookup.whenCompleteAsync(callback, lookupExecutor);
+            lookup.whenCompleteAsync(callback, ioExecutor);
             return;
         }
         if (callerDeadline == null) {
@@ -570,7 +570,7 @@ public class RaftClient extends AbstractLifeCircle {
         DtTime deadline = probeDeadline.compareTo(callerDeadline) < 0 ? probeDeadline : callerDeadline;
         // The timeout may already be queued on IO when the lookup cancels the timer.
         AtomicReference<BiConsumer<GroupInfo, Throwable>> pending = new AtomicReference<>(callback);
-        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> lookupExecutor.execute(() -> {
+        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> ioExecutor.execute(() -> {
             BiConsumer<GroupInfo, Throwable> cb = pending.getAndSet(null);
             if (cb != null) {
                 cb.accept(null, lookupTimeout(groupId, findLeader));
@@ -596,7 +596,7 @@ public class RaftClient extends AbstractLifeCircle {
                 callback.accept(group, ex);
             } else {
                 // The lookup may have completed between isDone() and whenComplete().
-                lookupExecutor.execute(() -> callback.accept(group, ex));
+                ioExecutor.execute(() -> callback.accept(group, ex));
             }
         });
     }
@@ -621,16 +621,32 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     void fireGroupChanged(int groupId) {
+        if (!internalServerEventListeners.isEmpty()) {
+            ioExecutor.execute(() -> notifyGroupChanged(internalServerEventListeners, groupId));
+        }
         if (!serverEventListeners.isEmpty()) {
-            executeInBizExecutor(() -> {
-                for (ServerEventListener listener : serverEventListeners) {
-                    try {
-                        listener.onGroupChanged(groupId);
-                    } catch (Throwable e) {
-                        log.error("group change listener failed, groupId={}", groupId, e);
-                    }
-                }
-            });
+            executeInBizExecutor(() -> notifyGroupChanged(serverEventListeners, groupId));
+        }
+    }
+
+    private static void notifyGroupChanged(List<ServerEventListener> listeners, int groupId) {
+        for (ServerEventListener listener : listeners) {
+            try {
+                listener.onGroupChanged(groupId);
+            } catch (Throwable e) {
+                log.error("group change listener failed, groupId={}", groupId, e);
+            }
+        }
+    }
+
+    private static void notifyServerEvent(List<ServerEventListener> listeners, RaftServerEventPush ev) {
+        for (ServerEventListener listener : listeners) {
+            try {
+                listener.onServerEvent(ev);
+            } catch (Throwable e) {
+                log.error("server event listener error, groupId={}, nodeId={}, eventType={}",
+                        ev.groupId, ev.nodeId, ev.eventType, e);
+            }
         }
     }
 
@@ -716,13 +732,9 @@ public class RaftClient extends AbstractLifeCircle {
                 return packet.packetType == PacketType.TYPE_ONE_WAY ? null : new EmptyBodyRespPacket(CmdCodes.STOPPING);
             }
             RaftServerEventPush ev = packet.getBody();
-            for (ServerEventListener listener : serverEventListeners) {
-                try {
-                    listener.onServerEvent(ev);
-                } catch (Throwable e) {
-                    log.error("server event listener error, groupId={}, nodeId={}, eventType={}",
-                            ev.groupId, ev.nodeId, ev.eventType, e);
-                }
+            notifyServerEvent(internalServerEventListeners, ev);
+            if (!serverEventListeners.isEmpty()) {
+                executeInBizExecutor(() -> notifyServerEvent(serverEventListeners, ev));
             }
             if (packet.packetType == PacketType.TYPE_ONE_WAY) {
                 return null;

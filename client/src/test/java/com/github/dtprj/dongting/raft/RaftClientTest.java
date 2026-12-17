@@ -577,7 +577,33 @@ public class RaftClientTest extends RaftClientTestBase {
         NioServer server = new NioServer(serverConfig);
         NioClientConfig clientConfig = new NioClientConfig("RaftClientTest");
         clientConfig.hostPorts = Collections.singletonList(new HostPort("127.0.0.1", port));
+        clientConfig.bizThreads = 1;
+        clientConfig.maxInRequests = 1;
         RaftClient raftClient = new RaftClient(new RaftClientConfig(), clientConfig);
+        CompletableFuture<Void> busy = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        raftClient.getNioClient().register(Commands.DTKV_GET, new NioServer.PingProcessor() {
+            @Override
+            public WritePacket process(ReadPacket<RefBuffer> packet, ReqContext ctx) {
+                packet.clean();
+                busy.complete(null);
+                release.join();
+                return null;
+            }
+        });
+        CompletableFuture<Boolean> pushOnIo = new CompletableFuture<>();
+        CompletableFuture<Boolean> changeOnIo = new CompletableFuture<>();
+        raftClient.internalServerEventListeners.add(new ServerEventListener() {
+            @Override
+            public void onServerEvent(RaftServerEventPush event) {
+                pushOnIo.complete(raftClient.getNioClient().isIoThread());
+            }
+
+            @Override
+            public void onGroupChanged(int groupId) {
+                changeOnIo.complete(groupId == 1 && raftClient.getNioClient().isIoThread());
+            }
+        });
         LinkedBlockingQueue<RaftServerEventPush> events = new LinkedBlockingQueue<>();
         AtomicInteger faultyCount = new AtomicInteger();
         ServerEventListener faultyListener = ev -> {
@@ -595,8 +621,20 @@ public class RaftClientTest extends RaftClientTestBase {
             DtChannel dtc = server.getClients().values().iterator().next();
             DtTime timeout = new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS);
 
+            // Occupy the only biz thread and incoming request slot.
+            server.sendOneWay(dtc, new SimpleWritePacket(Commands.DTKV_GET, null), timeout, (r, e) -> {});
+            busy.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            raftClient.fireGroupChanged(1);
             RaftServerEventPush push = new RaftServerEventPush(1, 2, RaftServerEventPush.EVENT_GROUP_STOP);
             server.sendOneWay(dtc, new SimpleWritePacket(Commands.RAFT_SERVER_EVENT_PUSH, push), timeout, (r, e) -> {});
+            RpcFuture<Void> ping = new RpcFuture<>();
+            server.sendRequest(dtc, new SimpleWritePacket(Commands.CMD_PING, null),
+                    DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR, timeout, ping);
+            assertNotNull(ping.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertTrue(changeOnIo.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertTrue(pushOnIo.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertTrue(events.isEmpty());
+            release.complete(null);
 
             RaftServerEventPush received = events.poll(Tick.tick(3000), TimeUnit.MILLISECONDS);
             assertNotNull(received);
@@ -618,6 +656,7 @@ public class RaftClientTest extends RaftClientTestBase {
             assertEquals(RaftServerEventPush.EVENT_SERVER_STOP, received.eventType);
             assertEquals(1, faultyCount.get());
         } finally {
+            release.complete(null);
             TestUtil.stop(raftClient, server);
         }
     }

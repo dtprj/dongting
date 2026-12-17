@@ -17,11 +17,9 @@ package com.github.dtprj.dongting.raft;
 
 /**
  * Receive server pushes and changes to the group membership managed by the client.
- * Register by {@link RaftClient#addServerEventListener(ServerEventListener)}.
- * <p>
- * The callback runs in bizExecutor of NioClient (or the fallback executor), it may be invoked concurrently
- * and in no defined order, so it should be short and non-blocking. The event object is shared by all listeners,
- * don't modify it. A removed listener may still receive an in-flight event.
+ * Listeners registered via {@link RaftClient#addServerEventListener(ServerEventListener)} run on the
+ * biz executor (or the fallback executor), possibly concurrently and in no defined order.
+ * Don't modify the shared event object. A removed listener may still receive an in-flight event.
  *
  * @author huangli
  */

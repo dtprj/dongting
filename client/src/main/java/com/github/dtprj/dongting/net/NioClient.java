@@ -71,7 +71,7 @@ public class NioClient extends NioNet implements ChannelListener {
         this.peers = new CopyOnWriteArrayList<>(list);
         this.worker = new NioWorker(nioStatus, config.name + "IoWorker", config, this);
         config.channelListeners.add(this);
-        register(Commands.CMD_PING, new NioServer.PingProcessor());
+        register(Commands.CMD_PING, new NioServer.PingProcessor(), null);
     }
 
     @Override
