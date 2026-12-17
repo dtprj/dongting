@@ -19,7 +19,6 @@ import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.WatchEvent;
 
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -47,12 +46,7 @@ public class WatchDemo {
 
     public static void main(String[] args) throws Exception {
         KvClient kvClient = new KvClient();
-        kvClient.getWatchManager().setListener(WatchDemo::onWatchEvent,
-                Executors.newSingleThreadExecutor(r -> {
-                    Thread t = new Thread(r, "WatchDemo");
-                    t.setDaemon(true);
-                    return t;
-                }));
+        kvClient.getWatchManager().setListener(WatchDemo::onWatchEvent);
 
         kvClient.start();
 

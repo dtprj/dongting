@@ -75,7 +75,7 @@ public class StressAdvancedValidator implements Runnable {
         this.lockLeaseMillis = lockLeaseMillis;
         this.stop = stop;
         this.client = clientFactory.apply("StressAdvancedValidator", new UUID(4574397593475L, 1));
-        client.getWatchManager().setListener(event -> verifyCount.incrementAndGet(), DtUtil.SCHEDULED_SERVICE);
+        client.getWatchManager().setListener(event -> verifyCount.incrementAndGet());
         client.mkdir(groupId, PREFIX.getBytes());
     }
 

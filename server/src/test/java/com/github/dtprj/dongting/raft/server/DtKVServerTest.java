@@ -22,7 +22,6 @@ import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvNode;
 import com.github.dtprj.dongting.dtkv.KvResult;
 import com.github.dtprj.dongting.dtkv.server.KvServerConfig;
-import com.github.dtprj.dongting.raft.test.MockExecutors;
 import com.github.dtprj.dongting.raft.test.TestUtil;
 import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -208,16 +207,16 @@ public class DtKVServerTest extends ServerTestBase {
 
 
     private void testWatchManager(KvClient client) throws Exception {
-        String key = "watchKey1";
-        String value = "watchValue1";
+        byte[] key = "watchKey1".getBytes();
+        byte[] value = "watchValue1".getBytes();
         CountDownLatch latch = new CountDownLatch(1);
         client.getWatchManager().setListener(event -> {
-            if (key.equals(new String(event.key)) && value.equals(new String(event.value))) {
+            if (Arrays.equals(key, event.key) && Arrays.equals(value, event.value)) {
                 latch.countDown();
             }
-        }, MockExecutors.singleExecutor());
-        client.getWatchManager().addWatch(groupId, key.getBytes());
-        client.put(groupId, key.getBytes(), value.getBytes());
+        });
+        client.getWatchManager().addWatch(groupId, key);
+        client.put(groupId, key, value);
         assertTrue(latch.await(2, TimeUnit.SECONDS));
     }
 

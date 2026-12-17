@@ -317,7 +317,7 @@ public class WatchManagerTest implements KvListener {
         raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1, 2, 3});
         manager = (MockWatchManager) client.getWatchManager();
         if (setListener) {
-            manager.setListener(this, MockExecutors.ioExecutor());
+            manager.setListener(this);
         }
     }
 
@@ -736,8 +736,14 @@ public class WatchManagerTest implements KvListener {
         assertEquals(KvCodes.REMOVE_ALL_WATCH, p.bizCode);
         assertNull(manager.takeEvent());
 
+        // While the first callback is blocked, both updates must queue as a single event.
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        manager.setListener(event -> {
+            events.add(event);
+            release.orTimeout(Tick.tick(3000), TimeUnit.MILLISECONDS).join();
+        });
         manager.addWatch(groupId, key1.getBytes());
-        waitForEventsByUserPull(new PushEvent(-1, key1, null));
+        waitForEvents(new PushEvent(-1, key1, null));
         int serverNodeId = manager.lastSyncNode.nodeId;
 
         req = new WatchNotifyReq(groupId, serverNodeId, List.of(new WatchNotify(
@@ -751,13 +757,16 @@ public class WatchManagerTest implements KvListener {
         assertEquals(CmdCodes.SUCCESS, p.respCode);
         assertEquals(KvCodes.SUCCESS, p.bizCode);
 
-        WatchEvent event = manager.takeEvent();
-        assertNotNull(event);
+        assertTrue(events.isEmpty());
+        assertTrue(release.complete(null));
+        WaitUtil.waitUtil(() -> !events.isEmpty());
+        WatchEvent event = events.remove();
         assertEquals(10001, event.raftIndex);
         assertEquals(WatchEvent.STATE_VALUE_EXISTS, event.state);
         assertEquals(key1, new String(event.key));
         assertEquals("value3", new String(event.value));
 
+        manager.removeListener();
         manager.removeWatch(groupId, key1.getBytes());
         long[] raftIndexArr = new long[]{10002};
         WaitUtil.waitUtil(() -> {

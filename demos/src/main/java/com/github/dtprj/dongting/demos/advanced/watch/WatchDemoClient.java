@@ -21,7 +21,6 @@ import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvNode;
 import com.github.dtprj.dongting.dtkv.WatchEvent;
 
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -35,7 +34,7 @@ public class WatchDemoClient extends DemoClientBase implements GroupId {
         String servers = "1,127.0.0.1:5001"; // serverId,ip:servicePort
 
         kvClient = new KvClient();
-        kvClient.getWatchManager().setListener(WatchDemoClient::onUpdate, Executors.newSingleThreadExecutor());
+        kvClient.getWatchManager().setListener(WatchDemoClient::onUpdate);
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
         kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1});

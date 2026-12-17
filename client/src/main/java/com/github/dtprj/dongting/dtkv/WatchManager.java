@@ -47,7 +47,6 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -73,9 +72,9 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     private KeyWatch notifyQueueHead;
     private KeyWatch notifyQueueTail;
 
-    private Executor userExecutor;
+    private final Runnable listenerTask = this::runListenerTask;
     private KvListener listener;
-    private boolean listenerTaskStart;
+    private boolean listenerTaskRunning;
 
     private static class GroupWatches {
         final int groupId;
@@ -641,7 +640,6 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 return;
             }
         }
-        // Keep IO off the Watch lock while it can still be held by a user executor.
         groupInfoManager.findReadServer(gi, failed, null, (selected, ex) ->
                 raftClient.executeInBizExecutor(() -> onWatchServerFound(gw, generation, selected, ex)));
     }
@@ -798,37 +796,28 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     private void fireListenerEventInLock() {
-        if (stopped.get()) {
-            return;
-        }
-        if (listener != null && !listenerTaskStart && notifyQueueHead != null) {
-            listenerTaskStart = true;
-            try {
-                userExecutor.execute(this::runListenerTask);
-            } catch (Throwable e) {
-                log.error("", e);
-                listenerTaskStart = false;
-            }
+        if (listener != null && !listenerTaskRunning && notifyQueueHead != null && !stopped.get()) {
+            listenerTaskRunning = true;
+            raftClient.executeInBizExecutor(listenerTask);
         }
     }
 
     private void runListenerTask() {
-        if (stopped.get()) {
-            return;
-        }
         KvListener listener;
-        WatchEvent e = null;
+        WatchEvent e;
         lock.lock();
         try {
             listener = this.listener;
-            if (listener != null) {
-                e = takeEventInLock();
+            e = listener != null && !stopped.get() ? takeEventInLock() : null;
+            if (e == null) {
+                listenerTaskRunning = false;
+                return;
             }
         } finally {
             lock.unlock();
         }
         try {
-            if (e != null && groupInfoManager.getGroup(e.groupId) != null) {
+            if (groupInfoManager.getGroup(e.groupId) != null) {
                 listener.onUpdate(e);
             }
         } catch (Throwable ex) {
@@ -836,7 +825,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         }
         lock.lock();
         try {
-            listenerTaskStart = false;
+            listenerTaskRunning = false;
             fireListenerEventInLock();
         } finally {
             lock.unlock();
@@ -895,20 +884,14 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     /**
-     * Set listener and user executor for watch events.
-     * The listener callback will be executed in a globally serialized manner.
-     * <p>
-     * Note: Watch notifications provide eventual consistency guarantees. Multiple changes to the same key
-     * may be coalesced into a single notification.
+     * Deliver watch events serially across all groups on the client's biz executor.
+     * Multiple changes to the same key may be coalesced into a single notification.
      */
-    public void setListener(KvListener listener, Executor userExecutor) {
+    public void setListener(KvListener listener) {
         Objects.requireNonNull(listener);
-        Objects.requireNonNull(userExecutor);
         lock.lock();
         try {
             this.listener = listener;
-            this.userExecutor = userExecutor;
-            // Try to dispatch pending events immediately
             fireListenerEventInLock();
         } finally {
             lock.unlock();
@@ -918,7 +901,6 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     public void removeListener() {
         lock.lock();
         this.listener = null;
-        this.userExecutor = null;
         lock.unlock();
     }
 
