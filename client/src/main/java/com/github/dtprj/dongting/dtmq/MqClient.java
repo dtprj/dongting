@@ -38,13 +38,12 @@ import static com.github.dtprj.dongting.codec.DecoderCallbackCreator.VOID_DECODE
  * Client for sending and pulling dtmq messages. Register nodes and groups through {@link #getRaftClient()}.
  */
 public class MqClient extends AbstractLifeCircle {
-    static final DecoderCallbackCreator<MqPullResp> PULL_DECODER =
+    private static final DecoderCallbackCreator<MqPullResp> PULL_DECODER =
             ctx -> ctx.toDecoderCallback(new MqPullRespCallback());
 
     private final MqClientConfig config;
     private final RaftClient raftClient;
     private final boolean ownRaftClient;
-    private final ReplicaPull replicaPull;
 
     /** Create a client with its own transport and default settings. */
     public MqClient() {
@@ -56,7 +55,7 @@ public class MqClient extends AbstractLifeCircle {
         this(config, new RaftClient(raftConfig, nioConfig), true);
     }
 
-    /** Share a RaftClient, e.g. with KvClient. The RaftClient and this client should have the same lifecycle. */
+    /** Share a RaftClient, e.g. with KvClient. Stopping this MqClient does not cancel requests already submitted. */
     public MqClient(MqClientConfig config, RaftClient raftClient) {
         this(config, raftClient, false);
     }
@@ -65,7 +64,6 @@ public class MqClient extends AbstractLifeCircle {
         this.config = Objects.requireNonNull(config);
         this.raftClient = Objects.requireNonNull(raftClient);
         this.ownRaftClient = ownRaftClient;
-        this.replicaPull = new ReplicaPull(this, raftClient);
     }
 
     /** Returns the RaftClient used for routing and connections. */
@@ -150,18 +148,18 @@ public class MqClient extends AbstractLifeCircle {
      * @return a possibly empty batch; continue at {@code fromSeq + count} from the returned batch.
      *         If {@code truncated} is set, the requested position has expired; resume at the returned {@code fromSeq}.
      */
-    public MqPullResp pull(int groupId, long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis) {
+    public MqPullResp pull(Integer groupId, long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis) {
         MqPullReq req = pullReq(groupId, queueId, fromSeq, limit, bytesLimit, waitMillis);
         DtTime timeout = pullTimeout(waitMillis);
         if (req.leaderOnly) {
             EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTMQ_PULL, req);
             return raftClient.sendRequest(groupId, packet, PULL_DECODER, timeout).getBody();
         }
-        return replicaPull.pull(req, timeout);
+        return raftClient.sendReplicaReadRequest(groupId, Commands.DTMQ_PULL, req, PULL_DECODER, timeout);
     }
 
-    /** Asynchronous variant of {@link #pull(int, long, long, int, int, long)}. */
-    public void pull(int groupId, long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis,
+    /** Asynchronous variant of {@link #pull(Integer, long, long, int, int, long)}. */
+    public void pull(Integer groupId, long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis,
                      FutureCallback<MqPullResp> callback) {
         Objects.requireNonNull(callback, "callback");
         MqPullReq req = pullReq(groupId, queueId, fromSeq, limit, bytesLimit, waitMillis);
@@ -171,7 +169,7 @@ public class MqClient extends AbstractLifeCircle {
             raftClient.sendRequest(groupId, packet, PULL_DECODER, timeout,
                     (result, ex) -> callback.call(ex == null ? result.getBody() : null, ex));
         } else {
-            replicaPull.pull(req, timeout, callback);
+            raftClient.sendReplicaReadRequest(groupId, Commands.DTMQ_PULL, req, PULL_DECODER, timeout, callback);
         }
     }
 

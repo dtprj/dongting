@@ -15,12 +15,14 @@
  */
 package com.github.dtprj.dongting.dtmq;
 
+import com.github.dtprj.dongting.raft.ReadServerResp;
+
 import java.util.List;
 
 /**
  * @author huangli
  */
-public class MqPullResp {
+public class MqPullResp implements ReadServerResp {
     public static final int IDX_QUEUE_ID = 1;
     public static final int IDX_FROM_SEQ = 2;
     public static final int IDX_COUNT = 3;
@@ -41,4 +43,9 @@ public class MqPullResp {
     public long maxSeq;
     public boolean readyForLocalRead;
     public List<DtMsg> records;
+
+    @Override
+    public boolean isReadyForLocalRead() {
+        return readyForLocalRead;
+    }
 }

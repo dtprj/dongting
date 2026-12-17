@@ -28,6 +28,14 @@ public interface FutureCallback<T> {
 
     void call(T result, Throwable ex);
 
+    static <T> void callResult(FutureCallback<T> callback, T result, Throwable ex) {
+        if (ex == null) {
+            callSuccess(callback, result);
+        } else {
+            callFail(callback, ex);
+        }
+    }
+
     static void callFail(FutureCallback<?> callback, Throwable ex) {
         try {
             if (callback != null) {

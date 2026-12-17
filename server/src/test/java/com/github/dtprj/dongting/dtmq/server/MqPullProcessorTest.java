@@ -140,7 +140,11 @@ class MqPullProcessorTest extends ServerTestBase {
                 createServer(2, servers, "1,2,3", ""), createServer(3, servers, "1,2,3", "")};
         MqClientConfig config = new MqClientConfig();
         config.leaderOnly = false;
-        MqClient client = new MqClient(config, new RaftClientConfig(), new NioClientConfig());
+        NioClientConfig nioConfig = new NioClientConfig();
+        nioConfig.bizThreads = 1;
+        nioConfig.maxOutRequests = 1;
+        MqClient client = new MqClient(config, new RaftClientConfig(), nioConfig);
+        CompletableFuture<Void> releaseBiz = new CompletableFuture<>();
         try {
             for (ServerInfo server : all) {
                 MqServerUtil.initMqServer(server.raftServer);
@@ -174,6 +178,8 @@ class MqPullProcessorTest extends ServerTestBase {
             assertSame(raft.getNode(follower.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
+            // Neither failure feedback nor the next synchronous pull can depend on the sole biz thread.
+            raft.executeInBizExecutor(releaseBiz::join);
             CompletableFuture.runAsync(() -> follower.group.raftStatus.initFailed = true,
                     follower.gc.fiberGroup.getExecutor()).get(tick(3000), TimeUnit.MILLISECONDS);
             try {
@@ -187,6 +193,7 @@ class MqPullProcessorTest extends ServerTestBase {
             assertTrue(client.pull(1, 11, 0, 1, 100, 0).readyForLocalRead);
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
         } finally {
+            releaseBiz.complete(null);
             TestUtil.stop(client);
             for (ServerInfo server : all) {
                 waitStop(server);

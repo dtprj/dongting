@@ -18,6 +18,7 @@ package com.github.dtprj.dongting.raft;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
+import com.github.dtprj.dongting.codec.Encodable;
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
 import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtThreadFactory;
@@ -269,10 +270,10 @@ public class RaftClient extends AbstractLifeCircle {
         checkStatus();
         RpcFuture<T> f = new RpcFuture<>();
         new RaftRequest<>(request, decoder, timeout, f, false).start(groupId);
-        return waitFuture(f, timeout);
+        return waitFuture(f, timeout, false);
     }
 
-    private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout) {
+    private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout, boolean unwrapTimeout) {
         try {
             return f.get(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
@@ -280,6 +281,9 @@ public class RaftClient extends AbstractLifeCircle {
             DtUtil.tryReleaseAfterComplete(f);
             throw new NetException("interrupted", e);
         } catch (ExecutionException e) {
+            if (unwrapTimeout && e.getCause() instanceof NetTimeoutException) {
+                throw (NetTimeoutException) e.getCause();
+            }
             Throwable cause = DtUtil.rootCause(e);
             if (cause instanceof InterruptedException) {
                 DtUtil.restoreInterruptStatus();
@@ -301,6 +305,23 @@ public class RaftClient extends AbstractLifeCircle {
                                 DtTime timeout, RpcCallback<T> callback) {
         checkStatus();
         new RaftRequest<>(request, decoder, timeout, callback, config.useBizExecutor).start(groupId);
+    }
+
+    /** Read from a replica, which may return stale data. */
+    public <T extends ReadServerResp> T sendReplicaReadRequest(Integer groupId, int command, Encodable body,
+                                                              DecoderCallbackCreator<T> decoder, DtTime timeout) {
+        checkStatus();
+        CallbackFuture<T> f = new CallbackFuture<>();
+        new ReadRequest<>(this, command, body, decoder, timeout, f, false).start(groupId);
+        return waitFuture(f, timeout, true);
+    }
+
+    /** Async replica read; data may be stale. Callback dispatch follows {@link RaftClientConfig#useBizExecutor}. */
+    public <T extends ReadServerResp> void sendReplicaReadRequest(Integer groupId, int command, Encodable body,
+                                                                 DecoderCallbackCreator<T> decoder, DtTime timeout,
+                                                                 FutureCallback<T> callback) {
+        checkStatus();
+        new ReadRequest<>(this, command, body, decoder, timeout, callback, config.useBizExecutor).start(groupId);
     }
 
     /**
@@ -408,7 +429,7 @@ public class RaftClient extends AbstractLifeCircle {
                 callbackEx = ex;
                 executeInBizExecutor(this);
             } else {
-                callCallback(callback, result, ex);
+                FutureCallback.callResult(callback, result, ex);
             }
         }
 
@@ -418,7 +439,7 @@ public class RaftClient extends AbstractLifeCircle {
             Throwable ex = callbackEx;
             callbackResult = null;
             callbackEx = null;
-            callCallback(callback, result, ex);
+            FutureCallback.callResult(callback, result, ex);
         }
 
         @Override
@@ -499,24 +520,6 @@ public class RaftClient extends AbstractLifeCircle {
         }
     }
 
-    public <T> FutureCallback<T> wrapUserCallback(FutureCallback<T> callback) {
-        if (callback == null) {
-            return (r, ex) -> {};
-        }
-        if (config.useBizExecutor) {
-            return (r, ex) -> executeInBizExecutor(() -> callCallback(callback, r, ex));
-        }
-        return (r, ex) -> callCallback(callback, r, ex);
-    }
-
-    private static <T> void callCallback(FutureCallback<T> callback, T result, Throwable ex) {
-        if (ex == null) {
-            FutureCallback.callSuccess(callback, result);
-        } else {
-            FutureCallback.callFail(callback, ex);
-        }
-    }
-
     public static boolean isClientRpcError(Throwable ex) {
         if (ex instanceof NetCodeException) {
             int code = ((NetCodeException) ex).getCode();
@@ -526,7 +529,7 @@ public class RaftClient extends AbstractLifeCircle {
                 || ex instanceof NetException && ((NetException) ex).isLocal();
     }
 
-    public static boolean shouldMarkServerFailed(Throwable ex, boolean afterLookup) {
+    static boolean shouldMarkServerFailed(Throwable ex, boolean afterLookup) {
         // The remaining business RPC deadline after lookup or redirection says little about this node.
         return !isClientRpcError(ex) && !(afterLookup && ex instanceof NetTimeoutException);
     }
