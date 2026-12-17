@@ -23,7 +23,6 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
-import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.raft.GroupInfo.Server;
@@ -39,6 +38,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -179,18 +179,14 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     public CompletableFuture<GroupInfo> fetchReadServer(int groupId) {
         client.checkStatus();
         GroupInfo group = getGroup(groupId);
-        return group == null ? DtUtil.failedFuture(new NoSuchGroupException(groupId)) : fetchReadServer(group, null);
+        return group == null ? client.failedUserFuture(new NoSuchGroupException(groupId))
+                : client.toUserFuture(startReadLookup(group, null));
     }
 
-    public CompletableFuture<GroupInfo> fetchReadServer(GroupInfo group, DtTime deadline) {
-        CompletableFuture<GroupInfo> lookup = startReadLookup(group, null);
-        return deadline == null ? RaftClient.copyLookup(lookup) : client.awaitLookup(lookup, deadline,
-                () -> new NetTimeoutException("timeout selecting read replica for group " + group.groupId));
-    }
-
-    /** Finds a readable node other than the failed one. */
-    public CompletableFuture<GroupInfo> findReadServerAfterFailure(GroupInfo group, RaftNode failed) {
-        return startReadLookup(group, Objects.requireNonNull(failed));
+    /** Internal IO callback. A failed node requires a separate lookup that excludes it. */
+    public void findReadServer(GroupInfo group, RaftNode failed, DtTime deadline,
+                               BiConsumer<GroupInfo, Throwable> callback) {
+        client.awaitLookup(startReadLookup(group, failed), deadline, group.groupId, false, callback);
     }
 
     private CompletableFuture<GroupInfo> startReadLookup(GroupInfo group, RaftNode failed) {
@@ -238,7 +234,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     final class ReadServerLookup {
         private final int groupId;
         private final RaftNode failed;
-        private final CompletableFuture<GroupInfo> result = new CompletableFuture<>();
+        private final CallbackFuture<GroupInfo> result = new CallbackFuture<>();
         private boolean finished;
 
         ReadServerLookup(int groupId, RaftNode failed) {
@@ -267,12 +263,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 return;
             }
             Server server = candidates.next();
-            try {
-                client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout())
-                        .whenComplete((resp, ex) -> onResponse(group, candidates, server, resp, ex));
-            } catch (Exception e) {
-                onResponse(group, candidates, server, null, e);
-            }
+            client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout(), (packet, ex) ->
+                    onResponse(group, candidates, server, packet == null ? null : packet.getBody(), ex));
         }
 
         private void onResponse(GroupInfo group, Iterator<Server> candidates, Server server,
@@ -305,7 +297,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 if (member != null) {
                     member.readRefreshMillis = System.currentTimeMillis();
                     GroupInfo selected = current.readCache == member ? current : publish(current.withReadServer(member));
-                    finish(() -> result.complete(selected));
+                    finish(selected, null);
                     return;
                 }
             }
@@ -346,10 +338,10 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
 
         private void fail(Throwable ex) {
-            finish(() -> result.completeExceptionally(ex));
+            finish(null, ex);
         }
 
-        private void finish(Runnable complete) {
+        private void finish(GroupInfo selected, Throwable ex) {
             finished = true;
             if (failed == null) {
                 GroupInfo current = groups.get(groupId);
@@ -357,7 +349,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     current.readLookup = null;
                 }
             }
-            client.executeInBizExecutor(complete);
+            client.completeLookup(result, selected, ex);
         }
     }
 
@@ -447,8 +439,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     public CompletableFuture<GroupInfo> fetchLeader(int groupId) {
         client.checkStatus();
         GroupInfo group = getGroup(groupId);
-        return client.toUserFuture(group == null ? DtUtil.failedFuture(new NoSuchGroupException(groupId))
-                : updateLeaderInfo(group, true));
+        return group == null ? client.failedUserFuture(new NoSuchGroupException(groupId))
+                : client.toUserFuture(updateLeaderInfo(group, true));
     }
 
     CompletableFuture<GroupInfo> updateLeaderInfo(GroupInfo group, boolean force) {
@@ -499,8 +491,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         LeaderLookup lookup = updated.leaderLookup;
         if (lookup != null) {
             updated.leaderLookup = null;
-            // An inline probe or connect may hold the raft lock reentrantly.
-            client.lookupExecutor.execute(() -> lookup.result.call(updated, ex));
+            client.completeLookup(lookup.result, updated, ex);
         }
     }
 
@@ -526,12 +517,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                 return;
             }
             Server server = candidates.next();
-            try {
-                client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout())
-                        .whenComplete((resp, ex) -> runInLock(group -> handleResponse(group, server, resp, ex)));
-            } catch (Exception e) {
-                runInLock(group -> handleResponse(group, server, null, e));
-            }
+            client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout(), (packet, ex) ->
+                    runInLock(group -> handleResponse(group, server, packet == null ? null : packet.getBody(), ex)));
         }
 
         private void runInLock(Consumer<GroupInfo> step) {

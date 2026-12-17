@@ -296,6 +296,10 @@ public class NioClient extends NioNet implements ChannelListener {
         return f;
     }
 
+    public final boolean isIoThread() {
+        return Thread.currentThread() == worker.thread;
+    }
+
     /**
      * Schedules a short, non-blocking task on this client's IO thread, never inline.
      * Call only after startup. The IO thread can still defer tasks while draining callbacks at shutdown.
@@ -303,7 +307,7 @@ public class NioClient extends NioNet implements ChannelListener {
      */
     public boolean runInIoThread(Runnable task) {
         Objects.requireNonNull(task);
-        if (Thread.currentThread() == worker.thread) {
+        if (isIoThread()) {
             worker.deferInIoThread(task);
             return true;
         }
@@ -379,7 +383,7 @@ public class NioClient extends NioNet implements ChannelListener {
 
     @Override
     protected void releasePermit(int bytes) {
-        if (Thread.currentThread() == worker.thread && config.maxOutRequests > 150 && config.maxOutBytes > 1_500_000) {
+        if (isIoThread() && config.maxOutRequests > 150 && config.maxOutBytes > 1_500_000) {
             worker.workerStatus.batchReleasePermit(bytes);
         } else {
             super.releasePermit(1, bytes);

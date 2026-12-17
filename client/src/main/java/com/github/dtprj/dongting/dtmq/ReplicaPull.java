@@ -88,7 +88,7 @@ final class ReplicaPull {
     }
 
     private void select(GroupInfo group, MqPullReq req, DtTime timeout, FutureCallback<MqPullResp> callback) {
-        groupInfoManager.fetchReadServer(group, timeout).whenComplete((selected, ex) -> {
+        groupInfoManager.findReadServer(group, null, timeout, (selected, ex) -> {
             if (client.getStatus() != MqClient.STATUS_RUNNING) {
                 callback.call(null, new NetException("MqClient is not running"));
             } else if (timeout.isTimeout()) {

@@ -51,21 +51,29 @@ class TestRaftClient extends RaftClient {
     }
 
     @Override
-    public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode node, int groupId, DtTime timeout) {
-        queryCount++;
-        int idx = queryCount - 1;
+    protected void sendStatusQuery(RaftNode node, int groupId, DtTime timeout, RpcCallback<QueryStatusResp> callback) {
+        int idx = queryCount++;
+        CompletableFuture<QueryStatusResp> resp;
         if (idx < queryResponses.size()) {
-            CompletableFuture<QueryStatusResp> resp = queryResponses.get(idx);
+            resp = queryResponses.get(idx);
             if (resp == null) {
                 // null marker means throw synchronous exception
                 throw new RaftException("sync query error for node " + node.nodeId);
             }
-            return resp;
+        } else {
+            QueryStatusResp ready = RaftClientTestBase.createStatusResp(groupId, 2);
+            ready.setReadyForLocalRead(true);
+            resp = CompletableFuture.completedFuture(ready);
         }
-        // Default: return leaderId=2
-        QueryStatusResp ready = RaftClientTestBase.createStatusResp(groupId, 2);
-        ready.setReadyForLocalRead(true);
-        return CompletableFuture.completedFuture(ready);
+        resp.whenComplete((status, ex) -> {
+            if (ex != null) {
+                callback.call(null, ex);
+            } else {
+                ReadPacket<QueryStatusResp> packet = new ReadPacket<>();
+                packet.setBody(status);
+                callback.call(packet, null);
+            }
+        });
     }
 
     @Override

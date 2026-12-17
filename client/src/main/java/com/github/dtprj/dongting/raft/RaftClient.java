@@ -62,8 +62,9 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Supplier;
+import java.util.function.BiConsumer;
 
 import static java.util.Objects.requireNonNull;
 
@@ -83,7 +84,7 @@ public class RaftClient extends AbstractLifeCircle {
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();
     final GroupInfoManagerImpl groupInfoManager;
-    final Executor lookupExecutor;
+    private final Executor lookupExecutor;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -231,18 +232,32 @@ public class RaftClient extends AbstractLifeCircle {
         checkStatus();
         RaftNode n = getNode(nodeId);
         if (n == null) {
-            return DtUtil.failedFuture(new RaftException("node not found: " + nodeId));
+            return failedUserFuture(new RaftException("node not found: " + nodeId));
         }
         return queryRaftServerStatus(n, groupId, createDefaultTimeout());
     }
 
+    /** Delivers the query result on the biz executor. */
     public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout) {
+        RpcBodyFuture<QueryStatusResp> result = new RpcBodyFuture<>();
+        queryRaftServerStatus(n, groupId, timeout, (packet, ex) ->
+                executeInBizExecutor(() -> result.call(packet, ex)));
+        return result;
+    }
+
+    void queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout, RpcCallback<QueryStatusResp> callback) {
+        try {
+            sendStatusQuery(n, groupId, timeout, callback);
+        } catch (Exception e) {
+            callback.call(null, e);
+        }
+    }
+
+    protected void sendStatusQuery(RaftNode n, int groupId, DtTime timeout, RpcCallback<QueryStatusResp> callback) {
         PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
         // Requests waiting for this probe may already hold all permits.
         req.skipPermit = true;
-        RpcBodyFuture<QueryStatusResp> f = new RpcBodyFuture<>();
-        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, f);
-        return f;
+        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, callback);
     }
 
     /**
@@ -346,10 +361,7 @@ public class RaftClient extends AbstractLifeCircle {
             afterLookup = true;
             int groupId = current.groupId;
             CompletableFuture<GroupInfo> leaderFuture = groupInfoManager.updateLeaderInfo(current, false);
-            CompletableFuture<GroupInfo> waiter = awaitLookup(leaderFuture, timeout,
-                    () -> new RaftTimeoutException("timeout finding leader for group " + groupId));
-            // The lookup may already be complete when the caller registers this waiter.
-            waiter.whenCompleteAsync((target, ex) -> {
+            awaitLookup(leaderFuture, timeout, groupId, true, (target, ex) -> {
                 if (ex != null) {
                     failBeforeSend(ex);
                 } else if (groupInfoManager.currentGroup(current) == null) {
@@ -363,7 +375,7 @@ public class RaftClient extends AbstractLifeCircle {
                         handleSendEx(e);
                     }
                 }
-            }, lookupExecutor);
+            });
         }
 
         private void send(GroupInfo target) {
@@ -523,40 +535,76 @@ public class RaftClient extends AbstractLifeCircle {
         return new DtTime(Math.min(config.rpcTimeoutMillis, config.probeTimeoutMillis), TimeUnit.MILLISECONDS);
     }
 
-    <T> CompletableFuture<T> toUserFuture(CompletableFuture<T> internal) {
-        CallbackFuture<T> result = new CallbackFuture<>();
-        internal.whenCompleteAsync(result::call, this::executeInBizExecutor);
+    <T> CompletableFuture<T> failedUserFuture(Throwable ex) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        executeInBizExecutor(() -> result.completeExceptionally(ex));
         return result;
     }
 
-    static <T> CompletableFuture<T> copyLookup(CompletableFuture<T> lookup) {
-        CallbackFuture<T> copy = new CallbackFuture<>();
-        lookup.whenComplete(copy::call);
-        return copy;
+    <T> CompletableFuture<T> toUserFuture(CompletableFuture<T> shared) {
+        CallbackFuture<T> result = new CallbackFuture<>();
+        shared.whenCompleteAsync(result::call, this::executeInBizExecutor);
+        return result;
     }
 
-    <T> CompletableFuture<T> awaitLookup(CompletableFuture<T> lookup, DtTime callerDeadline,
-                                         Supplier<? extends RuntimeException> timeoutException) {
-        if (callerDeadline.isTimeout()) {
-            return DtUtil.failedFuture(timeoutException.get());
-        } else if (lookup.isDone()) {
-            return copyLookup(lookup);
+    void completeLookup(CallbackFuture<GroupInfo> result, GroupInfo group, Throwable ex) {
+        // An inline probe or connect may hold the raft lock reentrantly.
+        lookupExecutor.execute(() -> result.call(group, ex));
+    }
+
+    void awaitLookup(CompletableFuture<GroupInfo> lookup, DtTime callerDeadline, int groupId,
+                     boolean findLeader, BiConsumer<GroupInfo, Throwable> callback) {
+        if (callerDeadline != null && callerDeadline.isTimeout()) {
+            lookupExecutor.execute(() -> callback.accept(null, lookupTimeout(groupId, findLeader)));
+            return;
+        }
+        if (lookup.isDone()) {
+            // Never re-enter the registering caller, even on the IO thread.
+            lookup.whenCompleteAsync(callback, lookupExecutor);
+            return;
+        }
+        if (callerDeadline == null) {
+            onLookupComplete(lookup, callback);
+            return;
         }
         DtTime probeDeadline = createProbeTimeout();
         DtTime deadline = probeDeadline.compareTo(callerDeadline) < 0 ? probeDeadline : callerDeadline;
-        CallbackFuture<T> result = new CallbackFuture<>();
-        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> lookupExecutor.execute(
-                () -> result.completeExceptionally(timeoutException.get())),
-                deadline.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
-        lookup.whenComplete((v, ex) -> {
+        // The timeout may already be queued on IO when the lookup cancels the timer.
+        AtomicReference<BiConsumer<GroupInfo, Throwable>> pending = new AtomicReference<>(callback);
+        ScheduledFuture<?> timer = DtUtil.SCHEDULED_SERVICE.schedule(() -> lookupExecutor.execute(() -> {
+            BiConsumer<GroupInfo, Throwable> cb = pending.getAndSet(null);
+            if (cb != null) {
+                cb.accept(null, lookupTimeout(groupId, findLeader));
+            }
+        }), deadline.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
+        onLookupComplete(lookup, (group, ex) -> {
             timer.cancel(false);
+            BiConsumer<GroupInfo, Throwable> cb = pending.getAndSet(null);
+            if (cb == null) {
+                return;
+            }
             if (deadline.isTimeout()) {
-                result.completeExceptionally(timeoutException.get());
+                cb.accept(null, lookupTimeout(groupId, findLeader));
             } else {
-                result.call(v, ex);
+                cb.accept(group, ex);
             }
         });
-        return result;
+    }
+
+    private void onLookupComplete(CompletableFuture<GroupInfo> lookup, BiConsumer<GroupInfo, Throwable> callback) {
+        lookup.whenComplete((group, ex) -> {
+            if (nioClient.isIoThread()) {
+                callback.accept(group, ex);
+            } else {
+                // The lookup may have completed between isDone() and whenComplete().
+                lookupExecutor.execute(() -> callback.accept(group, ex));
+            }
+        });
+    }
+
+    private static RuntimeException lookupTimeout(int groupId, boolean findLeader) {
+        return findLeader ? new RaftTimeoutException("timeout finding leader for group " + groupId)
+                : new NetTimeoutException("timeout selecting read replica for group " + groupId);
     }
 
     public RaftNode getNode(Integer nodeId) {

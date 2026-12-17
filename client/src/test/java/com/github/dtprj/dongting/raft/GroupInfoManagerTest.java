@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetPermitException;
@@ -29,7 +30,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +41,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author huangli
  */
 public class GroupInfoManagerTest extends RaftClientTestBase {
+
+    private CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed, DtTime deadline) {
+        CallbackFuture<GroupInfo> result = new CallbackFuture<>();
+        client.groupInfoManager.findReadServer(group, failed, deadline, result::call);
+        return result;
+    }
 
     @Test
     public void testClientAddOrUpdateGroupSameMembers() {
@@ -226,7 +232,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         setupGroupWithLeader();
         GroupInfo old = manager.getGroup(1);
         manager.fetchLeader(1);
-        CompletableFuture<GroupInfo> read = manager.findReadServerAfterFailure(old, client.getNode(2));
+        CompletableFuture<GroupInfo> read = findReadServer(old, client.getNode(2), null);
         assertEquals(3, client.queryCount);
         manager.removeGroup(1);
         setupGroupWithLeader();
@@ -415,14 +421,8 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testProbeTimeoutBeforeSendTriesNextCandidate() {
-        ArrayDeque<Runnable> bizTasks = new ArrayDeque<>();
-        client = new TestRaftClient() {
-            @Override
-            public void executeInBizExecutor(Runnable task) {
-                bizTasks.add(task);
-            }
-        };
+    public void testProbeTimeoutBeforeSendTriesNextCandidate() throws Exception {
+        client = new TestRaftClient();
         client.start();
         setupNodes();
         QueryStatusResp ready = createStatusResp(1, 2);
@@ -436,14 +436,10 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         assertSame(client.getNode(2), manager.getGroup(1).leader);
-        assertTrue(bizTasks.isEmpty());
-        CompletableFuture<GroupInfo> read = manager.fetchReadServer(1);
+        GroupInfo selected = manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         assertEquals(4, client.queryCount);
-        GroupInfo selected = manager.getGroup(1);
+        assertSame(selected, manager.getGroup(1));
         assertNotNull(selected.readServer);
-        assertFalse(read.isDone());
-        bizTasks.remove().run();
-        assertSame(selected, read.getNow(null));
         for (GroupInfo.Server server : selected.servers) {
             assertEquals(0, server.lastFailureMillis);
         }
@@ -451,17 +447,15 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.queryResponses.add(CompletableFuture.failedFuture(noPermit));
         CompletableFuture<GroupInfo> failed = manager.fetchReadServer(1);
         assertEquals(5, client.queryCount);
-        assertFalse(failed.isDone());
-        bizTasks.remove().run();
         assertSame(noPermit, assertThrows(ExecutionException.class,
                 () -> failed.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
-        assertTrue(bizTasks.isEmpty());
     }
 
     @Test
     public void testFetchReadServerOutlivesCallerDeadline() throws Exception {
         client = new TestRaftClient();
         client.getConfig().probeTimeoutMillis = Tick.tick(5);
+        client.getNioClient().getConfig().bizThreads = 1;
         client.start();
         setupNodes();
         QueryStatusResp status = createStatusResp(1, 2);
@@ -474,13 +468,34 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         GroupInfoManagerImpl manager = client.groupInfoManager;
         CompletableFuture<GroupInfo> fetch = manager.fetchReadServer(1);
         manager.updateLeaderFromExtra(new byte[]{'3'}, manager.getGroup(1));
-        CompletableFuture<GroupInfo> waiter = manager.fetchReadServer(manager.getGroup(1), new DtTime(1, TimeUnit.MINUTES));
-        assertInstanceOf(NetTimeoutException.class,
-                assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
-        manager.fetchReadServer(1).cancel(false);
-        pending.complete(status);
-        GroupInfo selected = fetch.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        CompletableFuture<GroupInfo> other = findReadServer(manager.getGroup(1), null, null);
+        assertTrue(manager.fetchReadServer(1).cancel(false));
         assertEquals(2, client.queryCount);
+
+        // Block the sole biz thread with a public status query's continuation.
+        CompletableFuture<QueryStatusResp> query = new CompletableFuture<>();
+        client.queryResponses.add(query);
+        CompletableFuture<Void> entered = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        client.queryRaftServerStatus(1, 1).thenRun(() -> {
+            entered.complete(null);
+            release.join();
+        });
+        GroupInfo selected;
+        try {
+            client.getNioClient().runInIoThread(() -> query.complete(status));
+            entered.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            CompletableFuture<GroupInfo> waiter = findReadServer(manager.getGroup(1), null, new DtTime(1, TimeUnit.MINUTES));
+            assertInstanceOf(NetTimeoutException.class,
+                    assertThrows(ExecutionException.class, () -> waiter.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+            pending.complete(status);
+            selected = other.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+            assertFalse(fetch.isDone());
+        } finally {
+            release.complete(null);
+        }
+        assertSame(selected, fetch.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertEquals(3, client.queryCount);
         assertSame(client.getNode(3), selected.leader);
         assertSame(selected.readServer, manager.getCachedReadServer(manager.getGroup(1)));
     }
@@ -498,7 +513,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         manager.addOrUpdateGroup(1, new int[]{1, 2});
 
         RaftNode leader = client.getNode(2);
-        assertSame(leader, manager.findReadServerAfterFailure(group, client.getNode(3))
+        assertSame(leader, findReadServer(group, client.getNode(3), null)
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);
         GroupInfo cached = manager.getGroup(1);
         cached.readCache.readRefreshMillis = System.currentTimeMillis() - GroupInfoManagerImpl.READ_SERVER_TTL_MILLIS;
@@ -506,7 +521,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         manager.refreshReadServer(cached, leader);
         assertSame(leader, manager.getCachedReadServer(cached));
         int queries = client.queryCount;
-        assertThrows(ExecutionException.class, () -> manager.findReadServerAfterFailure(group, leader)
+        assertThrows(ExecutionException.class, () -> findReadServer(group, leader, null)
                 .get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertEquals(queries, client.queryCount);
         assertNotNull(manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS).readServer);

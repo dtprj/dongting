@@ -371,8 +371,10 @@ public class RaftClientTest extends RaftClientTestBase {
         assertEquals(0, client.sendCount);
         assertPermitAvailable(client);
 
-        CompletableFuture<GroupInfo> done = client.awaitLookup(lookup, timeout, () -> new RaftTimeoutException("timeout"));
-        assertSame(ex, failure(done));
+        CompletableFuture<Throwable> done = new CompletableFuture<>();
+        client.awaitLookup(lookup, timeout, 1, true, (group, failure) ->
+                done.complete(client.getNioClient().isIoThread() ? failure : null));
+        assertSame(ex, done.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
     }
 
     @Test

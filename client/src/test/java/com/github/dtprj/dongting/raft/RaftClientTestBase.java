@@ -42,7 +42,7 @@ abstract class RaftClientTestBase {
     }
 
     protected void setupGroupWithLeader() {
-        // queryRaftServerStatus default returns leaderId=2
+        // The default probe reports leaderId=2.
         client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
     }
 

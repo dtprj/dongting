@@ -47,7 +47,6 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
@@ -642,35 +641,36 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 return;
             }
         }
-        CompletableFuture<GroupInfo> f = failed == null ? groupInfoManager.fetchReadServer(gi, null)
-                : groupInfoManager.findReadServerAfterFailure(gi, failed);
-        // the future may already be complete, Async keeps the callback off the caller's lock
-        f.whenCompleteAsync((selected, ex) -> {
-            lock.lock();
-            try {
-                if (gw.busy && serversChanged(gw)) {
-                    syncGroupInLock(gw);
-                }
-                if (isStaleRequest(gw, generation)) {
-                    return;
-                }
-                gw.busy = false;
-                if (ex instanceof NetPermitException) {
-                    schedulePermitRetry(gw);
-                } else if (ex != null) {
-                    log.warn("no read server found for group {}: {}", gi.groupId, ex.toString());
-                } else {
-                    gw.server = selected.readServer;
-                    gw.needCheckServer = false;
-                    syncGroupInLock(gw);
-                }
-            } catch (Throwable e) {
-                log.error("find watch server failed, groupId={}", gi.groupId, e);
-                gw.busy = false;
-            } finally {
-                lock.unlock();
+        // Keep IO off the Watch lock while it can still be held by a user executor.
+        groupInfoManager.findReadServer(gi, failed, null, (selected, ex) ->
+                raftClient.executeInBizExecutor(() -> onWatchServerFound(gw, generation, selected, ex)));
+    }
+
+    private void onWatchServerFound(GroupWatches gw, int generation, GroupInfo selected, Throwable ex) {
+        lock.lock();
+        try {
+            if (gw.busy && serversChanged(gw)) {
+                syncGroupInLock(gw);
             }
-        }, raftClient::executeInBizExecutor);
+            if (isStaleRequest(gw, generation)) {
+                return;
+            }
+            gw.busy = false;
+            if (ex instanceof NetPermitException) {
+                schedulePermitRetry(gw);
+            } else if (ex != null) {
+                log.warn("no read server found for group {}: {}", gw.groupId, ex.toString());
+            } else {
+                gw.server = selected.readServer;
+                gw.needCheckServer = false;
+                syncGroupInLock(gw);
+            }
+        } catch (Throwable e) {
+            log.error("find watch server failed, groupId={}", gw.groupId, e);
+            gw.busy = false;
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void checkWatchStatus(GroupWatches gw) {

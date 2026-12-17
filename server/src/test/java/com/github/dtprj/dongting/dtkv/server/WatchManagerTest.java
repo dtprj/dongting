@@ -65,7 +65,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -269,12 +269,16 @@ public class WatchManagerTest implements KvListener {
 
     private static class MockRaftClient extends RaftClient {
         private volatile ExecutorService executor;
-        volatile Function<RaftNode, CompletableFuture<QueryStatusResp>> probe;
+        volatile Consumer<RpcCallback<QueryStatusResp>> probe;
 
         @Override
-        public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout) {
-            Function<RaftNode, CompletableFuture<QueryStatusResp>> f = probe;
-            return f == null ? super.queryRaftServerStatus(n, groupId, timeout) : f.apply(n);
+        protected void sendStatusQuery(RaftNode n, int groupId, DtTime timeout, RpcCallback<QueryStatusResp> callback) {
+            Consumer<RpcCallback<QueryStatusResp>> f = probe;
+            if (f == null) {
+                super.sendStatusQuery(n, groupId, timeout, callback);
+            } else {
+                f.accept(callback);
+            }
         }
 
         void setExecutor(ExecutorService es) {
@@ -527,23 +531,17 @@ public class WatchManagerTest implements KvListener {
         init(10000, true);
         String key = "testClientMembershipChange";
         raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
-        CompletableFuture<Void> started = new CompletableFuture<>();
-        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
-        raftClient.probe = n -> {
-            started.complete(null);
-            return pending;
-        };
+        CompletableFuture<RpcCallback<QueryStatusResp>> started = new CompletableFuture<>();
+        raftClient.probe = started::complete;
         manager.addWatch(groupId, key.getBytes());
-        started.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        RpcCallback<QueryStatusResp> pending = started.get(Tick.tick(1000), TimeUnit.MILLISECONDS);
         raftClient.probe = null;
 
         // Do not wait for the old query (or the heartbeat) to register on the new server.
         raftClient.getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{2});
         waitForEvents(new PushEvent(-1, key, null));
         assertSame(raftClient.getNode(2), manager.lastSyncNode);
-        QueryStatusResp resp = new QueryStatusResp();
-        resp.setReadyForLocalRead(true);
-        pending.complete(resp);
+        pending.call(probeResponse(true), null);
         assertSame(raftClient.getNode(2), raftClient.getGroupInfoManager().getGroup(groupId).readServer);
 
         // the current server is removed from the list: reset, find node 3 and re-register all watches
@@ -625,6 +623,14 @@ public class WatchManagerTest implements KvListener {
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
 
+    private static ReadPacket<QueryStatusResp> probeResponse(boolean ready) {
+        ReadPacket<QueryStatusResp> packet = new ReadPacket<>();
+        QueryStatusResp status = new QueryStatusResp();
+        status.setReadyForLocalRead(ready);
+        packet.setBody(status);
+        return packet;
+    }
+
     private RaftNode otherServer(RaftNode current) {
         GroupInfo group = raftClient.getGroupInfoManager().getGroup(groupId);
         return group.serverAt(0) == current ? group.serverAt(1) : group.serverAt(0);
@@ -644,9 +650,9 @@ public class WatchManagerTest implements KvListener {
         // state (server=null, needSync=true)
         AtomicInteger rejected = new AtomicInteger();
         int respBase = syncRespCount.get();
-        raftClient.probe = n -> {
+        raftClient.probe = callback -> {
             rejected.incrementAndGet();
-            return CompletableFuture.completedFuture(new QueryStatusResp());
+            callback.call(probeResponse(false), null);
         };
         client.getRaftClient().getNioClient().removePeer(current.peer).get(5, TimeUnit.SECONDS);
         WaitUtil.waitUtil(() -> rejected.get() >= 2);

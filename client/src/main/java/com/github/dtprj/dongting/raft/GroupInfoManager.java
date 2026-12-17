@@ -39,6 +39,7 @@ public interface GroupInfoManager {
     /**
      * Probes group members and caches a server ready for local reads. A pending lookup follows
      * membership changes and returns the selected snapshot. Fails if no member is ready.
+     * Concurrent callers get independent futures delivered on the biz executor.
      */
     CompletableFuture<GroupInfo> fetchReadServer(int groupId);
 }
