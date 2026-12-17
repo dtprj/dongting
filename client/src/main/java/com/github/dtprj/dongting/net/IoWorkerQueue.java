@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.net;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.PerfCallback;
 import com.github.dtprj.dongting.common.PerfConsts;
@@ -24,7 +25,6 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.queue.MpscLinkedQueue;
 
 import java.util.ArrayList;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -105,9 +105,8 @@ class IoWorkerQueue {
             } else {
                 peer.addToWaitConnectList(pir);
                 if (peer.status == PeerStatus.not_connect) {
-                    CompletableFuture<Void> f = new CompletableFuture<>();
                     DtTime deadline = new DtTime(peer.owner.getConfig().connectTimeoutMillis, TimeUnit.MILLISECONDS);
-                    worker.doConnect(f, peer, deadline, false);
+                    worker.doConnect(new CallbackFuture<>(), peer, deadline, false);
                 }
             }
         } else {

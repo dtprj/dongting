@@ -17,10 +17,19 @@ package com.github.dtprj.dongting.net;
 
 import com.github.dtprj.dongting.common.DtFuture;
 
+import java.util.concurrent.Executor;
+
 /**
  * An RPC callback that completes with the response body, or null for a one-way request.
  */
 public final class RpcBodyFuture<T> extends DtFuture<T> implements RpcCallback<T> {
+    public RpcBodyFuture() {
+    }
+
+    public RpcBodyFuture(Executor executor) {
+        super(executor);
+    }
+
     @Override
     public void call(ReadPacket<T> result, Throwable ex) {
         fire(result == null ? null : result.body, ex);

@@ -16,13 +16,34 @@
 package com.github.dtprj.dongting.common;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 /**
- * Base class for futures completed by callbacks.
+ * The optional executor dispatches callback completion, not actions registered on the future.
  */
 public abstract class DtFuture<T> extends CompletableFuture<T> {
+    private Executor executor;
+
+    protected DtFuture() {
+    }
+
+    protected DtFuture(Executor executor) {
+        this.executor = executor;
+    }
 
     protected final void fire(T result, Throwable ex) {
+        Executor executor = this.executor;
+        if (executor == null) {
+            fire0(result, ex);
+        } else {
+            executor.execute(() -> {
+                fire0(result, ex);
+                this.executor = null; // Don't retain the client through a completed future.
+            });
+        }
+    }
+
+    private void fire0(T result, Throwable ex) {
         if (ex == null) {
             complete(result);
         } else {

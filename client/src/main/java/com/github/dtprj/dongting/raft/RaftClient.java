@@ -85,7 +85,9 @@ public class RaftClient extends AbstractLifeCircle {
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();
     final GroupInfoManagerImpl groupInfoManager;
-    private final Executor lookupExecutor;
+    // Always defer completion: an inline probe or connect may still hold the raft lock.
+    final Executor lookupExecutor;
+    protected final Executor bizExecutor = this::executeInBizExecutor;
     private final CopyOnWriteArrayList<ServerEventListener> serverEventListeners = new CopyOnWriteArrayList<>();
 
     public RaftClient() {
@@ -104,7 +106,7 @@ public class RaftClient extends AbstractLifeCircle {
         };
         this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
         // listeners may take locks, never run them in io thread
-        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), this::executeInBizExecutor);
+        nioClient.register(Commands.RAFT_SERVER_EVENT_PUSH, new ServerEventProcessor(), bizExecutor);
     }
 
     void checkStatus() {
@@ -240,9 +242,8 @@ public class RaftClient extends AbstractLifeCircle {
 
     /** Delivers the query result on the biz executor. */
     public CompletableFuture<QueryStatusResp> queryRaftServerStatus(RaftNode n, int groupId, DtTime timeout) {
-        RpcBodyFuture<QueryStatusResp> result = new RpcBodyFuture<>();
-        queryRaftServerStatus(n, groupId, timeout, (packet, ex) ->
-                executeInBizExecutor(() -> result.call(packet, ex)));
+        RpcBodyFuture<QueryStatusResp> result = new RpcBodyFuture<>(bizExecutor);
+        queryRaftServerStatus(n, groupId, timeout, result);
         return result;
     }
 
@@ -538,21 +539,16 @@ public class RaftClient extends AbstractLifeCircle {
         return new DtTime(Math.min(config.rpcTimeoutMillis, config.probeTimeoutMillis), TimeUnit.MILLISECONDS);
     }
 
-    <T> CompletableFuture<T> failedUserFuture(Throwable ex) {
-        CompletableFuture<T> result = new CompletableFuture<>();
-        executeInBizExecutor(() -> result.completeExceptionally(ex));
+    protected <T> CompletableFuture<T> failedUserFuture(Throwable ex) {
+        CallbackFuture<T> result = new CallbackFuture<>(bizExecutor);
+        result.call(null, ex);
         return result;
     }
 
     <T> CompletableFuture<T> toUserFuture(CompletableFuture<T> shared) {
-        CallbackFuture<T> result = new CallbackFuture<>();
-        shared.whenCompleteAsync(result::call, this::executeInBizExecutor);
+        CallbackFuture<T> result = new CallbackFuture<>(bizExecutor);
+        shared.whenComplete(result);
         return result;
-    }
-
-    void completeLookup(CallbackFuture<GroupInfo> result, GroupInfo group, Throwable ex) {
-        // An inline probe or connect may hold the raft lock reentrantly.
-        lookupExecutor.execute(() -> result.call(group, ex));
     }
 
     void awaitLookup(CompletableFuture<GroupInfo> lookup, DtTime callerDeadline, int groupId,

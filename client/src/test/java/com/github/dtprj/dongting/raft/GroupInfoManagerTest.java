@@ -44,7 +44,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
     private CompletableFuture<GroupInfo> findReadServer(GroupInfo group, RaftNode failed, DtTime deadline) {
         CallbackFuture<GroupInfo> result = new CallbackFuture<>();
-        client.groupInfoManager.findReadServer(group, failed, deadline, result::call);
+        client.groupInfoManager.findReadServer(group, failed, deadline, result);
         return result;
     }
 

@@ -17,8 +17,16 @@ package com.github.dtprj.dongting.net;
 
 import com.github.dtprj.dongting.common.CallbackFuture;
 
+import java.util.concurrent.Executor;
+
 /**
  * An RPC callback that completes with the full response packet.
  */
 public final class RpcFuture<T> extends CallbackFuture<ReadPacket<T>> implements RpcCallback<T> {
+    public RpcFuture() {
+    }
+
+    public RpcFuture(Executor executor) {
+        super(executor);
+    }
 }

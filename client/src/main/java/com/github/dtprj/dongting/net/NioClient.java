@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.net;
 
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.BugLog;
@@ -246,7 +247,7 @@ public class NioClient extends NioNet implements ChannelListener {
 
     public CompletableFuture<Void> removePeer(Peer peer) {
         checkOwner(peer);
-        CompletableFuture<Void> f = new CompletableFuture<>();
+        CallbackFuture<Void> f = new CallbackFuture<>();
         if (!runInIoThread(() -> {
             if (!peers.contains(peer)) {
                 f.complete(null);
@@ -259,24 +260,18 @@ public class NioClient extends NioNet implements ChannelListener {
         return f;
     }
 
-    private void removePeer(Peer peer, CompletableFuture<Void> f) {
+    private void removePeer(Peer peer, CallbackFuture<Void> f) {
         peers.remove(peer);
         peer.status = PeerStatus.removed;
         peer.shouldAutoReconnect = false;
         peer.resetConnectRetry(worker.workerStatus);
         peer.cleanWaitingConnectList(wd -> new NetException("peer removed"));
-        worker.disconnect(peer).whenComplete((v, ex) -> {
-            if (ex == null) {
-                f.complete(null);
-            } else {
-                f.completeExceptionally(ex);
-            }
-        });
+        worker.disconnect(peer).whenComplete(f);
     }
 
     public CompletableFuture<Void> removePeer(HostPort hp) {
         Objects.requireNonNull(hp);
-        CompletableFuture<Void> f = new CompletableFuture<>();
+        CallbackFuture<Void> f = new CallbackFuture<>();
         if (!runInIoThread(() -> {
             Peer peer = null;
             for (Peer p : peers) {

@@ -18,7 +18,6 @@ package com.github.dtprj.dongting.raft.admin;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.codec.PbLongCallback;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.EmptyBodyReqPacket;
 import com.github.dtprj.dongting.net.NioClientConfig;
@@ -70,27 +69,14 @@ public class AdminRaftClient extends RaftClient {
 
     public CompletableFuture<Void> transferLeader(int groupId, int oldLeader, int newLeader, DtTime timeout) {
         if (oldLeader == newLeader) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException(
-                    "old and new leader id equals: " + oldLeader));
+            return failedUserFuture(new IllegalArgumentException("old and new leader id equals: " + oldLeader));
         }
-        return getGroupInfoManager().fetchLeader(groupId).thenCompose(leaderGroup -> {
-            if (leaderGroup.leader.nodeId != oldLeader) {
-                throw new RaftException("old leader not match");
-            }
-            if (leaderGroup.findNode(newLeader) == null) {
-                throw new RaftException("new leader not in group: " + newLeader);
-            }
-            TransferLeaderReq req = new TransferLeaderReq();
-            req.groupId = leaderGroup.groupId;
-            req.oldLeaderId = oldLeader;
-            req.newLeaderId = newLeader;
-            SimpleWritePacket p = new SimpleWritePacket(req);
-            p.command = Commands.RAFT_ADMIN_TRANSFER_LEADER;
-            DecoderCallbackCreator<Void> dc = DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR;
-            RpcBodyFuture<Void> f = new RpcBodyFuture<>();
-            nioClient.sendRequest(leaderGroup.leader.peer, p, dc, timeout, f);
-            return f;
-        });
+        TransferLeaderReq req = new TransferLeaderReq();
+        req.groupId = groupId;
+        req.oldLeaderId = oldLeader;
+        req.newLeaderId = newLeader;
+        SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_TRANSFER_LEADER, req);
+        return sendByNodeId(oldLeader, timeout, p);
     }
 
     /**
@@ -150,9 +136,9 @@ public class AdminRaftClient extends RaftClient {
     private <T> CompletableFuture<T> sendByNodeId(int nodeId, DtTime timeout, WritePacket p, DecoderCallbackCreator<T> dc) {
         RaftNode n = getNode(nodeId);
         if (n == null) {
-            return DtUtil.failedFuture(new RaftException("node not found: " + nodeId));
+            return failedUserFuture(new RaftException("node not found: " + nodeId));
         }
-        RpcBodyFuture<T> f = new RpcBodyFuture<>();
+        RpcBodyFuture<T> f = new RpcBodyFuture<>(bizExecutor);
         nioClient.sendRequest(n.peer, p, dc, timeout, f);
         return f;
     }
@@ -214,9 +200,9 @@ public class AdminRaftClient extends RaftClient {
     /**
      * List all raft group ids on the specified node.
      */
-    public CompletableFuture<int[]> serverListGroups(int groupId) {
+    public CompletableFuture<int[]> serverListGroups(int nodeId) {
         EmptyBodyReqPacket p = new EmptyBodyReqPacket(Commands.RAFT_ADMIN_LIST_GROUPS);
-        return sendByNodeId(groupId, createDefaultTimeout(), p, ctx -> ctx.toDecoderCallback(new AdminListGroupsResp()))
+        return sendByNodeId(nodeId, createDefaultTimeout(), p, ctx -> ctx.toDecoderCallback(new AdminListGroupsResp()))
                 .thenApply(resp -> {
                     Arrays.sort(resp.groupIds);
                     return resp.groupIds;

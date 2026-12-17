@@ -234,7 +234,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     final class ReadServerLookup {
         private final int groupId;
         private final RaftNode failed;
-        private final CallbackFuture<GroupInfo> result = new CallbackFuture<>();
+        private final CallbackFuture<GroupInfo> result = new CallbackFuture<>(client.lookupExecutor);
         private boolean finished;
 
         ReadServerLookup(int groupId, RaftNode failed) {
@@ -349,7 +349,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
                     current.readLookup = null;
                 }
             }
-            client.completeLookup(result, selected, ex);
+            result.call(selected, ex);
         }
     }
 
@@ -491,7 +491,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         LeaderLookup lookup = updated.leaderLookup;
         if (lookup != null) {
             updated.leaderLookup = null;
-            client.completeLookup(lookup.result, updated, ex);
+            lookup.result.call(updated, ex);
         }
     }
 
@@ -503,7 +503,8 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
             // A membership change replaces the probe, not the waiters.
-            result = group.leaderLookup == null ? new CallbackFuture<>() : group.leaderLookup.result;
+            result = group.leaderLookup == null
+                    ? new CallbackFuture<>(client.lookupExecutor) : group.leaderLookup.result;
             candidates = orderedCandidates(group, false).iterator();
         }
 

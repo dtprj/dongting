@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.buf.Buffers;
 import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtThread;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
@@ -448,7 +449,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
 
     // invoke by other threads
     public CompletableFuture<Void> connect(Peer peer, DtTime deadline) {
-        CompletableFuture<Void> f = new CompletableFuture<>();
+        CallbackFuture<Void> f = new CallbackFuture<>();
         if (status >= STATUS_PREPARE_STOP) {
             f.completeExceptionally(new NetException("worker closed"));
         } else if (Thread.currentThread() == thread) {
@@ -459,7 +460,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         return f;
     }
 
-    void doConnect(CompletableFuture<Void> f, Peer peer, DtTime deadline, boolean byAutoRetry) {
+    void doConnect(CallbackFuture<Void> f, Peer peer, DtTime deadline, boolean byAutoRetry) {
         if (status >= STATUS_PREPARE_STOP) {
             f.completeExceptionally(new NetException("worker closed"));
             return;
@@ -477,13 +478,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
             return;
         } else {
             // connecting, handshake
-            peer.connectInfo.future.whenComplete((v, ex) -> {
-                if (ex == null) {
-                    f.complete(null);
-                } else {
-                    f.completeExceptionally(ex);
-                }
-            });
+            peer.connectInfo.future.whenComplete(f);
             return;
         }
         SocketChannel sc = null;
@@ -855,9 +850,8 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                 continue;
             }
             if (ts.nanoTime - p.lastRetryNanos > 0) {
-                CompletableFuture<Void> f = new CompletableFuture<>();
                 DtTime deadline = new DtTime(((NioClient) owner).getConfig().connectTimeoutMillis, TimeUnit.MILLISECONDS);
-                doConnect(f, p, deadline, true);
+                doConnect(new CallbackFuture<>(), p, deadline, true);
             }
         }
     }

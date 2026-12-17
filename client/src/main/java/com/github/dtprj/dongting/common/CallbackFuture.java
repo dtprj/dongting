@@ -15,12 +15,27 @@
  */
 package com.github.dtprj.dongting.common;
 
+import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
+
 /**
  * A future that accepts the callback result directly.
  */
-public class CallbackFuture<T> extends DtFuture<T> implements FutureCallback<T> {
+public class CallbackFuture<T> extends DtFuture<T> implements FutureCallback<T>, BiConsumer<T, Throwable> {
+    public CallbackFuture() {
+    }
+
+    public CallbackFuture(Executor executor) {
+        super(executor);
+    }
+
     @Override
     public void call(T result, Throwable ex) {
+        fire(result, ex);
+    }
+
+    @Override
+    public void accept(T result, Throwable ex) {
         fire(result, ex);
     }
 }
