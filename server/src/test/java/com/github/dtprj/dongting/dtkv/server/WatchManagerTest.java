@@ -28,6 +28,9 @@ import com.github.dtprj.dongting.dtkv.WatchNotify;
 import com.github.dtprj.dongting.dtkv.WatchNotifyReq;
 import com.github.dtprj.dongting.dtkv.WatchReq;
 import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.NioClient;
+import com.github.dtprj.dongting.net.NioClientConfig;
+import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
@@ -35,38 +38,31 @@ import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.GroupInfo;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftClient;
+import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftNode;
-import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.RaftServerEventPush;
 import com.github.dtprj.dongting.raft.server.RaftCallback;
 import com.github.dtprj.dongting.raft.server.RaftInput;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
 import com.github.dtprj.dongting.raft.server.ServerTestBase;
 import com.github.dtprj.dongting.raft.store.LogHeader;
-import com.github.dtprj.dongting.raft.test.MockExecutors;
 import com.github.dtprj.dongting.test.Tick;
 import com.github.dtprj.dongting.test.WaitUtil;
 import com.github.dtprj.dongting.util.MockRuntimeException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -81,15 +77,9 @@ public class WatchManagerTest implements KvListener {
     private KvClient client;
     private MockRaftClient raftClient;
     private MockWatchManager manager;
-    private ConcurrentLinkedQueue<WatchEvent> events;
-
-    private AtomicInteger mockSyncExCount;
-    private AtomicInteger mockQueryStatusExCount;
-    private AtomicInteger mockSyncBizCodeCount;
-    private AtomicInteger mockWatchLostCount;
-    private int mockWatchLostWatchCount;
-    private AtomicInteger syncReqCount;
-    private AtomicInteger syncRespCount;
+    private final ConcurrentLinkedQueue<WatchEvent> events = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger syncReqCount = new AtomicInteger();
+    private final AtomicInteger syncRespCount = new AtomicInteger();
 
     @Override
     public void onUpdate(WatchEvent event) {
@@ -189,29 +179,20 @@ public class WatchManagerTest implements KvListener {
         }
     }
 
-    @BeforeEach
-    public void setup() {
-        events = new ConcurrentLinkedQueue<>();
-        mockSyncExCount = null;
-        mockQueryStatusExCount = null;
-        mockSyncBizCodeCount = null;
-        mockWatchLostCount = null;
-        mockWatchLostWatchCount = 0;
-        syncReqCount = new AtomicInteger();
-        syncRespCount = new AtomicInteger();
-        client = null;
-        manager = null;
-    }
-
     private class MockWatchManager extends WatchManager {
 
         volatile RaftNode lastSyncNode;
         volatile boolean lastSyncAll;
         volatile int lastNotifyNodeId;
+        volatile boolean failNextSync;
+        volatile boolean installSnapshot;
+        volatile boolean failNextHeartbeat;
+        volatile int mockWatchCount = -1;
+        volatile int heartbeatCount;
+        volatile RaftNode heartbeatNode;
 
-        protected MockWatchManager(KvClient kvClient, Supplier<Boolean> stopped, long heartbeatIntervalMillis,
-                                   long reRegisterJitterMillis, long permitRetryMillis) {
-            super(kvClient, stopped, heartbeatIntervalMillis, reRegisterJitterMillis, permitRetryMillis);
+        MockWatchManager(KvClient kvClient) {
+            super(kvClient);
         }
 
         @Override
@@ -227,36 +208,37 @@ public class WatchManagerTest implements KvListener {
                     syncRespCount.incrementAndGet();
                 }
             };
-            if (mockSyncBizCodeCount != null && mockSyncBizCodeCount.getAndDecrement() > 0) {
+            if (installSnapshot) {
+                installSnapshot = false;
                 ReadPacket<Void> p = new ReadPacket<>();
                 p.respCode = CmdCodes.SUCCESS;
                 p.bizCode = KvCodes.INSTALL_SNAPSHOT;
                 c.call(p, null);
-            } else if (mockSyncExCount == null || mockSyncExCount.getAndDecrement() <= 0) {
-                super.sendSyncReq(n, req, c);
-            } else {
+            } else if (failNextSync) {
+                failNextSync = false;
                 c.call(null, new MockRuntimeException());
+            } else {
+                super.sendSyncReq(n, req, c);
             }
         }
 
         @Override
         protected void sendQueryStatusReq(RaftNode n, int groupId, RpcCallback<KvStatusResp> c) {
-            if (mockWatchLostCount != null && mockWatchLostCount.getAndDecrement() > 0) {
-                QueryStatusResp s = new QueryStatusResp();
-                s.setInitFinished(true);
-                s.setReadyForLocalRead(true);
-                s.role = RaftRole.follower.code;
-                KvStatusResp resp = new KvStatusResp();
-                resp.raftServerStatus = s;
-                resp.watchCount = mockWatchLostWatchCount;
-                ReadPacket<KvStatusResp> p = new ReadPacket<>();
-                p.respCode = CmdCodes.SUCCESS;
-                p.setBody(resp);
-                c.call(p, null);
-            } else if (mockQueryStatusExCount == null || mockQueryStatusExCount.getAndDecrement() <= 0) {
-                super.sendQueryStatusReq(n, groupId, c);
-            } else {
+            heartbeatCount++;
+            if (failNextHeartbeat) {
+                failNextHeartbeat = false;
                 c.call(null, new MockRuntimeException());
+            } else {
+                super.sendQueryStatusReq(n, groupId, (p, ex) -> {
+                    if (ex == null && mockWatchCount >= 0) {
+                        p.getBody().watchCount = mockWatchCount;
+                        mockWatchCount = -1;
+                    }
+                    c.call(p, ex);
+                    if (ex == null && p.getBody().watchCount == 1) {
+                        heartbeatNode = n;
+                    }
+                });
             }
         }
 
@@ -268,8 +250,11 @@ public class WatchManagerTest implements KvListener {
     }
 
     private static class MockRaftClient extends RaftClient {
-        private volatile ExecutorService executor;
         volatile Consumer<RpcCallback<QueryStatusResp>> probe;
+
+        MockRaftClient(NioClientConfig config) {
+            super(new RaftClientConfig(), config);
+        }
 
         @Override
         protected void sendStatusQuery(RaftNode n, int groupId, DtTime timeout, RpcCallback<QueryStatusResp> callback) {
@@ -280,35 +265,21 @@ public class WatchManagerTest implements KvListener {
                 f.accept(callback);
             }
         }
-
-        void setExecutor(ExecutorService es) {
-            executor = es;
-        }
-
-        @Override
-        public Future<?> submitInBizExecutor(Runnable task) {
-            ExecutorService es = executor;
-            return es != null ? es.submit(task) : super.submitInBizExecutor(task);
-        }
-
-        @Override
-        public void executeInBizExecutor(Runnable task) {
-            ExecutorService es = executor;
-            if (es != null) {
-                es.execute(task);
-                return;
-            }
-            super.executeInBizExecutor(task);
-        }
     }
 
     private void init(long heartbeatIntervalMillis, boolean setListener) {
-        raftClient = new MockRaftClient();
-        client = new KvClient(new KvClientConfig(), raftClient) {
+        init(heartbeatIntervalMillis, setListener, new NioClientConfig());
+    }
+
+    private void init(long heartbeatIntervalMillis, boolean setListener, NioClientConfig nioConfig) {
+        raftClient = new MockRaftClient(nioConfig);
+        KvClientConfig config = new KvClientConfig();
+        config.watchHeartbeatMillis = Tick.tick(heartbeatIntervalMillis);
+        config.watchReRegisterJitterMillis = 0;
+        client = new KvClient(config, raftClient) {
             @Override
             protected WatchManager createClientWatchManager() {
-                return new MockWatchManager(this, () -> getStatus() >= STATUS_PREPARE_STOP,
-                        Tick.tick(heartbeatIntervalMillis), 0, 0);
+                return new MockWatchManager(this);
             }
         };
         raftClient.start();
@@ -470,7 +441,7 @@ public class WatchManagerTest implements KvListener {
         manager.addWatch(groupId, key1.getBytes());
         waitForEvents(new PushEvent(-1, key1, null));
 
-        mockSyncExCount = new AtomicInteger(1);
+        manager.failNextSync = true;
         manager.addWatch(groupId, key2.getBytes());
         waitForEvents(new PushEvent(-1, key2, null));
 
@@ -486,7 +457,7 @@ public class WatchManagerTest implements KvListener {
         String key1 = "testSyncRespBizCode_key1";
         // the first sync resp has error bizCode (as if server is installing snapshot),
         // the watch should be re-registered and event received
-        mockSyncBizCodeCount = new AtomicInteger(1);
+        manager.installSnapshot = true;
         manager.addWatch(groupId, key1.getBytes());
         waitForEvents(new PushEvent(-1, key1, null));
 
@@ -505,25 +476,11 @@ public class WatchManagerTest implements KvListener {
         // heartbeat reports watchCount less than local registered count (partial lost, e.g. install
         // snapshot cleared all watches then a new watch is re-registered), the client should re-register
         int count = syncReqCount.get();
-        mockWatchLostCount = new AtomicInteger(1);
-        mockWatchLostWatchCount = 1;
+        manager.mockWatchCount = 1;
         WaitUtil.waitUtil(() -> syncReqCount.get() > count);
 
         long idx = put(key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
-    }
-
-    @Test
-    public void testHeartbeatServerNotOk() {
-        init(10, true);
-        String key1 = "testHeartbeatServerNotOk_key1";
-        manager.addWatch(groupId, key1.getBytes());
-        waitForEvents(new PushEvent(-1, key1, null));
-
-        // in steady state (needSync=false), heartbeat not-ok should switch server and re-register
-        int count = syncReqCount.get();
-        mockQueryStatusExCount = new AtomicInteger(1);
-        WaitUtil.waitUtil(() -> syncReqCount.get() > count);
     }
 
     @Test
@@ -671,57 +628,34 @@ public class WatchManagerTest implements KvListener {
     }
 
     @Test
-    public void testHeartbeatTaskStopAfterRemove() throws Exception {
-        init(2, true);
-        CountingExecutor countingExecutor = new CountingExecutor();
-        raftClient.setExecutor(countingExecutor);
-        String key1 = "testHeartbeatTaskStop_key1";
-        manager.addWatch(groupId, key1.getBytes());
-        waitForEvents(new PushEvent(-1, key1, null));
-        int serverNodeId = manager.lastSyncNode.nodeId;
+    public void testHeartbeatWithBusyClient() throws Exception {
+        NioClientConfig config = new NioClientConfig();
+        config.bizThreads = 1;
+        config.maxOutRequests = 1;
+        init(2, false, config);
+        NioClient nio = raftClient.getNioClient();
+        PbIntWritePacket held = new PbIntWritePacket(groupId);
+        assertTrue(nio.acquirePermit(held, raftClient.createDefaultTimeout()));
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        try {
+            raftClient.executeInBizExecutor(release::join);
+            byte[] key = "testHeartbeatWithBusyClient".getBytes();
+            manager.addWatch(groupId, key);
+            // A real heartbeat must report the registration on each server before biz or the permit is released.
+            WaitUtil.waitUtil(() -> manager.heartbeatNode != null);
+            RaftNode first = manager.heartbeatNode;
+            manager.failNextHeartbeat = true;
+            WaitUtil.waitUtil(() -> manager.heartbeatNode != first);
 
-        // remove the only watch, the group is removed and the heartbeat task must stop
-        manager.removeWatch(groupId, key1.getBytes());
-        WaitUtil.waitUtil(() -> manager.processNotify(new WatchNotifyReq(groupId, serverNodeId, List.of(new WatchNotify(
-                1, WatchEvent.STATE_VALUE_EXISTS, key1.getBytes(), null)))).bizCode
-                == KvCodes.REMOVE_ALL_WATCH);
-        int c = countingExecutor.count.get();
-        // 5 heartbeat intervals pass, only in-flight tasks and the removal sync callback may land later
-        Thread.sleep(Tick.tick(10));
-        assertTrue(countingExecutor.count.get() - c <= 2);
-    }
-
-    private static class CountingExecutor extends AbstractExecutorService {
-        final AtomicInteger count = new AtomicInteger();
-
-        @Override
-        public void execute(Runnable command) {
-            count.incrementAndGet();
-            MockExecutors.ioExecutor().execute(command);
-        }
-
-        @Override
-        public void shutdown() {
-        }
-
-        @Override
-        public List<Runnable> shutdownNow() {
-            return Collections.emptyList();
-        }
-
-        @Override
-        public boolean isShutdown() {
-            return false;
-        }
-
-        @Override
-        public boolean isTerminated() {
-            return false;
-        }
-
-        @Override
-        public boolean awaitTermination(long timeout, TimeUnit unit) {
-            return true;
+            int count = syncRespCount.get();
+            manager.removeWatch(groupId, key);
+            WaitUtil.waitUtil(() -> syncRespCount.get() > count);
+            int heartbeats = manager.heartbeatCount;
+            Thread.sleep(Tick.tick(5));
+            assertEquals(heartbeats, manager.heartbeatCount);
+        } finally {
+            nio.releasePermit(held);
+            release.complete(null);
         }
     }
 

@@ -25,14 +25,11 @@ public class KvClientConfig {
     public static final int MAX_KEY_SIZE = 8 * 1024;
     public static final int MAX_VALUE_SIZE = 1024 * 1024;
 
-    public long watchHeartbeatMillis = 60_000; // // should less than KvServerConfig.watchTimeoutMillis
+    public long watchHeartbeatMillis = 60_000; // should be less than KvServerConfig.watchTimeoutMillis
 
     // spread mass watch re-register after a server crash, watch recovery may delay up to this value;
     // should be much less than watchHeartbeatMillis; <= 0 disables
     public long watchReRegisterJitterMillis = 5_000;
-
-    // retry interval for watch rpcs dropped by client-wide permit exhaustion; <= 0 retries at heartbeat only
-    public long watchPermitRetryMillis = 5_000;
 
     public long[] autoRenewalRetryMillis = {1000, 10_000, 30_000, 60_000};
 }

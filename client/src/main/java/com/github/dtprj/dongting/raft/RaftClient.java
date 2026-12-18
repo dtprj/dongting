@@ -257,9 +257,7 @@ public class RaftClient extends AbstractLifeCircle {
 
     protected void sendStatusQuery(RaftNode n, int groupId, DtTime timeout, RpcCallback<QueryStatusResp> callback) {
         PbIntWritePacket req = new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId);
-        // Requests waiting for this probe may already hold all permits.
-        req.skipPermit = true;
-        nioClient.sendRequest(n.peer, req, QueryStatusResp.DECODER, timeout, callback);
+        groupInfoManager.sendControlRequest(n, req, QueryStatusResp.DECODER, timeout, callback);
     }
 
     /**

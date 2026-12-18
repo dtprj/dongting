@@ -78,21 +78,17 @@ public class KvClient extends AbstractLifeCircle {
         this.ownRaftClient = ownRaftClient;
         this.watchManager = createClientWatchManager();
         this.lockManager = createLockManager();
-        // push processors take the manager locks, never run them in io thread
         Executor pushExecutor = raftClient::executeInBizExecutor;
         NioClient nioClient = raftClient.getNioClient();
         KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager,
                 () -> getStatus() >= STATUS_PREPARE_STOP);
         nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, clientProcessor, pushExecutor);
         nioClient.register(Commands.DTKV_LOCK_PUSH, clientProcessor, pushExecutor);
-        raftClient.addServerEventListener(watchManager);
-        nioClient.getConfig().channelListeners.add(watchManager);
+        watchManager.registerListeners();
     }
 
     protected WatchManager createClientWatchManager() {
-        return new WatchManager(this, () -> getStatus() >= STATUS_PREPARE_STOP,
-                config.watchHeartbeatMillis, config.watchReRegisterJitterMillis,
-                config.watchPermitRetryMillis);
+        return new WatchManager(this);
     }
 
     protected LockManager createLockManager() {
@@ -746,12 +742,7 @@ public class KvClient extends AbstractLifeCircle {
                 raftClient.stop(timeout);
             }
         } finally {
-            raftClient.removeServerEventListener(watchManager);
-            NioClient nioClient = raftClient.getNioClient();
-            // list is not thread safe, remove only after io thread stopped; the listener is inert when stopped
-            if (nioClient.getStatus() == STATUS_STOPPED) {
-                nioClient.getConfig().channelListeners.remove(watchManager);
-            }
+            watchManager.unregisterListeners();
         }
     }
 

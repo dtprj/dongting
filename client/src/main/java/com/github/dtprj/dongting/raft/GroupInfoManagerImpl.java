@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.raft;
 
+import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
@@ -25,7 +26,10 @@ import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PeerStatus;
+import com.github.dtprj.dongting.net.RpcCallback;
+import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.GroupInfo.Server;
+import com.github.dtprj.dongting.raft.internal.GroupInfoManagerEx;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -46,7 +50,7 @@ import java.util.function.Consumer;
  *
  * @author huangli
  */
-public final class GroupInfoManagerImpl implements GroupInfoManager {
+final class GroupInfoManagerImpl implements GroupInfoManagerEx {
     private static final DtLog log = DtLogs.getLogger(GroupInfoManager.class);
     static final long READ_SERVER_TTL_MILLIS = 15_000;
 
@@ -60,6 +64,24 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         this.client = client;
         this.nioClient = nioClient;
         this.lock = lock;
+    }
+
+    @Override
+    public void addInternalServerEventListener(ServerEventListener listener) {
+        client.internalServerEventListeners.add(listener);
+    }
+
+    @Override
+    public void removeInternalServerEventListener(ServerEventListener listener) {
+        client.internalServerEventListeners.remove(listener);
+    }
+
+    @Override
+    public <T> void sendControlRequest(RaftNode node, WritePacket request, DecoderCallbackCreator<T> decoder,
+                                       DtTime timeout, RpcCallback<T> callback) {
+        // Business requests waiting for the control RPC may already hold all permits.
+        request.skipPermit = true;
+        nioClient.sendRequest(node.peer, request, decoder, timeout, callback);
     }
 
     @Override
@@ -166,6 +188,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         return false;
     }
 
+    @Override
     public RaftNode getCachedReadServer(GroupInfo group) {
         RaftNode node = group.readServer;
         if (node == null || node.peer.status != PeerStatus.connected) {
@@ -184,6 +207,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
     }
 
     /** Internal IO callback. A failed node requires a separate lookup that excludes it. */
+    @Override
     public void findReadServer(GroupInfo group, RaftNode failed, DtTime deadline,
                                BiConsumer<GroupInfo, Throwable> callback) {
         client.awaitLookup(startReadLookup(group, failed), deadline, group.groupId, false, callback);
@@ -353,6 +377,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
     }
 
+    @Override
     public void refreshReadServer(GroupInfo group, RaftNode node) {
         GroupInfo current = currentGroup(group);
         if (current != null && node != null && current.readServer == node) {
@@ -360,6 +385,7 @@ public final class GroupInfoManagerImpl implements GroupInfoManager {
         }
     }
 
+    @Override
     public void markReadServerFailed(GroupInfo group, RaftNode node) {
         lock.lock();
         try {
