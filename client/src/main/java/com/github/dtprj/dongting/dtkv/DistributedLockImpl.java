@@ -32,9 +32,7 @@ import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 
 import java.nio.ByteBuffer;
-import java.util.LinkedList;
-import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
+import java.util.ArrayDeque;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -79,7 +77,7 @@ public class DistributedLockImpl implements DistributedLock {
 
     private Future<?> expireTask;
 
-    private final LinkedList<Runnable> sequentialTasks = new LinkedList<>();
+    private ArrayDeque<Runnable> sequentialTasks;
     private boolean running;
 
     private final Runnable sequentialRunnable = this::runCallback;
@@ -104,26 +102,21 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     private void fireCallbackTaskInLock(Runnable task) {
-        Objects.requireNonNull(task);
+        if (sequentialTasks == null) {
+            sequentialTasks = new ArrayDeque<>(4);
+        }
         sequentialTasks.addLast(task);
-        lockManager.raftClient.executeInBizExecutor(sequentialRunnable);
+        if (!running) {
+            running = true;
+            lockManager.raftClient.executeInBizExecutor(sequentialRunnable);
+        }
     }
 
     private void runCallback() {
-        boolean firstLoop = true;
         while (true) {
             Runnable r;
             opLock.lock();
             try {
-                if (firstLoop) {
-                    if (running) {
-                        return;
-                    } else {
-                        running = true;
-                        firstLoop = false;
-                    }
-                }
-
                 r = sequentialTasks.pollFirst();
                 if (r == null) {
                     running = false;
@@ -132,11 +125,10 @@ public class DistributedLockImpl implements DistributedLock {
             } finally {
                 opLock.unlock();
             }
-            // run outside synchronized block
             try {
                 r.run();
             } catch (Throwable e) {
-                log.error("LinearQueue task error", e);
+                log.error("lock callback error", e);
             }
         }
     }
@@ -149,7 +141,8 @@ public class DistributedLockImpl implements DistributedLock {
 
     private class Op implements RpcCallback<Void>, Runnable {
         private int taskOpId;
-        private final FutureCallback<?> callback;
+        private CallbackFuture<Boolean> waiter;
+        private FutureCallback<?> callback;
         private final long tryLockTimeoutMillis;
         private final long leaseMillis;
         private Future<?> tryLockTimeoutTask;
@@ -160,26 +153,54 @@ public class DistributedLockImpl implements DistributedLock {
         private static final int OP_TYPE_RENEW = 3;
 
         private boolean finish;
-        private boolean called;
-
-        private Object opResult;
+        private Boolean opResult;
         private Throwable opEx;
 
-        private final boolean logTryLockTimeout;
+        private boolean logTryLockTimeout = true;
+        private boolean force;
 
-        Op(int opType, long leaseMillis, long tryLockTimeoutMillis, FutureCallback<?> callback, boolean logTryLockTimeout) {
+        Op(int opType, long leaseMillis, long tryLockTimeoutMillis) {
             this.tryLockTimeoutMillis = tryLockTimeoutMillis;
             this.leaseMillis = leaseMillis;
-            this.callback = callback;
             this.opType = opType;
-            this.logTryLockTimeout = logTryLockTimeout;
+        }
+
+        Boolean executeSync() {
+            waiter = new CallbackFuture<>();
+            start();
+            return getFuture(waiter);
+        }
+
+        void executeAsync(FutureCallback<?> callback) {
+            this.callback = callback;
+            start();
+        }
+
+        private void start() {
+            opLock.lock();
+            try {
+                if (state == STATE_CLOSED) {
+                    throw new IllegalStateException("lock is closed");
+                }
+                if (opType == OP_TYPE_TRY_LOCK) {
+                    tryLock0(this);
+                } else if (opType == OP_TYPE_UNLOCK) {
+                    unlock0(this);
+                } else {
+                    updateLease0(this);
+                }
+            } catch (Throwable e) {
+                markFinishInLock(null, e);
+            } finally {
+                opLock.unlock();
+            }
         }
 
         private String opTypeStr() {
             return opType == OP_TYPE_TRY_LOCK ? "tryLock" : opType == OP_TYPE_UNLOCK ? "unlock" : "updateLease";
         }
 
-        private void markFinishInLock(Object result, Throwable ex) {
+        private void markFinishInLock(Boolean result, Throwable ex) {
             if (finish) {
                 BugLog.log("already finished");
                 return;
@@ -193,9 +214,14 @@ public class DistributedLockImpl implements DistributedLock {
             }
             tryLockTimeoutTask = null;
 
-            this.opResult = result;
-            this.opEx = ex;
-            fireCallbackTaskInLock(this);
+            if (waiter != null) {
+                // Only the private waiter can be completed under opLock.
+                waiter.call(result, ex);
+            } else if (callback != null) {
+                opResult = result;
+                opEx = ex;
+                fireCallbackTaskInLock(this);
+            }
         }
 
         public void makeTryLockTimeout() {
@@ -222,18 +248,12 @@ public class DistributedLockImpl implements DistributedLock {
 
         @Override
         public void run() {
-            if (called) {
-                BugLog.log("already called");
-                return;
-            }
-            // call user callback outside lock, only once
-            if (opEx == null) {
-                //noinspection rawtypes,unchecked
-                FutureCallback.callSuccess((FutureCallback) callback, opResult);
+            if (opResult == null) {
+                FutureCallback.callResult(callback, null, opEx);
             } else {
-                FutureCallback.callFail(callback, opEx);
+                //noinspection unchecked
+                FutureCallback.callSuccess((FutureCallback<Boolean>) callback, opResult);
             }
-            called = true;
         }
 
         @Override
@@ -345,12 +365,10 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public boolean tryLock(long leaseMillis, long waitLockTimeoutMillis) throws KvException, NetException {
-        CallbackFuture<Boolean> f = new CallbackFuture<>();
-        tryLock(leaseMillis, waitLockTimeoutMillis, f);
-        return getFuture(f);
+        return newTryLockOp(leaseMillis, waitLockTimeoutMillis).executeSync();
     }
 
-    private <T> T getFuture(CompletableFuture<T> f) throws KvException, NetException {
+    private Boolean getFuture(CallbackFuture<Boolean> f) throws KvException, NetException {
         try {
             return f.get();
         } catch (InterruptedException e) {
@@ -375,31 +393,24 @@ public class DistributedLockImpl implements DistributedLock {
 
     // For AutoRenewalLock internal use only
     void tryLock(long leaseMillis, long waitLockTimeoutMillis, FutureCallback<Boolean> callback, boolean logTimeout) {
+        Op op = newTryLockOp(leaseMillis, waitLockTimeoutMillis);
+        op.logTryLockTimeout = logTimeout;
+        op.executeAsync(callback);
+    }
+
+    private Op newTryLockOp(long leaseMillis, long waitLockTimeoutMillis) {
         DtUtil.checkNotNegative(waitLockTimeoutMillis, "waitLockTimeoutMillis");
         checkLeaseMillis(leaseMillis);
         if (waitLockTimeoutMillis > leaseMillis) {
             throw new IllegalArgumentException("waitLockTimeoutMillis must be less than or equal to leaseMillis");
         }
-
-        Op op = new Op(Op.OP_TYPE_TRY_LOCK, leaseMillis, waitLockTimeoutMillis, callback, logTimeout);
-        opLock.lock();
-        try {
-            tryLock0(leaseMillis, waitLockTimeoutMillis, op);
-        } catch (Throwable e) {
-            op.markFinishInLock(null, e);
-        } finally {
-            opLock.unlock();
-        }
+        return new Op(Op.OP_TYPE_TRY_LOCK, leaseMillis, waitLockTimeoutMillis);
     }
 
-    private void tryLock0(long leaseMillis, long waitLockTimeoutMillis, Op op) {
-        if (state == STATE_CLOSED) {
-            throw new IllegalStateException("lock is closed");
-        }
+    private void tryLock0(Op op) {
         if (state == STATE_LOCKED) {
             throw new IllegalStateException("already locked by current client");
         }
-        // Wait for previous operation to complete
         if (currentOp != null) {
             throw new IllegalStateException(currentOp.opTypeStr() + " operation in progress");
         }
@@ -408,6 +419,7 @@ public class DistributedLockImpl implements DistributedLock {
         op.taskOpId = ++opId;
         state = STATE_UNKNOWN;
 
+        long waitLockTimeoutMillis = op.tryLockTimeoutMillis;
         if (waitLockTimeoutMillis > 0) {
             op.tryLockTimeoutTask = lockManager.scheduleTask(op::makeTryLockTimeout, waitLockTimeoutMillis, TimeUnit.MILLISECONDS);
         }
@@ -415,23 +427,21 @@ public class DistributedLockImpl implements DistributedLock {
         // Create request with leaseMillis in value and operationId
         byte[] value = new byte[16];
         ByteBuffer bb = ByteBuffer.wrap(value);
-        bb.putLong(leaseMillis); // big endian
+        bb.putLong(op.leaseMillis); // big endian
         bb.putInt(lockId);
         bb.putInt(op.taskOpId);
 
         KvReq req = new KvReq(groupId, key.getData(), value, waitLockTimeoutMillis);
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_TRY_LOCK, req);
-        packet.acquirePermitNoWait = true;
 
-        newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(leaseMillis);
+        newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
         sendRpc(packet, op);
     }
 
     // for unit test mock
     protected void sendRpc(WritePacket packet, RpcCallback<Void> callback) {
-        lockManager.kvClient.raftClient.sendRequestWithBizCallback(groupId, packet,
-                DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                lockManager.kvClient.raftClient.createDefaultTimeout(), callback);
+        lockManager.groupInfoManager.sendControlRequestToLeader(groupId, packet,
+                DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR, lockManager.raftClient.createDefaultTimeout(), callback);
     }
 
     private void scheduleExpireTask(long delayNanos) {
@@ -465,9 +475,7 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void unlock() throws KvException, NetException {
-        CallbackFuture<Void> f = new CallbackFuture<>();
-        unlock(f, false);
-        getFuture(f);
+        new Op(Op.OP_TYPE_UNLOCK, 0, 0).executeSync();
     }
 
     @Override
@@ -477,30 +485,19 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void unlock(FutureCallback<Void> callback, boolean force) {
-        Op op = new Op(Op.OP_TYPE_UNLOCK, 0, 0, callback, false);
-        opLock.lock();
-        try {
-            if (state == STATE_CLOSED) {
-                throw new IllegalStateException("lock is closed");
-            }
-            if (state == STATE_NOT_LOCKED) {
-                log.warn("unlock called on a lock that is not locked, key: {}", key);
-                if (force) {
-                    unlock0(op);
-                } else {
-                    op.markFinishInLock(null, null);
-                }
-            } else {
-                unlock0(op);
-            }
-        } catch (Throwable e) {
-            op.markFinishInLock(null, e);
-        } finally {
-            opLock.unlock();
-        }
+        Op op = new Op(Op.OP_TYPE_UNLOCK, 0, 0);
+        op.force = force;
+        op.executeAsync(callback);
     }
 
     private void unlock0(Op op) {
+        if (state == STATE_NOT_LOCKED) {
+            log.warn("unlock called on a lock that is not locked, key: {}", key);
+            if (!op.force) {
+                op.markFinishInLock(null, null);
+                return;
+            }
+        }
         Op oldOp = currentOp;
 
         // mark current op as finished, so the unlock operation can be called safely after tryLock
@@ -517,11 +514,12 @@ public class DistributedLockImpl implements DistributedLock {
 
         cancelExpireTask();
 
-        KvReq req = new KvReq(groupId, key.getData(), null);
-        EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req);
-        packet.acquirePermitNoWait = true;
+        sendUnlock(op);
+    }
 
-        sendRpc(packet, op);
+    private void sendUnlock(Op op) {
+        KvReq req = new KvReq(groupId, key.getData(), null);
+        sendRpc(new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req), op);
     }
 
     private void cancelExpireTask() {
@@ -534,29 +532,17 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void updateLease(long newLeaseMillis) {
-        CallbackFuture<Void> f = new CallbackFuture<>();
-        updateLease(newLeaseMillis, f);
-        getFuture(f);
+        checkLeaseMillis(newLeaseMillis);
+        new Op(Op.OP_TYPE_RENEW, newLeaseMillis, 0).executeSync();
     }
 
     @Override
     public void updateLease(long leaseMillis, FutureCallback<Void> callback) {
         checkLeaseMillis(leaseMillis);
-        Op op = new Op(Op.OP_TYPE_RENEW, leaseMillis, 0, callback, false);
-        opLock.lock();
-        try {
-            updateLease0(leaseMillis, op);
-        } catch (Throwable e) {
-            op.markFinishInLock(null, e);
-        } finally {
-            opLock.unlock();
-        }
+        new Op(Op.OP_TYPE_RENEW, leaseMillis, 0).executeAsync(callback);
     }
 
-    private void updateLease0(long newLeaseMillis, Op op) {
-        if (state == STATE_CLOSED) {
-            throw new IllegalStateException("lock is closed");
-        }
+    private void updateLease0(Op op) {
         if (state != STATE_LOCKED) {
             throw new IllegalStateException("not locked by current client");
         }
@@ -572,11 +558,10 @@ public class DistributedLockImpl implements DistributedLock {
 
         op.taskOpId = ++opId;
 
-        KvReq req = new KvReq(groupId, key.getData(), null, newLeaseMillis);
+        KvReq req = new KvReq(groupId, key.getData(), null, op.leaseMillis);
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_UPDATE_LOCK_LEASE, req);
-        packet.acquirePermitNoWait = true;
 
-        newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(newLeaseMillis);
+        newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
         sendRpc(packet, op);
     }
 
@@ -619,10 +604,7 @@ public class DistributedLockImpl implements DistributedLock {
             cancelExpireTask();
 
             if (needSendUnlock) {
-                KvReq req = new KvReq(groupId, key.getData(), null);
-                EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req);
-                packet.acquirePermitNoWait = true;
-                sendRpc(packet, null);
+                sendUnlock(null);
             }
         } catch (Exception e) {
             log.error("lock close error", e);

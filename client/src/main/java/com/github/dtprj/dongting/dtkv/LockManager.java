@@ -21,6 +21,7 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.internal.GroupInfoManagerEx;
 
 import java.util.HashMap;
 import java.util.concurrent.Future;
@@ -38,12 +39,14 @@ public class LockManager {
 
     final KvClient kvClient;
     final RaftClient raftClient;
+    final GroupInfoManagerEx groupInfoManager;
 
     private int nextLockId = 1;
 
     protected LockManager(KvClient kvClient) {
         this.kvClient = kvClient;
         this.raftClient = kvClient.getRaftClient();
+        this.groupInfoManager = (GroupInfoManagerEx) raftClient.getGroupInfoManager();
     }
 
     private static class LockHolder {
@@ -57,7 +60,7 @@ public class LockManager {
     }
 
     DistributedLock createLock(int groupId, byte[] key, Runnable expireListener) {
-        if (raftClient.getGroupInfoManager().getGroup(groupId) == null) {
+        if (groupInfoManager.getGroup(groupId) == null) {
             throw new RaftException("group not found: " + groupId);
         }
 
@@ -80,7 +83,7 @@ public class LockManager {
     }
 
     AutoRenewalLock createAutoRenewLock(int groupId, byte[] key, long leaseMillis, AutoRenewalLockListener listener) {
-        if (raftClient.getGroupInfoManager().getGroup(groupId) == null) {
+        if (groupInfoManager.getGroup(groupId) == null) {
             throw new RaftException("group not found: " + groupId);
         }
 

@@ -42,4 +42,7 @@ public interface GroupInfoManagerEx extends GroupInfoManager {
 
     <T> void sendControlRequest(RaftNode node, WritePacket request, DecoderCallbackCreator<T> decoder,
                                DtTime timeout, RpcCallback<T> callback);
+
+    <T> void sendControlRequestToLeader(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
+                                       DtTime timeout, RpcCallback<T> callback);
 }

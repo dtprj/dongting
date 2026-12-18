@@ -694,8 +694,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param groupId        the raft group id
      * @param key            not null or empty, use '.' as path separator
      * @param expireListener The listener which will be called when the lock expires (unlock will not be called).
-     *                       It will execute in bizExecutor of NioClient by default. It's recommended to do
-     *                       non-blocking operations in the listener, because it may block the next callbacks.
+     *                       It runs serially with the lock's async callbacks on the client biz executor.
      * @return the DistributedLock instance
      * @throws IllegalStateException if an DistributedLock or AutoRenewLock instance exists with the same key
      */

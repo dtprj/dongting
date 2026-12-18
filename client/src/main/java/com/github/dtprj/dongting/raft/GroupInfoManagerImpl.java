@@ -56,7 +56,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
 
     private final RaftClient client;
     private final NioClient nioClient;
-    // Watch callers may hold their lock. Never call them synchronously under this lock.
+    // Watch and lock callers may hold their locks. Never call them synchronously under this lock.
     private final ReentrantLock lock;
     private final ConcurrentHashMap<Integer, GroupInfo> groups = new ConcurrentHashMap<>();
 
@@ -82,6 +82,13 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         // Business requests waiting for the control RPC may already hold all permits.
         request.skipPermit = true;
         nioClient.sendRequest(node.peer, request, decoder, timeout, callback);
+    }
+
+    @Override
+    public <T> void sendControlRequestToLeader(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
+                                               DtTime timeout, RpcCallback<T> callback) {
+        request.skipPermit = true;
+        client.sendRequest(groupId, request, decoder, timeout, callback, false);
     }
 
     @Override

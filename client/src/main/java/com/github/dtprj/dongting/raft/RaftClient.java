@@ -266,9 +266,8 @@ public class RaftClient extends AbstractLifeCircle {
      * If receive NOT_RAFT_LEADER and with new leader info in extra, redirect the request to new leader.
      */
     public <T> ReadPacket<T> sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
-        checkStatus();
         RpcFuture<T> f = new RpcFuture<>();
-        new RaftRequest<>(request, decoder, timeout, f, false).start(groupId);
+        sendRequest(groupId, request, decoder, timeout, f, false);
         return waitFuture(f, timeout, false);
     }
 
@@ -302,8 +301,13 @@ public class RaftClient extends AbstractLifeCircle {
      */
     public <T> void sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
                                 DtTime timeout, RpcCallback<T> callback) {
+        sendRequest(groupId, request, decoder, timeout, callback, config.useBizExecutor);
+    }
+
+    <T> void sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
+                         DtTime timeout, RpcCallback<T> callback, boolean callbackInBiz) {
         checkStatus();
-        new RaftRequest<>(request, decoder, timeout, callback, config.useBizExecutor).start(groupId);
+        new RaftRequest<>(request, decoder, timeout, callback, callbackInBiz).start(groupId);
     }
 
     /** Read from a replica, which may return stale data. */
@@ -327,10 +331,9 @@ public class RaftClient extends AbstractLifeCircle {
      * For internal use only. Always dispatches the callback via {@link #executeInBizExecutor(Runnable)},
      * regardless of {@link RaftClientConfig#useBizExecutor}.
      */
-    public <T> void sendRequestWithBizCallback(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
-                                               DtTime timeout, RpcCallback<T> callback) {
-        checkStatus();
-        new RaftRequest<>(request, decoder, timeout, callback, true).start(groupId);
+    protected <T> void sendRequestWithBizCallback(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
+                                                  DtTime timeout, RpcCallback<T> callback) {
+        sendRequest(groupId, request, decoder, timeout, callback, true);
     }
 
     protected <T> void sendRpcToPeer(Peer peer, WritePacket request, DecoderCallbackCreator<T> decoder,

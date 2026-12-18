@@ -25,6 +25,9 @@ import com.github.dtprj.dongting.net.NetException;
  * Unlike local lock, the distributed lock has lease time, the lock's ownership will be lost after the lease time.
  * Use isHeldByCurrentClient() method to check whether the current client is the owner of the lock.
  * If specified expire listener when create the lock in KvClient, it will be called when the lease expires.
+ * <p>
+ * Async callbacks and the expire listener run serially on the client biz executor for each lock.
+ * Synchronous operations do not wait for these callbacks.
  *
  * @author huangli
  */
@@ -55,7 +58,7 @@ public interface DistributedLock {
 
     /**
      * Asynchronously to acquire the lock, wait up to waitLockTimeoutMillis if the lock is held by others.
-     * However, the caller thread will not be blocked, the callback will be called within waitLockTimeoutMillis.
+     * The timeout limits the wait for the lock, not callback delivery.
      *
      * <p>
      * NOTICE: not forget check the return value in the callback, if false, means acquire lock failed.
@@ -67,9 +70,7 @@ public interface DistributedLock {
      *                              leaseMillis. If 0, return false immediately if the server tells the lock is held
      *                              by others. If positive, wait up to waitLockTimeoutMillis to acquire the lock,
      *                              complete the callback with false if timeout.
-     * @param callback              the async callback, by default it will execute in bizExecutor of NioClient.
-     *                              It's recommended to do non-blocking operations in the listener, because it may
-     *                              block the next callbacks.
+     * @param callback              the async callback
      */
     void tryLock(long leaseMillis, long waitLockTimeoutMillis, FutureCallback<Boolean> callback);
 
@@ -86,18 +87,14 @@ public interface DistributedLock {
     /**
      * Asynchronously to release the lock, if the client is not the owner of the lock, do nothing and invoke the callback.
      *
-     * @param callback the async callback, by default it will execute in bizExecutor of NioClient.
-     *                 It's recommended to do non-blocking operations in the listener, because it may
-     *                 block the next callbacks.
+     * @param callback the async callback
      */
     void unlock(FutureCallback<Void> callback);
 
     /**
      * Asynchronously to release the lock, if the client is not the owner of the lock, do nothing and invoke the callback.
      *
-     * @param callback the async callback, by default it will execute in bizExecutor of NioClient.
-     *                 It's recommended to do non-blocking operations in the listener, because it may
-     *                 block the next callbacks.
+     * @param callback the async callback
      * @param force Force send rpc to server (the server is idempotent) to ensure the unlock operation.
      *              If the force is false, local client think it does not hold the lock, the rpc request is not send
      *              (the server status is not same with client because of time measure).
@@ -121,9 +118,7 @@ public interface DistributedLock {
      * Asynchronously to update the lease time of the lock.
      * @param newLeaseMillis the new lease time, should be positive, the lease time starts when this
      *                       method invoked, that is, measured from the client side, not the server side
-     * @param callback the async callback, by default it will execute in bizExecutor of NioClient.
-     *                 It's recommended to do non-blocking operations in the listener, because it may
-     *                 block the next callbacks.
+     * @param callback the async callback
      */
     void updateLease(long newLeaseMillis, FutureCallback<Void> callback);
 

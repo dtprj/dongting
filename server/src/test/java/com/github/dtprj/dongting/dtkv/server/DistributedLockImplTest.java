@@ -15,8 +15,11 @@
  */
 package com.github.dtprj.dongting.dtkv.server;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NioClient;
+import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -58,24 +61,40 @@ class DistributedLockImplTest extends ServerClientLockTest {
     // ========== P0: Basic lock/unlock operations ==========
 
     @Test
-    public void testSingleClientLockUnlock() {
+    public void testLockOperationsInBizCallback() throws Exception {
+        NioClient nio = client1.getRaftClient().getNioClient();
+        Thread biz = nio.getBizExecutor().submit(Thread::currentThread).get(tick(1000), TimeUnit.MILLISECONDS);
         DistributedLock lock = client1.createLock(groupId, "test-lock-1".getBytes());
+        PbIntWritePacket held = new PbIntWritePacket(groupId);
+        assertTrue(nio.acquirePermit(held, client1.getRaftClient().createDefaultTimeout()));
         try {
-            // acquire lock
-            boolean acquired = lock.tryLock(60000, 0);
-            assertTrue(acquired, "should acquire lock successfully");
-            assertTrue(lock.isHeldByCurrentClient(), "should hold the lock");
+            CallbackFuture<Boolean> first = new CallbackFuture<>();
+            CallbackFuture<Void> renewed = new CallbackFuture<>();
+            CompletableFuture<Void> done = first.thenAccept(acquired -> {
+                assertSame(biz, Thread.currentThread());
+                assertTrue(acquired);
+                assertTrue(lock.isHeldByCurrentClient());
+                lock.unlock();
+                assertFalse(lock.isHeldByCurrentClient());
+                assertEquals(0, lock.getLeaseRestMillis());
 
-            long restMillis = lock.getLeaseRestMillis();
-            assertTrue(restMillis > 59000 && restMillis <= 60000,
-                    "lease rest time should be close to 60000ms, actual: " + restMillis);
+                assertTrue(lock.tryLock(60000, 0));
+                assertTrue(lock.getLeaseRestMillis() > 59000);
+                lock.updateLease(15000);
+                long rest = lock.getLeaseRestMillis();
+                assertTrue(rest > 14000 && rest <= 15000);
 
-            // unlock
-            lock.unlock();
-            assertFalse(lock.isHeldByCurrentClient(), "should not hold the lock after unlock");
-            assertEquals(0, lock.getLeaseRestMillis(), "lease rest time should be 0 after unlock");
+                // The new lease takes effect before this callback returns, but its callback must wait.
+                lock.updateLease(30000, renewed);
+                WaitUtil.waitUtil(() -> lock.getLeaseRestMillis() > 15000, tick(500));
+                assertFalse(renewed.isDone());
+            });
+            lock.tryLock(60000, 0, first);
+            done.get(tick(1000), TimeUnit.MILLISECONDS);
+            renewed.get(tick(1000), TimeUnit.MILLISECONDS);
         } finally {
             lock.close();
+            nio.releasePermit(held);
         }
     }
 
@@ -291,25 +310,6 @@ class DistributedLockImplTest extends ServerClientLockTest {
     // ========== P1: Lease management ==========
 
     @Test
-    public void testUpdateLeaseSuccess() {
-        DistributedLock lock = client1.createLock(groupId, "test-lock-12".getBytes());
-        try {
-            // acquire lock with 10s lease
-            assertTrue(lock.tryLock(1000, 0));
-
-            // update lease to 15s
-            lock.updateLease(15000);
-
-            // check remaining time
-            long restMillis = lock.getLeaseRestMillis();
-            assertTrue(restMillis > 14000 && restMillis <= 15000,
-                    "lease rest time should be close to 15000ms after update, actual: " + restMillis);
-        } finally {
-            lock.close();
-        }
-    }
-
-    @Test
     public void testUpdateLeaseWithoutHolding() {
         DistributedLock lock = client1.createLock(groupId, "test-lock-13".getBytes());
         try {
@@ -365,27 +365,6 @@ class DistributedLockImplTest extends ServerClientLockTest {
     // ========== P1: Async operations ==========
 
     @Test
-    public void testAsyncTryLockSuccess() throws Exception {
-        DistributedLock lock = client1.createLock(groupId, "test-lock-16".getBytes());
-        try {
-            CompletableFuture<Boolean> future = new CompletableFuture<>();
-            lock.tryLock(60000, 0, (result, ex) -> {
-                if (ex != null) {
-                    future.completeExceptionally(ex);
-                } else {
-                    future.complete(result);
-                }
-            });
-
-            Boolean acquired = future.get(tick(5000), TimeUnit.MILLISECONDS);
-            assertTrue(acquired, "async tryLock should succeed");
-            assertTrue(lock.isHeldByCurrentClient());
-        } finally {
-            lock.close();
-        }
-    }
-
-    @Test
     public void testAsyncTryLockFail() throws Exception {
         DistributedLock lock1 = client1.createLock(groupId, "test-lock-17".getBytes());
         DistributedLock lock2 = client2.createLock(groupId, "test-lock-17".getBytes());
@@ -394,16 +373,9 @@ class DistributedLockImplTest extends ServerClientLockTest {
             assertTrue(lock1.tryLock(60000, 0));
 
             // client2 tries asynchronously
-            CompletableFuture<Boolean> future = new CompletableFuture<>();
-            lock2.tryLock(60000, 0, (result, ex) -> {
-                if (ex != null) {
-                    future.completeExceptionally(ex);
-                } else {
-                    future.complete(result);
-                }
-            });
-
-            Boolean acquired = future.get(500, TimeUnit.MILLISECONDS);
+            CallbackFuture<Boolean> future = new CallbackFuture<>();
+            lock2.tryLock(60000, 0, future);
+            Boolean acquired = future.get(tick(500), TimeUnit.MILLISECONDS);
             assertFalse(acquired, "async tryLock should fail when lock is held");
             assertFalse(lock2.isHeldByCurrentClient());
         } finally {
@@ -420,43 +392,10 @@ class DistributedLockImplTest extends ServerClientLockTest {
             assertTrue(lock.tryLock(60000, 0));
 
             // async unlock
-            CompletableFuture<Void> future = new CompletableFuture<>();
-            lock.unlock((result, ex) -> {
-                if (ex != null) {
-                    future.completeExceptionally(ex);
-                } else {
-                    future.complete(null);
-                }
-            });
-
-            future.get(tick(5000), TimeUnit.MILLISECONDS);
+            CallbackFuture<Void> future = new CallbackFuture<>();
+            lock.unlock(future);
+            future.get(tick(500), TimeUnit.MILLISECONDS);
             assertFalse(lock.isHeldByCurrentClient(), "should not hold lock after async unlock");
-        } finally {
-            lock.close();
-        }
-    }
-
-    @Test
-    public void testAsyncUpdateLease() throws Exception {
-        DistributedLock lock = client1.createLock(groupId, "test-lock-19".getBytes());
-        try {
-            // acquire lock
-            assertTrue(lock.tryLock(10000, 0));
-
-            // async update lease
-            CompletableFuture<Void> future = new CompletableFuture<>();
-            lock.updateLease(20000, (result, ex) -> {
-                if (ex != null) {
-                    future.completeExceptionally(ex);
-                } else {
-                    future.complete(null);
-                }
-            });
-
-            future.get(500, TimeUnit.MILLISECONDS);
-            long restMillis = lock.getLeaseRestMillis();
-            assertTrue(restMillis > 19000 && restMillis <= 20000,
-                    "lease should be updated, actual rest: " + restMillis);
         } finally {
             lock.close();
         }

@@ -71,9 +71,12 @@ public class ServerClientLockTest {
     protected static void setupServerClient() throws Exception {
         server = new Server();
         server.startServers();
-        client1 = createClient();
-        client2 = createClient();
-        client3 = createClient();
+        NioClientConfig config = new NioClientConfig();
+        config.bizThreads = 1;
+        config.maxOutRequests = 1;
+        client1 = createClient(config);
+        client2 = createClient(new NioClientConfig());
+        client3 = createClient(new NioClientConfig());
     }
 
     protected static class Client extends KvClient {
@@ -145,11 +148,11 @@ public class ServerClientLockTest {
         }
     }
 
-    private static Client createClient() {
+    private static Client createClient(NioClientConfig nioConfig) {
         KvClientConfig c = new KvClientConfig();
         // 2nd backoff must exceed the lease left at the 2nd failure (~lease/2-tick(5)), else its retry renews the lease
         c.autoRenewalRetryMillis = new long[]{tick(5), tick(50)};
-        Client client = new Client(c, new RaftClientConfig(), new NioClientConfig());
+        Client client = new Client(c, new RaftClientConfig(), nioConfig);
         client.start();
         client.getRaftClient().clientAddNode(serviceServersStr);
         client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
