@@ -135,7 +135,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
 
         private long raftIndex;
 
-        private WatchEvent event;
+        private WatchNotify pendingNotify;
         private KeyWatch next;
 
         private KeyWatch(ByteArray key, GroupWatches gw) {
@@ -561,7 +561,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 }
                 KeyWatch toRemove = current;
                 current = current.next;
-                toRemove.event = null;
+                toRemove.pendingNotify = null;
                 toRemove.next = null; // Clean up reference
             } else {
                 prev = current;
@@ -691,54 +691,57 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     protected WritePacket processNotify(WatchNotifyReq req) {
         lock.lock();
         try {
-            GroupWatches watch = watches.get(req.groupId);
-            if (watch == null || groupInfoManager.getGroup(req.groupId) == null) {
-                if (watch == null) {
-                    log.warn("watch group not found, groupId={}, serverNodeId={}", req.groupId, req.nodeId);
-                } else {
-                    log.warn("group removed, groupId={}, serverNodeId={}", req.groupId, req.nodeId);
-                    removeGroupWatches(watch);
-                }
-                EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS);
-                p.bizCode = KvCodes.REMOVE_ALL_WATCH;
-                return p;
-            }
-            if (req.notifyList == null || req.notifyList.isEmpty()) {
+            GroupWatches gw = watches.get(req.groupId);
+            if (gw == null) {
+                log.warn("watch group not found, groupId={}, serverNodeId={}", req.groupId, req.nodeId);
+            } else if (groupInfoManager.getGroup(gw.groupId) == null) {
+                log.warn("group removed, groupId={}, serverNodeId={}", req.groupId, req.nodeId);
+                removeGroupWatches(gw);
+            } else if (req.notifyList == null || req.notifyList.isEmpty()) {
                 return new EmptyBodyRespPacket(CmdCodes.SUCCESS);
-            }
-            // accept events first, then remove all watches on the old server (e.g. after server switch)
-            RaftNode server = watch.server;
-            boolean fromOldServer = server != null && server.nodeId != req.nodeId;
-            int[] results = new int[req.notifyList.size()];
-            int i = 0;
-            for (WatchNotify n : req.notifyList) {
-                ByteArray k = new ByteArray(n.key);
-                KeyWatch w = watch.watches.get(k);
-                if (w == null || w.needRemove || w.gw.removedFromMap) {
-                    results[i] = KvCodes.REMOVE_WATCH;
-                } else {
-                    if (w.raftIndex < n.raftIndex) {
-                        w.raftIndex = n.raftIndex;
-                        WatchEvent e = new WatchEvent(watch.groupId, n.raftIndex, n.state, n.key, n.value);
-                        addOrUpdateToNotifyQueue(w, e);
-                    }
-                    results[i] = KvCodes.SUCCESS;
-                }
-                i++;
-            }
-            fireListenerEventInLock();
-            if (fromOldServer) {
+            } else if (gw.server != null && gw.server.nodeId != req.nodeId) {
+                // An old server may still have a newer value. Accept it before unsubscribing.
+                enqueueNotificationsInLock(gw, req.notifyList, null);
                 log.info("notify from old server, remove all watches on it, groupId={}, fromNodeId={}, currentServerNodeId={}",
-                        req.groupId, req.nodeId, server.nodeId);
-                EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS);
-                p.bizCode = KvCodes.REMOVE_ALL_WATCH;
-                return p;
+                        req.groupId, req.nodeId, gw.server.nodeId);
+            } else {
+                int[] results = new int[req.notifyList.size()];
+                enqueueNotificationsInLock(gw, req.notifyList, results);
+                return new EncodableBodyWritePacket(new WatchNotifyResp(results));
             }
-            WatchNotifyResp resp = new WatchNotifyResp(results);
-            return new EncodableBodyWritePacket(resp);
         } finally {
             lock.unlock();
         }
+        EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS);
+        p.bizCode = KvCodes.REMOVE_ALL_WATCH;
+        return p;
+    }
+
+    private void enqueueNotificationsInLock(GroupWatches gw, List<WatchNotify> list, int[] results) {
+        for (int i = 0, size = list.size(); i < size; i++) {
+            WatchNotify n = list.get(i);
+            KeyWatch w = gw.watches.get(new ByteArray(n.key));
+            if (w == null || w.needRemove) {
+                if (results != null) {
+                    results[i] = KvCodes.REMOVE_WATCH;
+                }
+                continue;
+            }
+            if (w.raftIndex >= n.raftIndex) {
+                continue;
+            }
+            w.raftIndex = n.raftIndex;
+            if (w.pendingNotify == null) {
+                if (notifyQueueTail == null) {
+                    notifyQueueHead = w;
+                } else {
+                    notifyQueueTail.next = w;
+                }
+                notifyQueueTail = w;
+            }
+            w.pendingNotify = n;
+        }
+        fireListenerEventInLock();
     }
 
     private void fireListenerEventInLock() {
@@ -778,21 +781,6 @@ public class WatchManager implements ChannelListener, ServerEventListener {
         }
     }
 
-    private void addOrUpdateToNotifyQueue(KeyWatch w, WatchEvent e) {
-        if (w.event != null) {
-            w.event = e;
-            return;
-        }
-        w.event = e;
-        w.next = null;
-        if (notifyQueueHead == null) {
-            notifyQueueHead = w;
-        } else {
-            notifyQueueTail.next = w;
-        }
-        notifyQueueTail = w;
-    }
-
     /**
      * manually take an event from notify queue.
      */
@@ -806,27 +794,20 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     private WatchEvent takeEventInLock() {
-        KeyWatch w = notifyQueueHead;
-        while (w != null && (w.event == null || w.gw.removedFromMap || w.needRemove
-                || w.gw.watches.get(w.key) != w || groupInfoManager.getGroup(w.gw.groupId) == null)) {
-            KeyWatch next = w.next;
-            w.event = null;
+        while (notifyQueueHead != null) {
+            KeyWatch w = notifyQueueHead;
+            notifyQueueHead = w.next;
+            if (notifyQueueHead == null) {
+                notifyQueueTail = null;
+            }
             w.next = null;
-            w = next;
+            WatchNotify n = w.pendingNotify;
+            w.pendingNotify = null;
+            if (!w.needRemove && w.gw.watches.get(w.key) == w && groupInfoManager.getGroup(w.gw.groupId) != null) {
+                return new WatchEvent(w.gw.groupId, n.raftIndex, n.state, n.key, n.value);
+            }
         }
-        if (w == null) {
-            notifyQueueHead = null;
-            notifyQueueTail = null;
-            return null;
-        }
-        notifyQueueHead = w.next;
-        w.next = null;
-        if (notifyQueueHead == null) {
-            notifyQueueTail = null;
-        }
-        WatchEvent e = w.event;
-        w.event = null;
-        return e;
+        return null;
     }
 
     /**

@@ -879,6 +879,7 @@ public class ServerWatchManagerTest {
     private ReadPacket<WatchNotifyRespCallback> createRpcResult(int... results) {
         WatchNotifyRespCallback resp = new WatchNotifyRespCallback(results.length);
         System.arraycopy(results, 0, resp.results, 0, results.length);
+        resp.resultCount = results.length;
         ReadPacket<WatchNotifyRespCallback> r = new ReadPacket<>();
         r.setBody(resp);
         return r;

@@ -18,7 +18,6 @@ package com.github.dtprj.dongting.dtkv.server;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.ParseUtil;
 import com.github.dtprj.dongting.codec.PbCallback;
-import com.github.dtprj.dongting.codec.PbException;
 import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.Pair;
@@ -421,9 +420,10 @@ abstract class ServerWatchManager {
                 retryByChannel(ci, watches);
             } else if (result.bizCode == KvCodes.SUCCESS) {
                 WatchNotifyRespCallback callback = result.getBody();
-                if (callback.results.length != watches.size()) {
+                // Only SUCCESS carries one result per watch. REMOVE_ALL_WATCH has an empty body.
+                if (callback.resultCount != watches.size()) {
                     log.error("response results size not match, expect {}, but got {}",
-                            watches.size(), callback.results.length);
+                            watches.size(), callback.resultCount);
                     removeByChannel(ci.channel);
                     return;
                 }
@@ -755,7 +755,7 @@ final class WatchNotifyRespCallback implements PbCallback<WatchNotifyRespCallbac
     private static final int IDX_RESULTS = 1;
 
     final int[] results;
-    private int nextWriteIndex;
+    int resultCount;
 
     WatchNotifyRespCallback(int size) {
         this.results = new int[size];
@@ -763,18 +763,14 @@ final class WatchNotifyRespCallback implements PbCallback<WatchNotifyRespCallbac
 
     @Override
     public WatchNotifyRespCallback getResult(DecodeContext context) {
-        ParseUtil.checkCountMatch(results.length, nextWriteIndex, "results");
         return this;
     }
 
     @Override
     public void readVarNumber(DecodeContext context, int index, long value) {
         if (index == IDX_RESULTS) {
-            if (nextWriteIndex >= results.length) {
-                throw new PbException("response results size exceed " + results.length);
-            }
-            results[nextWriteIndex] = (int) value;
-            nextWriteIndex++;
+            ParseUtil.checkIndexInArray(resultCount, results.length, "results");
+            results[resultCount++] = (int) value;
         }
     }
 }

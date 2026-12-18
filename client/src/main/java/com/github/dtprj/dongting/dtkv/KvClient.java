@@ -15,6 +15,8 @@
  */
 package com.github.dtprj.dongting.dtkv;
 
+import com.github.dtprj.dongting.codec.DecodeContext;
+import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
 import com.github.dtprj.dongting.common.DtTime;
@@ -22,19 +24,24 @@ import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
+import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.Commands;
+import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
+import com.github.dtprj.dongting.net.PacketType;
 import com.github.dtprj.dongting.net.ReadPacket;
+import com.github.dtprj.dongting.net.ReqContext;
+import com.github.dtprj.dongting.net.ReqProcessor;
+import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Executor;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -78,12 +85,9 @@ public class KvClient extends AbstractLifeCircle {
         this.ownRaftClient = ownRaftClient;
         this.watchManager = createClientWatchManager();
         this.lockManager = createLockManager();
-        Executor pushExecutor = raftClient::executeInBizExecutor;
         NioClient nioClient = raftClient.getNioClient();
-        KvClientProcessor clientProcessor = new KvClientProcessor(watchManager, lockManager,
-                () -> getStatus() >= STATUS_PREPARE_STOP);
-        nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, clientProcessor, pushExecutor);
-        nioClient.register(Commands.DTKV_LOCK_PUSH, clientProcessor, pushExecutor);
+        nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, new WatchNotifyProcessor(), null);
+        nioClient.register(Commands.DTKV_LOCK_PUSH, new LockPushProcessor(), raftClient::executeInBizExecutor);
         watchManager.registerListeners();
     }
 
@@ -752,5 +756,39 @@ public class KvClient extends AbstractLifeCircle {
 
     public WatchManager getWatchManager() {
         return watchManager;
+    }
+
+    private class WatchNotifyProcessor extends ReqProcessor<WatchNotifyReq> {
+        @Override
+        public DecoderCallback<WatchNotifyReq> createDecoderCallback(int command, DecodeContext context) {
+            return context.toDecoderCallback(new WatchNotifyReq.Callback());
+        }
+
+        @Override
+        public WritePacket process(ReadPacket<WatchNotifyReq> packet, ReqContext reqContext) {
+            if (status >= STATUS_PREPARE_STOP) {
+                return packet.packetType == PacketType.TYPE_ONE_WAY ? null : new EmptyBodyRespPacket(CmdCodes.STOPPING);
+            }
+            return watchManager.processNotify(packet.getBody());
+        }
+    }
+
+    private class LockPushProcessor extends ReqProcessor<KvReq> {
+        @Override
+        public DecoderCallback<KvReq> createDecoderCallback(int command, DecodeContext context) {
+            return context.toDecoderCallback(new KvReq.KvReqCallback());
+        }
+
+        @Override
+        public WritePacket process(ReadPacket<KvReq> packet, ReqContext reqContext) {
+            if (status >= STATUS_PREPARE_STOP) {
+                return packet.packetType == PacketType.TYPE_ONE_WAY ? null : new EmptyBodyRespPacket(CmdCodes.STOPPING);
+            }
+            KvReq req = packet.getBody();
+            lockManager.processLockPush(req.groupId, req, packet.bizCode);
+            // currently, lock push is always one-way,
+            // but we keep the code in case it changes in the future
+            return packet.packetType == PacketType.TYPE_ONE_WAY ? null : new EmptyBodyRespPacket(CmdCodes.SUCCESS);
+        }
     }
 }

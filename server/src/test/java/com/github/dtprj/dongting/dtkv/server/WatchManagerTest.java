@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.dtkv.server;
 
+import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvClientConfig;
@@ -114,27 +115,9 @@ public class WatchManagerTest implements KvListener {
             waitStart(s1);
             waitStart(s2);
             waitStart(s3);
-            ServerInfo leader = waitLeaderElectAndGetLeaderId(groupId, s1, s2, s3);
             WatchManagerTest.groupId = groupId;
             // add first item and make raft index in statemachine greater than 0
-            KvReq req = new KvReq(groupId, "aaa".getBytes(), "bbb".getBytes());
-            CompletableFuture<Long> f = new CompletableFuture<>();
-            RaftCallback c = new RaftCallback() {
-                @Override
-                public void success(long raftIndex, Object result) {
-                    f.complete(raftIndex);
-                }
-
-                @Override
-                public void fail(Throwable ex) {
-                    f.completeExceptionally(ex);
-                }
-            };
-            RaftReqData rd = RaftReqData.build(LogHeader.TYPE_NORMAL, DtKV.BIZ_TYPE_PUT, req);
-            RaftInput i = RaftInput.create(rd, null, req,
-                    new DtTime(3, TimeUnit.SECONDS), false, c);
-            leader.raftServer.getRaftGroup(groupId).submitLinearTask(i);
-            long firstIndex = f.get();
+            long firstIndex = put("aaa", "bbb");
             // wait every server has applied the first item
             waitFirstItemApplied(s1, firstIndex);
             waitFirstItemApplied(s2, firstIndex);
@@ -157,7 +140,8 @@ public class WatchManagerTest implements KvListener {
             config.watchDispatchIntervalMillis = 1;
         }
 
-        private long put(int leaderId, String key, String value) throws Exception {
+        private long put(String key, String value) throws Exception {
+            ServerInfo leader = waitLeaderElectAndGetLeaderId(groupId, s1, s2, s3);
             KvReq req = new KvReq(WatchManagerTest.groupId, key.getBytes(), value.getBytes());
             CompletableFuture<Long> f = new CompletableFuture<>();
             RaftCallback c = new RaftCallback() {
@@ -173,9 +157,23 @@ public class WatchManagerTest implements KvListener {
             };
             RaftReqData rd = RaftReqData.build(LogHeader.TYPE_NORMAL, DtKV.BIZ_TYPE_PUT, req);
             RaftInput i = RaftInput.create(rd, null, req, new DtTime(3, TimeUnit.SECONDS), false, c);
-            ServerInfo si = leaderId == 1 ? s1 : leaderId == 2 ? s2 : s3;
-            si.raftServer.getRaftGroup(WatchManagerTest.groupId).submitLinearTask(i);
+            leader.group.submitLinearTask(i);
             return f.get(5, TimeUnit.SECONDS);
+        }
+
+        private void waitWatchIndex(int nodeId, String key, long expected) {
+            ServerInfo si = nodeId == 1 ? s1 : nodeId == 2 ? s2 : s3;
+            DtKV kv = (DtKV) si.gc.stateMachine;
+            ByteArray k = new ByteArray(key.getBytes());
+            WaitUtil.waitUtil(expected, () -> {
+                for (ChannelInfo ci : kv.watchManager.channelInfoMap.values()) {
+                    ChannelWatch w = ci.watches.get(k);
+                    if (w != null) {
+                        return w.notifiedIndex;
+                    }
+                }
+                return -1L;
+            }, kv.dtkvExecutor::submitTaskInAnyThread);
         }
     }
 
@@ -543,9 +541,7 @@ public class WatchManagerTest implements KvListener {
         waitEventAndSwitch(switched,
                 new RaftServerEventPush(0, switched.nodeId, RaftServerEventPush.EVENT_SERVER_STOP));
 
-        WaitUtil.waitUtil(() -> client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader != null);
-        int leaderId = client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader.nodeId;
-        long idx = server.put(leaderId, key1, "value1");
+        long idx = server.put(key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
 
@@ -574,9 +570,7 @@ public class WatchManagerTest implements KvListener {
         assertNotSame(current, manager.lastSyncNode);
 
         // the removed peer may be the leader, so put via server side linear task
-        WaitUtil.waitUtil(() -> client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader != null);
-        int leaderId = client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader.nodeId;
-        long idx = server.put(leaderId, key1, "value1");
+        long idx = server.put(key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
 
@@ -621,34 +615,49 @@ public class WatchManagerTest implements KvListener {
         client.getRaftClient().getNioClient().connect(other).get(5, TimeUnit.SECONDS);
         WaitUtil.waitUtil(() -> syncRespCount.get() > respBase);
 
-        WaitUtil.waitUtil(() -> client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader != null);
-        int leaderId = client.getRaftClient().getGroupInfoManager().getGroup(groupId).leader.nodeId;
-        long idx = server.put(leaderId, key1, "value1");
+        long idx = server.put(key1, "value1");
         waitForEvents(new PushEvent(idx, key1, "value1"));
     }
 
     @Test
-    public void testHeartbeatWithBusyClient() throws Exception {
+    public void testPushAndHeartbeatWithBusyClient() throws Exception {
         NioClientConfig config = new NioClientConfig();
         config.bizThreads = 1;
         config.maxOutRequests = 1;
+        config.maxInBytes = 1;
         init(2, false, config);
         NioClient nio = raftClient.getNioClient();
         PbIntWritePacket held = new PbIntWritePacket(groupId);
         assertTrue(nio.acquirePermit(held, raftClient.createDefaultTimeout()));
         CompletableFuture<Void> release = new CompletableFuture<>();
         try {
-            raftClient.executeInBizExecutor(release::join);
-            byte[] key = "testHeartbeatWithBusyClient".getBytes();
-            manager.addWatch(groupId, key);
-            // A real heartbeat must report the registration on each server before biz or the permit is released.
+            String key = "testPushAndHeartbeatWithBusyClient";
+            manager.setListener(event -> {
+                events.add(event);
+                release.join();
+            });
+            manager.addWatch(groupId, key.getBytes());
+            waitForEvents(new PushEvent(-1, key, null));
+
+            // Both servers must receive the push responses while the first listener call is blocked.
             WaitUtil.waitUtil(() -> manager.heartbeatNode != null);
             RaftNode first = manager.heartbeatNode;
+            server.waitWatchIndex(first.nodeId, key, server.put(key, "value1"));
             manager.failNextHeartbeat = true;
             WaitUtil.waitUtil(() -> manager.heartbeatNode != first);
+            long index = server.put(key, "value2");
+            server.waitWatchIndex(manager.heartbeatNode.nodeId, key, index);
+            server.waitWatchIndex(first.nodeId, key, -1);
+            assertTrue(events.isEmpty());
+
+            release.complete(null);
+            WaitUtil.waitUtil(() -> !events.isEmpty());
+            WatchEvent event = events.remove();
+            assertEquals(index, event.raftIndex);
+            assertEquals("value2", new String(event.value));
 
             int count = syncRespCount.get();
-            manager.removeWatch(groupId, key);
+            manager.removeWatch(groupId, key.getBytes());
             WaitUtil.waitUtil(() -> syncRespCount.get() > count);
             int heartbeats = manager.heartbeatCount;
             Thread.sleep(Tick.tick(5));
@@ -660,63 +669,6 @@ public class WatchManagerTest implements KvListener {
     }
 
     @Test
-    public void testProcessNotify() {
-        init(1000, false);
-        String key1 = "testProcessNotify_key1";
-        WatchNotifyReq req = new WatchNotifyReq(groupId, 1, List.of(new WatchNotify(
-                1, WatchEvent.STATE_VALUE_EXISTS, key1.getBytes(), "value1".getBytes())));
-        WritePacket p = manager.processNotify(req);
-        assertEquals(CmdCodes.SUCCESS, p.respCode);
-        assertEquals(KvCodes.REMOVE_ALL_WATCH, p.bizCode);
-        assertNull(manager.takeEvent());
-
-        // While the first callback is blocked, both updates must queue as a single event.
-        CompletableFuture<Void> release = new CompletableFuture<>();
-        manager.setListener(event -> {
-            events.add(event);
-            release.orTimeout(Tick.tick(3000), TimeUnit.MILLISECONDS).join();
-        });
-        manager.addWatch(groupId, key1.getBytes());
-        waitForEvents(new PushEvent(-1, key1, null));
-        int serverNodeId = manager.lastSyncNode.nodeId;
-
-        req = new WatchNotifyReq(groupId, serverNodeId, List.of(new WatchNotify(
-                10000, WatchEvent.STATE_VALUE_EXISTS, key1.getBytes(), "value2".getBytes())));
-        p = manager.processNotify(req);
-        assertEquals(CmdCodes.SUCCESS, p.respCode);
-        assertEquals(KvCodes.SUCCESS, p.bizCode);
-        req = new WatchNotifyReq(groupId, serverNodeId, List.of(new WatchNotify(
-                10001, WatchEvent.STATE_VALUE_EXISTS, key1.getBytes(), "value3".getBytes())));
-        p = manager.processNotify(req);
-        assertEquals(CmdCodes.SUCCESS, p.respCode);
-        assertEquals(KvCodes.SUCCESS, p.bizCode);
-
-        assertTrue(events.isEmpty());
-        assertTrue(release.complete(null));
-        WaitUtil.waitUtil(() -> !events.isEmpty());
-        WatchEvent event = events.remove();
-        assertEquals(10001, event.raftIndex);
-        assertEquals(WatchEvent.STATE_VALUE_EXISTS, event.state);
-        assertEquals(key1, new String(event.key));
-        assertEquals("value3", new String(event.value));
-
-        manager.removeListener();
-        manager.removeWatch(groupId, key1.getBytes());
-        long[] raftIndexArr = new long[]{10002};
-        WaitUtil.waitUtil(() -> {
-            WatchNotifyReq r = new WatchNotifyReq(groupId, serverNodeId, List.of(new WatchNotify(
-                    raftIndexArr[0]++, WatchEvent.STATE_VALUE_EXISTS, key1.getBytes(), "valueX".getBytes())));
-            WritePacket wp = manager.processNotify(r);
-            assertEquals(CmdCodes.SUCCESS, wp.respCode);
-            // if removeWatch not sync to server at once (because of busy),
-            // the bizCode will be KvCodes.SUCCESS
-            return wp.bizCode == KvCodes.REMOVE_ALL_WATCH;
-        });
-        event = manager.takeEvent();
-        assertNull(event);
-    }
-
-    @Test
     public void testOldServerPush() {
         init(1000, false);
         String key1 = "testOldServerPush_key1";
@@ -724,7 +676,6 @@ public class WatchManagerTest implements KvListener {
         waitForEventsByUserPull(new PushEvent(-1, key1, null));
         RaftNode current = manager.lastSyncNode;
         assertNotNull(current);
-        // the real push goes through KvClientProcessor, lock in the server nodeId assumption
         assertEquals(current.nodeId, manager.lastNotifyNodeId);
         int oldNodeId = otherServer(current).nodeId;
 
