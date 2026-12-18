@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -64,6 +65,11 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         this.client = client;
         this.nioClient = nioClient;
         this.lock = lock;
+    }
+
+    @Override
+    public Executor getIoExecutor() {
+        return client.ioExecutor;
     }
 
     @Override

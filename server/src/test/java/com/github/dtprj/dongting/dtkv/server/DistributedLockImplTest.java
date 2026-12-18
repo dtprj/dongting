@@ -24,14 +24,14 @@ import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.*;
@@ -135,25 +135,18 @@ class DistributedLockImplTest extends ServerClientLockTest {
     }
 
     @Test
-    public void testTwoClientsCompeteWithTimeout() {
+    public void testTryLockTimeoutInBizThread() throws Exception {
         DistributedLock lock1 = client1.createLock(groupId, "test-lock-4".getBytes());
         DistributedLock lock2 = client2.createLock(groupId, "test-lock-4".getBytes());
         try {
-            // client1 acquires lock
-            assertTrue(lock1.tryLock(60000, 0));
-
-            // client2 waits for lock with timeout
-            long startTime = System.currentTimeMillis();
-            boolean acquired = lock2.tryLock(60000, tick(30));
-            long elapsed = System.currentTimeMillis() - startTime;
-
-            assertFalse(acquired, "client2 should fail to acquire lock after timeout");
-            assertTrue(elapsed >= tick(30));
-            assertTrue(elapsed < tick(60));
-
-            // client1 still holds the lock
-            assertTrue(lock1.isHeldByCurrentClient());
-            assertFalse(lock2.isHeldByCurrentClient());
+            assertTrue(lock2.tryLock(60000, 0));
+            long start = System.nanoTime();
+            Future<Boolean> acquired = client1.getRaftClient().getNioClient().getBizExecutor()
+                    .submit(() -> lock1.tryLock(60000, tick(30)));
+            assertFalse(acquired.get(tick(500), TimeUnit.MILLISECONDS));
+            assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(tick(30)));
+            assertFalse(lock1.isHeldByCurrentClient());
+            assertTrue(lock2.isHeldByCurrentClient());
         } finally {
             lock1.close();
             lock2.close();
@@ -161,47 +154,28 @@ class DistributedLockImplTest extends ServerClientLockTest {
     }
 
     @Test
-    public void testLockReleaseAndAutomaticAcquire() throws Exception {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock-5".getBytes());
-        DistributedLock lock2 = client2.createLock(groupId, "test-lock-5".getBytes());
-        DistributedLock lock3 = client3.createLock(groupId, "test-lock-5".getBytes());
+    public void testLockPushWithBusyClient() throws Exception {
+        byte[] key = "test-lock-5".getBytes();
+        DistributedLock lock1 = client1.createLock(groupId, key);
+        DistributedLock lock2 = client2.createLock(groupId, key);
+        DistributedLock lock3 = client3.createLock(groupId, key);
         try {
-            // client1 acquires lock
-            assertTrue(lock1.tryLock(60000, 0));
+            assertTrue(lock2.tryLock(60000, 0));
+            // Wait for both contenders to queue on the server before releasing the lock.
+            Future<Boolean> f1 = client1.getRaftClient().getNioClient().getBizExecutor()
+                    .submit(() -> lock1.tryLock(60000, tick(1000)));
+            WaitUtil.waitUtil(2, () -> client2.list(groupId, key).size(), tick(500));
+            CallbackFuture<Boolean> f3 = new CallbackFuture<>();
+            lock3.tryLock(60000, tick(1000), f3);
+            WaitUtil.waitUtil(3, () -> client2.list(groupId, key).size(), tick(500));
 
-            // client2 waits asynchronously
-            CompletableFuture<Boolean> f2 = new CompletableFuture<>();
-            lock2.tryLock(60000, 1000, (result, ex) -> {
-                if (ex != null) {
-                    f2.completeExceptionally(ex);
-                } else {
-                    f2.complete(result);
-                }
-            });
-
-            Thread.sleep(tick(20));
-
-            CompletableFuture<Boolean> f3 = new CompletableFuture<>();
-            lock3.tryLock(60000, 1000, (result, ex) -> {
-                if (ex != null) {
-                    f3.completeExceptionally(ex);
-                } else {
-                    f3.complete(result);
-                }
-            });
-
-            // client1 unlocks, client2 should acquire the lock
-            lock1.unlock();
-            assertTrue(f2.get(500, TimeUnit.MILLISECONDS));
-            assertFalse(lock1.isHeldByCurrentClient());
-            assertTrue(lock2.isHeldByCurrentClient());
-            assertFalse(lock3.isHeldByCurrentClient());
-
-            // client3 should acquire the lock
             lock2.unlock();
-            assertTrue(f3.get(500, TimeUnit.MILLISECONDS));
-            assertFalse(lock1.isHeldByCurrentClient());
-            assertFalse(lock2.isHeldByCurrentClient());
+            assertTrue(f1.get(tick(500), TimeUnit.MILLISECONDS));
+            assertTrue(lock1.isHeldByCurrentClient());
+            assertFalse(f3.isDone());
+
+            lock1.unlock();
+            assertTrue(f3.get(tick(500), TimeUnit.MILLISECONDS));
             assertTrue(lock3.isHeldByCurrentClient());
         } finally {
             lock1.close();
@@ -259,34 +233,19 @@ class DistributedLockImplTest extends ServerClientLockTest {
 
     @Test
     public void testCloseLockInstance() {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock1-9".getBytes());
-
-        // acquire and close
+        byte[] key = "test-lock-9".getBytes();
+        DistributedLock lock1 = client1.createLock(groupId, key);
         assertTrue(lock1.tryLock(60000, 0));
         lock1.close();
 
-        // operations after close should throw exception
         assertThrows(IllegalStateException.class, () -> lock1.tryLock(60000, 0));
         assertThrows(IllegalStateException.class, () -> lock1.updateLease(60000));
         assertThrows(IllegalStateException.class, lock1::unlock);
-    }
 
-    @Test
-    public void testCloseDoesNotAffectOtherClients() throws Exception {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock-10".getBytes());
-
-        // client1 acquires and closes
-        assertTrue(lock1.tryLock(60000, 0));
-        lock1.close();
-
-        // the close method release lock asynchronously, wait a moment
-        Thread.sleep(tick(20));
-
-        // client2 should be able to acquire the same lock
-        DistributedLock lock2 = client2.createLock(groupId, "test-lock-10".getBytes());
+        // Close releases the lock asynchronously.
+        DistributedLock lock2 = client2.createLock(groupId, key);
         try {
-            boolean acquired = lock2.tryLock(60000, 0);
-            assertTrue(acquired, "client2 should acquire the lock after client1 closes");
+            assertTrue(lock2.tryLock(60000, tick(500)));
         } finally {
             lock2.close();
         }
@@ -323,40 +282,22 @@ class DistributedLockImplTest extends ServerClientLockTest {
     }
 
     @Test
-    public void testUpdateLeaseAfterExpired() throws Exception {
-        DistributedLock lock = client1.createLock(groupId, "test-lock-14".getBytes());
+    public void testLeaseExpiresDuringRenewalInBizThread() throws Exception {
+        CompletableFuture<Thread> expired = new CompletableFuture<>();
+        DistributedLock lock = client1.createLock(groupId, "test-lock-14".getBytes(),
+                () -> expired.complete(Thread.currentThread()));
         try {
-            // acquire lock with very short lease
-            assertTrue(lock.tryLock(tick(20), 0));
-
-            // wait for expiration
-            Thread.sleep(tick(21));
-
-            // try to update lease after expiration
-            assertThrows(IllegalStateException.class,
-                    () -> lock.updateLease(10000),
-                    "should throw when updating lease after expiration");
-        } finally {
-            lock.close();
-        }
-    }
-
-    @Test
-    public void testLeaseNaturalExpiration() throws Exception {
-        AtomicBoolean expireFlag = new AtomicBoolean(false);
-        DistributedLock lock = client1.createLock(groupId, "test-lock-15".getBytes(),
-                () -> expireFlag.set(true));
-        try {
-            // acquire lock with short lease
-            assertTrue(lock.tryLock(tick(20), 0));
-
-            // wait for expiration
-            Thread.sleep(tick(21));
-
-            // verify expire listener was called
-            WaitUtil.waitUtil(expireFlag::get);
-            assertTrue(expireFlag.get(), "expire listener should be called");
-            assertFalse(lock.isHeldByCurrentClient(), "should not hold lock after expiration");
+            Future<Thread> biz = client1.getRaftClient().getNioClient().getBizExecutor().submit(() -> {
+                assertTrue(lock.tryLock(tick(40), 0));
+                client1.mockCount = 1; // Drop the renewal RPC, only expiry can wake the waiter.
+                NetException ex = assertThrows(NetException.class, () -> lock.updateLease(10000));
+                assertTrue(ex.getCause().getMessage().contains("lock expired"));
+                assertFalse(lock.isHeldByCurrentClient());
+                assertThrows(IllegalStateException.class, () -> lock.updateLease(10000));
+                assertFalse(expired.isDone());
+                return Thread.currentThread();
+            });
+            assertSame(biz.get(tick(500), TimeUnit.MILLISECONDS), expired.get(tick(500), TimeUnit.MILLISECONDS));
         } finally {
             lock.close();
         }
@@ -403,66 +344,30 @@ class DistributedLockImplTest extends ServerClientLockTest {
 
     // ========== P1: Concurrency control ==========
 
-    @Test
-    public void testOperationSerialization() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testCancelPendingTryLock(boolean close) {
         DistributedLock lock1 = client1.createLock(groupId, "test-lock-20".getBytes());
         DistributedLock lock2 = client2.createLock(groupId, "test-lock-20".getBytes());
         try {
-            // client2 holds the lock
             assertTrue(lock2.tryLock(60000, 0));
-
-            // client1 starts waiting asynchronously
-            lock1.tryLock(60000, 1000, (result, ex) -> {
-            });
-
-            // try to update lease while another operation is in progress
-            assertThrows(IllegalStateException.class,
-                    () -> lock1.tryLock(2000, 1000),
-                    "should throw when another operation is in progress");
-            assertThrows(IllegalStateException.class,
-                    () -> lock1.updateLease(2000),
-                    "should throw when another operation is in progress");
-            assertDoesNotThrow(() -> lock1.unlock());
-        } finally {
-            lock1.close();
-            lock2.close();
-        }
-    }
-
-    @Test
-    public void testUnlockCancelsCurrentOperation() {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock-21".getBytes());
-        DistributedLock lock2 = client2.createLock(groupId, "test-lock-21".getBytes());
-        try {
-            // client2 holds the lock
-            assertTrue(lock2.tryLock(60000, 0));
-
-            // client1 starts waiting
-            CompletableFuture<Boolean> future = new CompletableFuture<>();
-            lock1.tryLock(60000, 1000, (result, ex) -> {
-                if (ex != null) {
-                    future.completeExceptionally(ex);
-                } else {
-                    future.complete(result);
-                }
-            });
-
-            // unlock (even though not holding) should cancel the waiting operation
-            lock1.unlock();
-
-            // wait for the async operation to complete
-            try {
-                future.get(tick(2000), TimeUnit.MILLISECONDS);
-                fail("should throw exception");
-            } catch (Exception e) {
-                // expected
-                assertTrue(e.getCause().getMessage().contains("canceled by unlock"));
+            CallbackFuture<Boolean> future = new CallbackFuture<>();
+            lock1.tryLock(60000, tick(1000), future);
+            assertThrows(IllegalStateException.class, () -> lock1.tryLock(2000, 1000));
+            assertThrows(IllegalStateException.class, () -> lock1.updateLease(2000));
+            if (close) {
+                lock1.close();
+            } else {
+                lock1.unlock();
             }
-
-            // client2 should still hold the lock
+            ExecutionException ex = assertThrows(ExecutionException.class,
+                    () -> future.get(tick(500), TimeUnit.MILLISECONDS));
+            assertEquals(close ? "canceled by close" : "canceled by unlock", ex.getCause().getMessage());
             assertTrue(lock2.isHeldByCurrentClient());
         } finally {
-            lock1.close();
+            if (!close) {
+                lock1.close();
+            }
             lock2.close();
         }
     }
@@ -485,17 +390,4 @@ class DistributedLockImplTest extends ServerClientLockTest {
             lock.close();
         }
     }
-
-    @Test
-    @Disabled // this test is not stable enough
-    public void testClientLeaseTimeoutWhenServerGrant() {
-        DistributedLock lock = client1.createLock(groupId, "test-lock-23".getBytes());
-        try {
-            // acquire lock with very short lease
-            assertFalse(lock.tryLock(1, 0));
-        } finally {
-            lock.close();
-        }
-    }
-
 }

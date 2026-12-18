@@ -74,6 +74,7 @@ public class ServerClientLockTest {
         NioClientConfig config = new NioClientConfig();
         config.bizThreads = 1;
         config.maxOutRequests = 1;
+        config.maxInBytes = 1;
         client1 = createClient(config);
         client2 = createClient(new NioClientConfig());
         client3 = createClient(new NioClientConfig());

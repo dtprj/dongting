@@ -209,10 +209,10 @@ public class DistributedLockImpl implements DistributedLock {
             if (currentOp == this) {
                 currentOp = null;
             }
-            if (tryLockTimeoutTask != null && !tryLockTimeoutTask.isDone()) {
+            if (tryLockTimeoutTask != null) {
                 tryLockTimeoutTask.cancel(false);
+                tryLockTimeoutTask = null;
             }
-            tryLockTimeoutTask = null;
 
             if (waiter != null) {
                 // Only the private waiter can be completed under opLock.
@@ -224,8 +224,7 @@ public class DistributedLockImpl implements DistributedLock {
             }
         }
 
-        public void makeTryLockTimeout() {
-            // try lock timeout task
+        private void onTryLockTimeout() {
             opLock.lock();
             try {
                 if (finish) {
@@ -260,6 +259,7 @@ public class DistributedLockImpl implements DistributedLock {
         public void call(ReadPacket<Void> p, Throwable ex) {
             opLock.lock();
             try {
+                // A push can be processed before the deferred RPC callback.
                 if (finish) {
                     return;
                 }
@@ -335,10 +335,6 @@ public class DistributedLockImpl implements DistributedLock {
         }
 
         private void processLockResultAndMarkFinish(int bizCode, long serverSideWaitNanos) {
-            if (opType != OP_TYPE_TRY_LOCK) {
-                markFinishInLock(null, new DtBugException("not tryLock op"));
-                return;
-            }
             newLeaseEndNanos += serverSideWaitNanos;
             long now = System.nanoTime();
             if (newLeaseEndNanos - now <= 0) {
@@ -421,7 +417,8 @@ public class DistributedLockImpl implements DistributedLock {
 
         long waitLockTimeoutMillis = op.tryLockTimeoutMillis;
         if (waitLockTimeoutMillis > 0) {
-            op.tryLockTimeoutTask = lockManager.scheduleTask(op::makeTryLockTimeout, waitLockTimeoutMillis, TimeUnit.MILLISECONDS);
+            op.tryLockTimeoutTask = lockManager.scheduleInIoThread(op::onTryLockTimeout,
+                    waitLockTimeoutMillis, TimeUnit.MILLISECONDS);
         }
 
         // Create request with leaseMillis in value and operationId
@@ -445,27 +442,32 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     private void scheduleExpireTask(long delayNanos) {
-        int expectLeaseId = ++expireTaskId;
-        expireTask = lockManager.scheduleTask(() -> execExpireTask(expectLeaseId), delayNanos, TimeUnit.NANOSECONDS);
+        int id = ++expireTaskId;
+        expireTask = lockManager.scheduleInIoThread(() -> execExpireTask(id), delayNanos, TimeUnit.NANOSECONDS);
+    }
+
+    private void cancelExpireTask() {
+        if (expireTask != null) {
+            expireTask.cancel(false);
+            expireTask = null;
+        }
     }
 
     private void execExpireTask(int expectExpireTaskId) {
         opLock.lock();
         try {
+            // The timer may already have queued this task before cancellation or renewal.
+            if (expireTask == null || expectExpireTaskId != expireTaskId) {
+                return;
+            }
             expireTask = null;
-            if (state == STATE_CLOSED || state == STATE_NOT_LOCKED) {
-                return;
-            }
-            if (expectExpireTaskId != expireTaskId) {
-                return;
-            }
             state = STATE_NOT_LOCKED;
             resetLeaseEndNanos();
             log.warn("lock expired without unlock or update lease, key: {}", key);
             if (expireListener != null) {
                 fireCallbackTaskInLock(expireListener);
             }
-            if (currentOp != null && !currentOp.finish) {
+            if (currentOp != null) {
                 currentOp.markFinishInLock(null, new NetException("lock expired and op canceled"));
             }
         } finally {
@@ -498,12 +500,8 @@ public class DistributedLockImpl implements DistributedLock {
                 return;
             }
         }
-        Op oldOp = currentOp;
-
-        // mark current op as finished, so the unlock operation can be called safely after tryLock
-        if (oldOp != null && !oldOp.finish) {
-            // currentOp is set to null in markFinishInLock
-            oldOp.markFinishInLock(null, new NetException("canceled by unlock"));
+        if (currentOp != null) {
+            currentOp.markFinishInLock(null, new NetException("canceled by unlock"));
         }
 
         currentOp = op;
@@ -520,14 +518,6 @@ public class DistributedLockImpl implements DistributedLock {
     private void sendUnlock(Op op) {
         KvReq req = new KvReq(groupId, key.getData(), null);
         sendRpc(new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req), op);
-    }
-
-    private void cancelExpireTask() {
-        if (expireTask != null && !expireTask.isDone()) {
-            expireTaskId++;
-            expireTask.cancel(false);
-        }
-        expireTask = null;
     }
 
     @Override
@@ -592,9 +582,8 @@ public class DistributedLockImpl implements DistributedLock {
             }
             int oldState = state;
             state = STATE_CLOSED;
-            Op oldOp = currentOp;
-            if (oldOp != null && !oldOp.finish) {
-                oldOp.markFinishInLock(null, new NetException("canceled by close"));
+            if (currentOp != null) {
+                currentOp.markFinishInLock(null, new NetException("canceled by close"));
             }
 
             boolean needSendUnlock = (oldState == STATE_LOCKED || oldState == STATE_UNKNOWN)
@@ -623,21 +612,13 @@ public class DistributedLockImpl implements DistributedLock {
 
         opLock.lock();
         try {
-            if (state == STATE_CLOSED) {
-                log.info("ignore lock push because lock is closed. key: {}", key);
-                return;
-            }
-            if (pushOpId != opId || pushLockId != lockId) {
+            Op op = currentOp;
+            if (pushLockId != lockId || op == null || op.opType != Op.OP_TYPE_TRY_LOCK || pushOpId != op.taskOpId) {
                 log.info("ignore lock push. key: {}, pushOpId: {}, opId: {}, pushLockId: {}, lockId: {}",
                         key, pushOpId, opId, pushLockId, lockId);
                 return;
             }
-            Op oldOp = currentOp;
-            if (oldOp == null) {
-                log.warn("ignore lock push because no current op. key: {}", key);
-                return;
-            }
-            oldOp.processLockResultAndMarkFinish(bizCode, serverSideWaitNanos);
+            op.processLockResultAndMarkFinish(bizCode, serverSideWaitNanos);
         } catch (Exception e) {
             BugLog.log(e);
         } finally {

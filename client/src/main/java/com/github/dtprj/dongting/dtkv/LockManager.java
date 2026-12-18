@@ -190,6 +190,10 @@ public class LockManager {
         h.lock.processLockPush(bizCode, req.value, req.ttlMillis);
     }
 
+    Future<?> scheduleInIoThread(Runnable task, long delay, TimeUnit unit) {
+        return DtUtil.SCHEDULED_SERVICE.schedule(() -> groupInfoManager.getIoExecutor().execute(task), delay, unit);
+    }
+
     Future<?> scheduleTask(Runnable task, long delay, TimeUnit unit) {
         if (delay == 0) {
             return raftClient.submitInBizExecutor(task);

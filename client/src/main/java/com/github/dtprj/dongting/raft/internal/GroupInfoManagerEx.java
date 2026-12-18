@@ -24,10 +24,14 @@ import com.github.dtprj.dongting.raft.GroupInfoManager;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.ServerEventListener;
 
+import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 
 /** Internal routing and control RPCs for client components. Not exported by the client module. */
 public interface GroupInfoManagerEx extends GroupInfoManager {
+    /** Always defers; uses the fallback executor after the IO queue closes. */
+    Executor getIoExecutor();
+
     void addInternalServerEventListener(ServerEventListener listener);
 
     void removeInternalServerEventListener(ServerEventListener listener);

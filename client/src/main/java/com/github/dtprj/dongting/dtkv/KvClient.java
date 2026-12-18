@@ -87,7 +87,7 @@ public class KvClient extends AbstractLifeCircle {
         this.lockManager = createLockManager();
         NioClient nioClient = raftClient.getNioClient();
         nioClient.register(Commands.DTKV_WATCH_NOTIFY_PUSH, new WatchNotifyProcessor(), null);
-        nioClient.register(Commands.DTKV_LOCK_PUSH, new LockPushProcessor(), raftClient::executeInBizExecutor);
+        nioClient.register(Commands.DTKV_LOCK_PUSH, new LockPushProcessor(), null);
         watchManager.registerListeners();
     }
 
