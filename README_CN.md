@@ -196,7 +196,8 @@ Dongting内置的DtKV支持以下功能：
 
 `DtKV` 使用 `.` 作为 key 的分隔符。例如，您可以使用 `"dir1.key1"` 访问 `dir1` 目录下的 `key1`，value不能为空值或空串。
 
-要使用`DtKV`客户端，需要引入 `dongting-client.jar`（300+KB），无其它依赖。
+使用 `dongting-client.jar` 即可，无其它依赖。应用通过 `KvClient` 访问 KV，通过 `MqClient` 收发消息。
+独立使用时，启动和停止相应的客户端即可，它会一并启停自己的 `RaftClient`。
 
 以下是初始化`DtKV`客户端的简单示例：
 ```java
@@ -204,9 +205,9 @@ Dongting内置的DtKV支持以下功能：
 int groupId = 1;
 KvClient kvClient = new KvClient();
 kvClient.start();
-// 在运行时添加node定义，每个node有一个唯一的正整数id 和一个 host:servicePort 地址
-kvClient.getRaftClient().clientAddNode("1,127.0.0.1:9332");
-// kvClient.getRaftClient().clientAddNode("1,192.168.0.1:9332;2,192.168.0.2:9332;3,192.168.0.3:9332");
+// 先注册节点，再用已注册的节点 ID 定义 group
+// 可在运行时添加node定义，每个node有一个唯一的正整数id 和一个 host:servicePort 地址
+kvClient.getRaftClient().clientAddNode("1,192.168.0.1:9332;2,192.168.0.2:9332;3,192.168.0.3:9332");
 // 在运行时添加group定义，这里添加一个 groupId 为 1 的组，包含 id 为 1、2、3 的 3 个节点
 kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1,2,3});
 ```
@@ -215,18 +216,26 @@ kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int
 一个是**复制端口**，默认9331，用于 raft 节点之间的内部通信，如复制。`AdminRaftClient` 也连接到此端口。
 另一个是**服务端口**，默认9332，用于 `KvClient` 等客户端的连接。
 
-`KvClient` 提供同步和异步接口。对于单个 `KvClient`，异步操作可以获得最大吞吐量，而同步操作需要多个线程（或虚拟线程）才能达到较高吞吐量。
-需要注意的是，异步操作的回调可能在 raft 线程或 IO 线程上执行。
-因此，你不应在这些回调中执行任何阻塞或 CPU 密集型操作。 如果你不确定或缺乏高级技能，强烈建议使用同步接口。
+`getRaftClient()` 用于配置节点和路由。`RaftClient` 虽然是 `public`，但不是独立的应用入口，请勿自行组装共享客户端。
+共享只用于同一进程访问 KV 和 MQ 两种 group 时复用连接。**同一个 `RaftClient` 最多关联一个 `KvClient` 和一个 `MqClient`，即使 group 不同也不能关联多个同类客户端。**
+未来的 `DtClient` 会统一管理两者：先构造子客户端以注册处理器，再启动共享的 `RaftClient`，最后启动子客户端；关闭时顺序相反。子客户端不负责启停共享的 `RaftClient`。
 
-以下是使用 `KvClient` 的简单示例：
+### 同步、异步与回调线程
+
 ```java
-// 同步put
+// 同步调用等待操作完成
 kvClient.put(groupId, "key1".getBytes(), "value1".getBytes());
-kvClient.put(groupId, "key1".getBytes(), "value1".getBytes(), (raftIndex, ex) -> {
-    // 执行一些既不阻塞也不消耗 CPU 的操作
+// 异步调用通过回调接收结果
+kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
+    // 先检查 ex；成功时 node 为 null 表示 key 不存在
 });
 ```
+
+* **背压**：`NioClientConfig.maxOutRequests` 和 `maxOutBytes` 限制在途业务请求的数量和字节数。额度不足时，**异步调用也可能在调用线程等待**。一次请求从查路由到重试结束只占一份额度，排队等待交付的结果不占额度。路由探测、Watch 同步和心跳、锁操作及续租也不占业务额度。
+* **默认交付**：普通异步 RPC 回调、路由查询和管理操作返回的 Future、用户事件通知都由客户端业务线程池交付。客户端和服务端的 `bizThreads` 都必须大于 0。同步 API 不依赖业务线程池。
+* **Watch 和锁**：`getWatchManager().setListener(listener)` 在一个客户端内跨 group 串行通知，同一 key 的待处理更新可能合并。也可不注册监听器，改用 `takeEvent()` 取事件。同一把锁的回调和事件串行交付。慢监听器不会阻止心跳或续租，但收到事件时锁的状态可能已经改变。
+
+以上约定针对上层客户端。底层 `NioClient` 的传输回调和 `ChannelListener` 可能直接在 IO 线程执行，不得阻塞。
 
 有关 `KvClient` 类的详细用法，请参阅 Javadocs。
 

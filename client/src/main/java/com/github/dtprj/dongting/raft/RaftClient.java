@@ -69,6 +69,11 @@ import java.util.function.BiConsumer;
 import static java.util.Objects.requireNonNull;
 
 /**
+ * Routing and connections for KvClient and MqClient, not a standalone application client.
+ * A shared instance supports at most one client of each type, even for disjoint groups.
+ * Construct both clients before starting RaftClient, then start them. Stop them before RaftClient.
+ * Neither client starts or stops a shared instance.
+ *
  * @author huangli
  */
 public class RaftClient extends AbstractLifeCircle {
@@ -77,8 +82,7 @@ public class RaftClient extends AbstractLifeCircle {
     protected final NioClient nioClient;
     // key is nodeId
     final ConcurrentHashMap<Integer, RaftNode> allNodes = new ConcurrentHashMap<>();
-    // shared with GroupInfoManager, guards nodes and groups; never held across a blocking operation,
-    // except inline callbacks and logging
+    // Shared with GroupInfoManager. Never wait or invoke user callbacks under this lock.
     private final ReentrantLock lock = new ReentrantLock();
     // serializes clientAddNode() so the peers it adds are owned by one call and safe to roll back
     private final ReentrantLock addNodeLock = new ReentrantLock();

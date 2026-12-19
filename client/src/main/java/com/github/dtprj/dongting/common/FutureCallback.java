@@ -15,7 +15,6 @@
  */
 package com.github.dtprj.dongting.common;
 
-import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 
 /**
@@ -23,8 +22,6 @@ import com.github.dtprj.dongting.log.DtLogs;
  */
 @FunctionalInterface
 public interface FutureCallback<T> {
-
-    DtLog log = DtLogs.getLogger(FutureCallback.class);
 
     void call(T result, Throwable ex);
 
@@ -42,7 +39,7 @@ public interface FutureCallback<T> {
                 callback.call(null, ex);
             }
         } catch (Throwable ex2) {
-            log.error("FutureCallback error", ex2);
+            DtLogs.getLogger(FutureCallback.class).error("FutureCallback error", ex2);
         }
     }
 
@@ -52,7 +49,7 @@ public interface FutureCallback<T> {
                 callback.call(result, null);
             }
         } catch (Throwable ex) {
-            log.error("FutureCallback error", ex);
+            DtLogs.getLogger(FutureCallback.class).error("FutureCallback error", ex);
         }
     }
 }

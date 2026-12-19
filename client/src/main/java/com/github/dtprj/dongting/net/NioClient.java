@@ -37,6 +37,8 @@ import java.util.concurrent.locks.Condition;
 import java.util.function.Function;
 
 /**
+ * Low-level transport. RPC callbacks and future completions can run on the IO thread; do not block it.
+ *
  * @author huangli
  */
 public class NioClient extends NioNet implements ChannelListener {

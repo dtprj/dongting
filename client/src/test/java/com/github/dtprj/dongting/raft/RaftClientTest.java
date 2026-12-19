@@ -31,7 +31,6 @@ import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.NioServer;
 import com.github.dtprj.dongting.net.NioServerConfig;
-import com.github.dtprj.dongting.net.PeerStatus;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.ReqContext;
 import com.github.dtprj.dongting.net.RpcFuture;
@@ -48,6 +47,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -170,61 +170,36 @@ public class RaftClientTest extends RaftClientTestBase {
     }
 
     @Test
-    public void testSendRequestNotRaftLeaderRedirect() throws Exception {
+    public void testLeaderLookupAndRedirectInBizThread() throws Exception {
         client = new TestRaftClient();
+        client.getNioClient().getConfig().bizThreads = 1;
+        client.getNioClient().getConfig().maxOutRequests = 1;
         client.start();
         setupNodes();
         setupGroupWithLeader();
 
-        // Node 3 must be connected so redirect can succeed
-        client.getNode(3).peer.status = PeerStatus.connected;
-
+        // Without a redirect the first request fails and invalidates the cached leader.
         CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
-        assertEquals(1, client.sendCount);
-
-        // Fail with NOT_RAFT_LEADER + extra indicating new leader is node 3
-        NetCodeException nce = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader",
-                "3".getBytes(StandardCharsets.UTF_8));
-        client.failLastSend(nce);
-
-        // Should have retried to node 3
-        assertEquals(2, client.sendCount);
-
-        // Complete the retry successfully
-        ReadPacket<Void> resp = new ReadPacket<>();
-        resp.respCode = CmdCodes.SUCCESS;
-        client.completeLastSend(resp);
-        assertSame(resp, result.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
-
-        // Verify the group now has leader = node 3
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        assertEquals(3, gi.leader.nodeId);
-    }
-
-    @Test
-    public void testSendRequestNotRaftLeaderNoExtra() {
-        client = new TestRaftClient();
-        client.start();
-        setupNodes();
-        setupGroupWithLeader();
-
-        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
-        assertEquals(1, client.sendCount);
-
-        // Fail with NOT_RAFT_LEADER but no extra (no new leader info)
         NetCodeException nce = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader");
         client.failLastSend(nce);
-
-        // Do not retry this request, but the next one must look up the leader.
-        assertEquals(1, client.sendCount);
         assertSame(nce, failure(result));
+        assertEquals(1, client.sendCount);
         assertNull(client.getGroupInfoManager().getGroup(1).leader);
 
-        client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
-                client.createDefaultTimeout(), null);
-        WaitUtil.waitUtil(() -> client.sendCount == 2);
+        // The sole biz thread waits through both the lookup and a redirect to node 3.
+        Future<ReadPacket<Void>> sync = client.getNioClient().getBizExecutor().submit(() ->
+                client.sendRequest(1, new MockWritePacket(true), DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR,
+                        new DtTime(Tick.tick(3000), TimeUnit.MILLISECONDS)));
+        WaitUtil.waitUtil(() -> client.sendCount == 2, Tick.tick(1000));
         assertEquals(2, client.queryCount);
-        client.completeLastSend(new ReadPacket<>());
+        client.ioExecutor.execute(() -> client.failLastSend(
+                new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader", new byte[]{'3'})));
+        WaitUtil.waitUtil(() -> client.sendCount == 3, Tick.tick(1000));
+        assertSame(client.getNode(3), client.getGroupInfoManager().getGroup(1).leader);
+        ReadPacket<Void> resp = new ReadPacket<>();
+        client.ioExecutor.execute(() -> client.completeLastSend(resp));
+        assertSame(resp, sync.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        assertPermitAvailable(client);
     }
 
     @Test
@@ -469,8 +444,6 @@ public class RaftClientTest extends RaftClientTestBase {
         client.start();
         setupNodes();
         setupGroupWithLeader();
-
-        client.getNode(3).peer.status = PeerStatus.connected;
 
         CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         assertEquals(1, client.sendCount);

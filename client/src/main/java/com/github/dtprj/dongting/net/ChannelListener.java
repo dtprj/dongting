@@ -16,6 +16,8 @@
 package com.github.dtprj.dongting.net;
 
 /**
+ * Called directly on the channel's IO thread. Implementations must not block.
+ *
  * @author huangli
  */
 public interface ChannelListener {

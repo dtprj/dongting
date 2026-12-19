@@ -20,12 +20,11 @@ package com.github.dtprj.dongting.raft;
  */
 public class RaftClientConfig {
     /**
-     * Advanced option. Most applications should keep the default ({@code true}), which dispatches
-     * async RPC callbacks to the biz executor.
+     * Dispatch ordinary Raft, KV and MQ async RPC callbacks to the biz executor (default).
      * <p>
-     * With {@code false}, callbacks run on the thread that completes the request, usually the client's
-     * only IO thread. They must not block or perform CPU-intensive work.
-     * This option does not affect listeners or futures returned by the client.
+     * With {@code false}, callbacks run on the completing thread, usually the client's only IO thread
+     * or, for failures before sending, the caller. They must not block or perform CPU-intensive work.
+     * This option does not affect synchronous calls, lock callbacks, listeners or client-returned futures.
      */
     public boolean useBizExecutor = true;
 

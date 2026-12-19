@@ -46,7 +46,8 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * DtKv client, all read operations are lease-read and still linearizable.
+ * DtKV client. All reads are linearizable lease reads.
+ * Async KV calls may wait for outbound capacity. Callback dispatch follows {@link RaftClientConfig#useBizExecutor}.
  *
  * @author huangli
  */
@@ -69,7 +70,7 @@ public class KvClient extends AbstractLifeCircle {
         this(config, new RaftClient(raftClientConfig, nioConfig), true);
     }
 
-    /** Share a RaftClient, e.g. with MqClient. The RaftClient and this client should have the same lifecycle. */
+    /** For internal sharing with MqClient. Construct before the shared {@link RaftClient} starts to register KV processors. */
     public KvClient(KvClientConfig config, RaftClient raftClient) {
         this(config, raftClient, false);
     }
@@ -235,7 +236,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param groupId  the raft group id
      * @param key      not null or empty, use '.' as path separator
      * @param value    not null or empty
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback completion callback
      */
     public void put(int groupId, byte[] key, byte[] value, FutureCallback<Void> callback) {
         checkKey(key, false);
@@ -276,7 +277,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param key       not null or empty, use '.' as path separator
      * @param value     not null or empty
      * @param ttlMillis time to live in milliseconds, must be positive
-     * @param callback  the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback  completion callback
      */
     public void putTemp(int groupId, byte[] key, byte[] value, long ttlMillis, FutureCallback<Void> callback) {
         DtUtil.checkPositive(ttlMillis, "ttlMillis");
@@ -307,7 +308,7 @@ public class KvClient extends AbstractLifeCircle {
      *
      * @param groupId  the raft group id
      * @param key      use '.' as path separator, null or empty indicates the root node
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback receives the node, or null if not found
      */
     public void get(int groupId, byte[] key, FutureCallback<KvNode> callback) {
         checkKey(key, true);
@@ -345,7 +346,7 @@ public class KvClient extends AbstractLifeCircle {
      *
      * @param groupId  the raft group id
      * @param key      use '.' as path separator, null or empty indicates the root node
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback receives the directory entries
      */
     public void list(int groupId, byte[] key, FutureCallback<List<KvResult>> callback) {
         checkKey(key, true);
@@ -388,7 +389,7 @@ public class KvClient extends AbstractLifeCircle {
      *
      * @param groupId  the raft group id
      * @param key      not null or empty, use '.' as path separator
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback completion callback
      */
     public void remove(int groupId, byte[] key, FutureCallback<Void> callback) {
         checkKey(key, false);
@@ -415,9 +416,9 @@ public class KvClient extends AbstractLifeCircle {
     /**
      * asynchronously create a directory. If the directory already exists, do nothing.
      *
-     * @param groupId  the raft group id throws KvException, NetException {
+     * @param groupId  the raft group id
      * @param key      not null or empty, use '.' as path separator
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback completion callback
      */
     public void mkdir(int groupId, byte[] key, FutureCallback<Void> callback) {
         checkKey(key, false);
@@ -432,8 +433,7 @@ public class KvClient extends AbstractLifeCircle {
      * contain normal nodes (anyone can write) or temporary nodes, all sub-nodes will be removed when the temporary
      * dir expired.
      * <p>
-     * If the directory already exists, and it's a temporary directory created by this client, update ttl and
-     * return the new raft index.
+     * If this client already owns the temporary directory, update its ttl.
      *
      * @param groupId   the raft group id
      * @param key       not null or empty, use '.' as path separator
@@ -456,13 +456,12 @@ public class KvClient extends AbstractLifeCircle {
      * contain normal nodes (anyone can write) or temporary nodes, all sub-nodes will be removed when the temporary
      * dir expired.
      * <p>
-     * If the directory already exists, and it's a temporary directory created by this client, update ttl and
-     * complete the callback with the new raft index.
+     * If this client already owns the temporary directory, update its ttl.
      *
      * @param groupId   the raft group id
      * @param key       not null or empty, use '.' as path separator
      * @param ttlMillis time to live in milliseconds, must be positive
-     * @param callback  the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback  completion callback
      */
     public void makeTempDir(int groupId, byte[] key, long ttlMillis, FutureCallback<Void> callback) {
         DtUtil.checkPositive(ttlMillis, "ttlMillis");
@@ -494,7 +493,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param groupId  the raft group id
      * @param keys     list of keys, key should not null or empty, use '.' as path separator
      * @param values   list of values, not null or empty
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback receives the result for each key
      * @see KvCodes
      */
     public void batchPut(int groupId, List<byte[]> keys, List<byte[]> values, FutureCallback<List<KvResult>> callback) {
@@ -534,12 +533,11 @@ public class KvClient extends AbstractLifeCircle {
     }
 
     /**
-     * asynchronously batch get operation. The callback gives a list of KvNode contains values and meta information,
-     * if a key not found, the corresponding KvNode will be null.
+     * Asynchronously get a batch of nodes.
      *
      * @param groupId  the raft group id
      * @param keys     list of keys, use '.' as path separator
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback receives the nodes in key order, with null for missing keys
      */
     public void batchGet(int groupId, List<byte[]> keys, FutureCallback<List<KvNode>> callback) {
         checkBatchKeys(keys);
@@ -587,7 +585,7 @@ public class KvClient extends AbstractLifeCircle {
      *
      * @param groupId  the raft group id
      * @param keys     list of keys, key should not null or empty, use '.' as path separator
-     * @param callback the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback receives the result for each key
      * @see KvCodes
      */
     public void batchRemove(int groupId, List<byte[]> keys, FutureCallback<List<KvResult>> callback) {
@@ -624,7 +622,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param key         not null or empty, use '.' as path separator
      * @param expectValue the expected value, null or empty indicates the key not exist
      * @param newValue    the new value, null or empty indicates delete the key
-     * @param callback    the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback    receives whether the update succeeded
      */
     public void compareAndSet(int groupId, byte[] key, byte[] expectValue, byte[] newValue,
                               FutureCallback<Boolean> callback) {
@@ -663,7 +661,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param groupId   the raft group id
      * @param key       not null or empty, use '.' as path separator
      * @param ttlMillis time to live in milliseconds, must be positive
-     * @param callback  the async callback will be called in bizExecutor (default) of NioClient or NioWorker thread.
+     * @param callback  completion callback
      */
     public void updateTtl(int groupId, byte[] key, long ttlMillis, FutureCallback<Void> callback) {
         checkKey(key, false);
@@ -679,7 +677,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param groupId the raft group id
      * @param key     not null or empty, use '.' as path separator
      * @return the DistributedLock instance
-     * @throws IllegalStateException if an DistributedLock or AutoRenewLock instance exists with the same key
+     * @throws IllegalStateException if a lock already exists for this key in the group
      */
     public DistributedLock createLock(int groupId, byte[] key) throws IllegalStateException {
         return createLock(groupId, key, null);
@@ -694,7 +692,7 @@ public class KvClient extends AbstractLifeCircle {
      * @param expireListener The listener which will be called when the lock expires (unlock will not be called).
      *                       It runs serially with the lock's async callbacks on the client biz executor.
      * @return the DistributedLock instance
-     * @throws IllegalStateException if an DistributedLock or AutoRenewLock instance exists with the same key
+     * @throws IllegalStateException if a lock already exists for this key in the group
      */
     public DistributedLock createLock(int groupId, byte[] key, Runnable expireListener) throws IllegalStateException {
         checkKey(key, false);
@@ -711,7 +709,7 @@ public class KvClient extends AbstractLifeCircle {
      *                    60000 (60 seconds) may be a good default value.
      * @param listener    Non-null listener. Events run serially on the client biz executor without delaying renewal.
      * @return the AutoRenewalLock instance
-     * @throws IllegalStateException if an DistributedLock or AutoRenewalLock instance exists with the same key
+     * @throws IllegalStateException if a lock already exists for this key in the group
      */
     public AutoRenewalLock createAutoRenewalLock(int groupId, byte[] key, long leaseMillis,
                                                  AutoRenewalLockListener listener) throws IllegalStateException {

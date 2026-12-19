@@ -17,8 +17,9 @@ package com.github.dtprj.dongting.raft;
 
 import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NetException;
-import com.github.dtprj.dongting.net.NetPermitException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NetTimeoutException;
 import com.github.dtprj.dongting.net.NioClient;
@@ -443,11 +444,11 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         for (GroupInfo.Server server : selected.servers) {
             assertEquals(0, server.lastFailureMillis);
         }
-        NetPermitException noPermit = new NetPermitException("no permit");
-        client.queryResponses.add(CompletableFuture.failedFuture(noPermit));
+        NetCodeException badRequest = new NetCodeException(CmdCodes.CLIENT_ERROR, "invalid status request");
+        client.queryResponses.add(CompletableFuture.failedFuture(badRequest));
         CompletableFuture<GroupInfo> failed = manager.fetchReadServer(1);
         assertEquals(5, client.queryCount);
-        assertSame(noPermit, assertThrows(ExecutionException.class,
+        assertSame(badRequest, assertThrows(ExecutionException.class,
                 () -> failed.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
     }
 

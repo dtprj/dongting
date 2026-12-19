@@ -38,6 +38,7 @@ import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.test.TestDir;
 import com.github.dtprj.dongting.test.Tick;
+import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -53,8 +54,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Extreme stress test for linearizability under high pressure and fault injection.
- * This test is disabled by default and should be enabled manually for long-running tests.
+ * Stress test for linearizability with optional fault injection and background load.
  *
  * @author huangli
  */
@@ -77,7 +77,7 @@ public class StressIT {
     public static final int[] ALL_NODE_IDS = {1, 2, 3, 4};
     public static final int OBSERVER_ID = 4;
 
-    private boolean failed;
+    private final AtomicBoolean failed = new AtomicBoolean();
 
     private final AtomicBoolean stop = new AtomicBoolean();
 
@@ -163,7 +163,7 @@ public class StressIT {
             lockValidatorThreads = new ArrayList<>();
             for (int i = 0; i < LOCK_VALIDATORS; i++) {
                 StressLockValidator lockValidator = new StressLockValidator(GROUP_ID, i, LOCK_LEASE_MILLIS,
-                        this::createKvClient, stop);
+                        this::createKvClient, stop, failed);
                 Thread t = new Thread(lockValidator);
                 t.start();
                 lockValidatorThreads.add(t);
@@ -174,6 +174,8 @@ public class StressIT {
             advancedValidatorThread.start();
 
             log.info("All validators started");
+            WaitUtil.waitUtil(() -> StressLockValidator.manualVerifyCount.get() > 0
+                    && StressLockValidator.autoVerifyCount.get() > 0, Tick.tick(30_000));
 
             // Step 4: Start background pressure processes
             if (benchmark) {
@@ -219,7 +221,7 @@ public class StressIT {
 
             log.info("Step 6: Running test for {} ", seconds == 0 ? "FOREVER" : (seconds + " seconds"));
             long startTime = System.currentTimeMillis();
-            while (seconds == 0 || System.currentTimeMillis() - startTime < seconds * 1000) {
+            while (!failed.get() && (seconds == 0 || System.currentTimeMillis() - startTime < seconds * 1000)) {
                 Thread.sleep(1000);
 
                 // Check for consistency violations
@@ -229,26 +231,26 @@ public class StressIT {
                     break;
                 }
                 if (mockFault && !faultInjector.isAlive()) {
-                    failed = true;
+                    failed.set(true);
                     log.error("Fault injection thread is not alive, stopping test");
                     break;
                 }
                 for (Thread thread : writeReadValidatorThreads) {
                     if (!thread.isAlive()) {
-                        failed = true;
+                        failed.set(true);
                         log.error("WriteReadValidator thread is not alive, stopping test");
                         break;
                     }
                 }
                 for (Thread thread : lockValidatorThreads) {
                     if (!thread.isAlive()) {
-                        failed = true;
+                        failed.set(true);
                         log.error("LockValidator thread is not alive, stopping test");
                         break;
                     }
                 }
                 if (!advancedValidatorThread.isAlive()) {
-                    failed = true;
+                    failed.set(true);
                     log.error("AdvancedValidator thread is not alive, stopping test");
                     break;
                 }
@@ -258,7 +260,7 @@ public class StressIT {
         } catch (InterruptedException e) {
             log.info("Test interrupted");
         } catch (Throwable e) {
-            failed = true;
+            failed.set(true);
             log.error("Test failed with exception", e);
 
             log.error("=== Diagnostic Information ===");
@@ -275,8 +277,10 @@ public class StressIT {
         }
         assertEquals(0, StressRwValidator.violationCount.get());
         assertEquals(0, StressLockValidator.violationCount.get());
+        assertTrue(StressLockValidator.manualVerifyCount.get() > 0, "No manual lock checks completed");
+        assertTrue(StressLockValidator.autoVerifyCount.get() > 0, "No auto-renewal lock checks completed");
         assertEquals(0, StressAdvancedValidator.violationCount.get());
-        assertFalse(failed);
+        assertFalse(failed.get());
     }
 
     private synchronized void shutdown(boolean mockFault, boolean benchmark, boolean force) throws InterruptedException {
@@ -305,16 +309,19 @@ public class StressIT {
             // Step 8: Stop validators
             if (writeReadValidatorThreads != null) {
                 for (Thread thread : writeReadValidatorThreads) {
-                    stopValidatorThread(thread);
+                    thread.interrupt();
+                    joinValidatorThread(thread);
                 }
             }
             if (lockValidatorThreads != null) {
+                // Lock validators poll the stop flag; wait for them without interrupting their cleanup.
                 for (Thread thread : lockValidatorThreads) {
-                    stopValidatorThread(thread);
+                    joinValidatorThread(thread, 45_000);
                 }
             }
             if (advancedValidatorThread != null) {
-                stopValidatorThread(advancedValidatorThread);
+                advancedValidatorThread.interrupt();
+                joinValidatorThread(advancedValidatorThread);
             }
         }
 
@@ -355,8 +362,8 @@ public class StressIT {
         long totalViolations = StressRwValidator.violationCount.get()
                 + StressLockValidator.violationCount.get()
                 + StressAdvancedValidator.violationCount.get();
-        if (totalViolations > 0 || failed) {
-            log.error("TEST FAILED: {} consistency violations detected", totalViolations);
+        if (totalViolations > 0 || failed.get()) {
+            log.error("TEST FAILED: consistency violations={}, failed={}", totalViolations, failed.get());
         } else {
             log.info("TEST PASSED: No consistency violations detected");
         }
@@ -408,7 +415,8 @@ public class StressIT {
                 + "  - Operation failures: " + StressAdvancedValidator.failureCount.get() + " (allowed)\n"
                 + "\n"
                 + "Distributed lock validation:\n"
-                + "  - Total verifications: " + StressLockValidator.verifyCount.get() + "\n"
+                + "  - Manual lock verifications: " + StressLockValidator.manualVerifyCount.get() + "\n"
+                + "  - Auto-renewal lock verifications: " + StressLockValidator.autoVerifyCount.get() + "\n"
                 + "  - Lock violations: " + StressLockValidator.violationCount.get() + "\n"
                 + "  - Operation failures: " + StressLockValidator.failureCount.get() + " (allowed)\n"
                 + "\n"
@@ -424,10 +432,17 @@ public class StressIT {
         log.info(report);
     }
 
-    private void stopValidatorThread(Thread thread) {
-        thread.interrupt();
+    private void joinValidatorThread(Thread thread) {
+        joinValidatorThread(thread, 10_000);
+    }
+
+    private void joinValidatorThread(Thread thread, long timeoutMillis) {
         try {
-            thread.join(10 * 1000);
+            thread.join(Tick.tick(timeoutMillis));
+            if (thread.isAlive()) {
+                failed.set(true);
+                log.error("Validator did not stop: {}", thread.getName());
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

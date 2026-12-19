@@ -19,17 +19,9 @@ import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.LifeCircle;
 
 /**
- * The auto-renewal lock. If the current client is not holding the lock, the client will try to acquire it
- * in background forever; If the lock is held by the current client, the client will try to renew the lease
- * periodically in background.
- *
- * <p>
- * This interface generally used to implement leader election among multiple clients, the client which holds
- * the lock is the leader.
- *
- * <p>
- * Any exception occurred during the acquire or renew operation will be processed internally,
- * and the user just need to provide an AutoRenewLockListener to get notified when the lock is acquired or lost.
+ * Call {@link #start()} to acquire the lock and renew its lease in the background. If the lease
+ * expires, the client tries to acquire the lock again. A typical use is leader election.
+ * The client retries failures without waiting for the {@link AutoRenewalLockListener}.
  *
  * @see AutoRenewalLockListener
  * @author huangli
@@ -64,11 +56,8 @@ public interface AutoRenewalLock extends LifeCircle {
     void start();
 
     /**
-     * Safely close the lock, and remove it from KvClient.
-     * After close, call createAutoRenewLock() in KvClient will get a new created instance.
-     * This method try to asynchronously release the lock if the current client is the owner of the lock or
-     * the ownership status cannot be determined (e.g., due to a network error).
-     *
+     * Stop acquisition and renewal, remove the started lock from the client and attempt to release it
+     * asynchronously. This does not wait for listener delivery.
      */
     @Override
     void stop(DtTime timeout);

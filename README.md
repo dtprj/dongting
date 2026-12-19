@@ -198,7 +198,8 @@ The built-in DtKV in Dongting supports the following features:
 `DtKV` uses `.` as a separator for keys. For example, you can access `key1` under the `dir1` directory
 using `"dir1.key1"`. The value cannot be null or empty string.
 
-To use the `DtKV` client, you need to include the `dongting-client.jar` (300+KB), with no other dependencies.
+Applications only need `dongting-client.jar`. Use `KvClient` for KV operations and `MqClient` for messaging.
+Each standalone client starts and stops its own `RaftClient`.
 
 The following is a simple example of initializing the `DtKV` client:
 ```java
@@ -206,9 +207,9 @@ The following is a simple example of initializing the `DtKV` client:
 int groupId = 1;
 KvClient kvClient = new KvClient();
 kvClient.start();
+// Register nodes before using their IDs in a group.
 // add node definition at runtime, each node has a unique positive integer id and a host:servicePort address
-kvClient.getRaftClient().clientAddNode("1,127.0.0.1:9332");
-// kvClient.getRaftClient().clientAddNode("1,192.168.0.1:9332;2,192.168.0.2:9332;3,192.168.0.3:9332");
+kvClient.getRaftClient().clientAddNode("1,192.168.0.1:9332;2,192.168.0.2:9332;3,192.168.0.3:9332");
 // add group definition at runtime, here we add a group with groupId 1 and 3 nodes with ids 1, 2, and 3
 kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1,2,3});
 ```
@@ -218,20 +219,37 @@ One is the **replicate port**, default 9331, which is used for internal communic
 The `AdminRaftClient` also connects to this port.
 The other is the **service port**, default 9332, which is used for connections from clients like `KvClient`.
 
-`KvClient` provides synchronous and asynchronous interfaces. For a single `KvClient`, asynchronous operations
-achieve maximum throughput, while synchronous operations require many threads (or virtual threads) to reach higher throughput.
-It is important to note that callbacks for asynchronous operations may be executed on raft thread or IO threads.
-Therefore, you should never perform any blocking or CPU-intensive operations within these callbacks.
-If you are unsure or lack advanced skills, it is strongly recommended to use the synchronous interface.
+Use `getRaftClient()` to configure nodes and routing. Although public, `RaftClient` is not a standalone application
+client. Do not assemble shared clients yourself. Sharing is only for reusing connections when one process accesses
+both KV and MQ groups. **A `RaftClient` supports at most one `KvClient` and one `MqClient`, even for disjoint groups.**
+The planned `DtClient` will construct both clients to register their processors, start the shared `RaftClient`,
+then start the two clients. Shutdown runs in reverse order. Neither client starts or stops a shared `RaftClient`.
 
-Here is a simple example of using the `KvClient`:
+### Synchronous calls, asynchronous calls and callback threads
+
 ```java
-// sync put
+// A synchronous call waits for completion.
 kvClient.put(groupId, "key1".getBytes(), "value1".getBytes());
-kvClient.put(groupId, "key1".getBytes(), "value1".getBytes(), (raftIndex, ex) -> {
-    // do something that neither blocks nor consumes CPU.
+// An asynchronous call delivers the result to a callback.
+kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
+    // Check ex first. On success, a null node means the key was not found.
 });
 ```
+
+* **Backpressure:** `NioClientConfig.maxOutRequests` and `maxOutBytes` limit the number and size of in-flight
+  business requests. **Even an asynchronous call can wait for capacity on the calling thread.** A request holds
+  one permit across routing and retries and releases it without waiting for callback delivery. Routing probes,
+  watch synchronization and heartbeats, and lock operations including renewal do not consume business permits.
+* **Default delivery:** The client's business thread pool delivers ordinary async RPC callbacks, completes futures
+  returned by routing and admin APIs, and notifies application listeners. Both clients and servers require
+  `bizThreads > 0`. Synchronous APIs do not depend on this pool.
+* **Watches and locks:** `getWatchManager().setListener(listener)` delivers events serially across all groups
+  on the client. Pending changes to the same key may be coalesced. Alternatively, use `takeEvent()` without a
+  listener. Lock callbacks and events are serialized per lock. Slow listeners do not delay heartbeats or renewal,
+  but the lock state may have changed by the time an event arrives.
+
+These rules apply to the high-level clients. Low-level `NioClient` transport callbacks and `ChannelListener`
+methods can run directly on the IO thread and must not block.
 
 For detailed usage of the `KvClient` class, please refer to Javadocs.
 

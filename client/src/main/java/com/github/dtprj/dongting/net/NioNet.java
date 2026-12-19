@@ -64,9 +64,7 @@ public abstract class NioNet extends AbstractLifeCircle {
         }
     }
 
-    /**
-     * register processor use default executor.
-     */
+    /** Register before startup to run the processor on the biz executor. */
     public void register(int cmd, ReqProcessor<?> processor) {
         if (status != STATUS_NOT_START) {
             throw new DtException("processor should register before start");
@@ -75,9 +73,7 @@ public abstract class NioNet extends AbstractLifeCircle {
         nioStatus.registerProcessor(cmd, processor);
     }
 
-    /**
-     * register processor use specific executor, if executorService is null, run in io thread.
-     */
+    /** Register before startup. A null executor runs the processor directly on IO; it must not block. */
     public void register(int cmd, ReqProcessor<?> processor, Executor executor) {
         if (status != STATUS_NOT_START) {
             throw new DtException("processor should register before start");

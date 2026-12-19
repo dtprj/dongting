@@ -30,11 +30,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -52,10 +51,12 @@ public class StressLockValidator implements Runnable {
     private final int groupId;
     private final int validatorId;
     private final long lockLeaseMillis;
-    public static final AtomicLong verifyCount = new AtomicLong();
+    public static final AtomicLong manualVerifyCount = new AtomicLong();
+    public static final AtomicLong autoVerifyCount = new AtomicLong();
     public static final AtomicLong violationCount = new AtomicLong();
     public static final AtomicLong failureCount = new AtomicLong();
     private final AtomicBoolean stop;
+    private final AtomicBoolean failed;
 
     private final KvClient client1;
     private final KvClient client2;
@@ -71,11 +72,13 @@ public class StressLockValidator implements Runnable {
     private final DistributedLock lock2;
 
     public StressLockValidator(int groupId, int validatorId, long lockLeaseMillis,
-                               BiFunction<String, UUID, KvClient> clientFactory, AtomicBoolean stop) {
+                               BiFunction<String, UUID, KvClient> clientFactory,
+                               AtomicBoolean stop, AtomicBoolean failed) {
         this.groupId = groupId;
         this.validatorId = validatorId;
         this.lockLeaseMillis = lockLeaseMillis;
         this.stop = stop;
+        this.failed = failed;
 
         long most = 234324325663423L;
         this.client1 = clientFactory.apply("StressLockValidator" + validatorId + "_1",
@@ -109,10 +112,11 @@ public class StressLockValidator implements Runnable {
     @Override
     public void run() {
         try {
-            // Create directory
             log.info("LockExclusivityValidator started");
             thread1.start();
             thread2.start();
+            autoLock1.start();
+            autoLock2.start();
             autoLockThread1.start();
             autoLockThread2.start();
             while (!stop.get() && violationCount.get() == 0) {
@@ -121,30 +125,58 @@ public class StressLockValidator implements Runnable {
         } catch (InterruptedException e) {
             log.debug("LockExclusivityValidator interrupted");
         } catch (Throwable e) {
+            failed.set(true);
             log.error("LockExclusivityValidator encountered unexpected error", e);
             throw new RuntimeException(e);
         } finally {
-            try {
-                thread1.interrupt();
-                thread2.interrupt();
-                autoLockThread1.interrupt();
-                autoLockThread2.interrupt();
+            thread1.interrupt();
+            thread2.interrupt();
+            autoLockThread1.interrupt();
+            autoLockThread2.interrupt();
 
-                thread1.join();
-                thread2.join();
-                autoLockThread1.join();
-                autoLockThread2.join();
+            DtTime joinTimeout = new DtTime(10, TimeUnit.SECONDS);
+            boolean interrupted = joinThread(thread1, joinTimeout);
+            interrupted |= joinThread(thread2, joinTimeout);
+            interrupted |= joinThread(autoLockThread1, joinTimeout);
+            interrupted |= joinThread(autoLockThread2, joinTimeout);
 
-                lock1.close();
-                lock2.close();
-                autoLock1.stop(new DtTime(5, TimeUnit.SECONDS));
-                autoLock2.stop(new DtTime(5, TimeUnit.SECONDS));
-                client1.stop(new DtTime(10, TimeUnit.SECONDS));
-                client2.stop(new DtTime(10, TimeUnit.SECONDS));
-            } catch (Exception e) {
-                log.error("LockExclusivityValidator stop failed", e);
+            cleanup("lock1", lock1::close);
+            cleanup("lock2", lock2::close);
+            cleanup("autoLock1", () -> autoLock1.stop(new DtTime(5, TimeUnit.SECONDS)));
+            cleanup("autoLock2", () -> autoLock2.stop(new DtTime(5, TimeUnit.SECONDS)));
+            cleanup("client1", () -> client1.stop(new DtTime(10, TimeUnit.SECONDS)));
+            cleanup("client2", () -> client2.stop(new DtTime(10, TimeUnit.SECONDS)));
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
             log.info("LockExclusivityValidator stopped");
+        }
+    }
+
+    private boolean joinThread(Thread thread, DtTime timeout) {
+        boolean interrupted = false;
+        while (thread.isAlive()) {
+            long restMillis = timeout.rest(TimeUnit.MILLISECONDS);
+            if (restMillis <= 0) {
+                failed.set(true);
+                log.error("LockExclusivityValidator worker did not stop: {}", thread.getName());
+                return interrupted;
+            }
+            try {
+                thread.join(restMillis);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        return interrupted;
+    }
+
+    private void cleanup(String name, Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable e) {
+            failed.set(true);
+            log.error("LockExclusivityValidator cleanup failed: {}", name, e);
         }
     }
 
@@ -177,7 +209,7 @@ public class StressLockValidator implements Runnable {
                 }
                 if (locked) {
                     try {
-                        runCheckOnce("lockTestKey", myClient, myLock::isHeldByCurrentClient,
+                        runCheckOnce("lockTestKey", manualVerifyCount, myClient, myLock::isHeldByCurrentClient,
                                 otherLock::isHeldByCurrentClient);
                     } finally {
                         try {
@@ -200,8 +232,7 @@ public class StressLockValidator implements Runnable {
         private final KvClient myClient;
         private AutoRenewalLock myLock;
         private AutoRenewalLock otherLock;
-        private final ReentrantLock reentrantLock = new ReentrantLock();
-        private final Condition cond = reentrantLock.newCondition();
+        private final Semaphore acquired = new Semaphore(0);
 
         private AutoLockThread(KvClient myClient) {
             this.myClient = myClient;
@@ -210,34 +241,22 @@ public class StressLockValidator implements Runnable {
         @Override
         public void onAcquired(AutoRenewalLock lock) {
             log.info("auto lock acquired: {}", lock);
-            reentrantLock.lock();
-            try {
-                cond.signalAll();
-            } finally {
-                reentrantLock.unlock();
-            }
+            acquired.release();
         }
 
         @Override
         public void onLost(AutoRenewalLock lock) {
             log.info("auto lock lost: {}", lock);
-            onAcquired(lock);
         }
 
         @Override
         public void run() {
             try {
                 while (!stop.get() && violationCount.get() == 0) {
-                    if (myLock.isHeldByCurrentClient()) {
-                        runCheckOnce("autoLockTestKey", myClient, myLock::isHeldByCurrentClient,
+                    acquired.acquire();
+                    while (!stop.get() && violationCount.get() == 0 && myLock.isHeldByCurrentClient()) {
+                        runCheckOnce("autoLockTestKey", autoVerifyCount, myClient, myLock::isHeldByCurrentClient,
                                 otherLock::isHeldByCurrentClient);
-                    } else {
-                        reentrantLock.lock();
-                        try {
-                            cond.await();
-                        } finally {
-                            reentrantLock.unlock();
-                        }
                     }
                 }
             } catch (InterruptedException e) {
@@ -249,8 +268,8 @@ public class StressLockValidator implements Runnable {
         }
     }
 
-    private void runCheckOnce(String key, KvClient client, Supplier<Boolean> heldBySelf, Supplier<Boolean> heldByOther)
-            throws InterruptedException {
+    private void runCheckOnce(String key, AtomicLong verifyCount, KvClient client,
+                              Supplier<Boolean> heldBySelf, Supplier<Boolean> heldByOther) throws InterruptedException {
         byte[] keyBytes = key(key).getBytes(StandardCharsets.UTF_8);
 
         KvNode n;

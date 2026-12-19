@@ -833,9 +833,7 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     /**
-     * Remove all watches for all groups and notify servers to stop pushing.
-     * If the client is stopping, only local cleanup is performed and the server is not notified.
-     * This method should be called when client is closing to prevent further notifications.
+     * Remove all watches and asynchronously notify the servers. Client shutdown performs local cleanup only.
      */
     public void removeAllWatch() {
         lock.lock();

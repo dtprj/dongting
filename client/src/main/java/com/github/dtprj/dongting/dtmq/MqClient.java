@@ -36,6 +36,7 @@ import static com.github.dtprj.dongting.codec.DecoderCallbackCreator.VOID_DECODE
 
 /**
  * Client for sending and pulling dtmq messages. Register nodes and groups through {@link #getRaftClient()}.
+ * Async calls may wait for outbound capacity. Callback dispatch follows {@link RaftClientConfig#useBizExecutor}.
  */
 public class MqClient extends AbstractLifeCircle {
     private static final DecoderCallbackCreator<MqPullResp> PULL_DECODER =
@@ -55,7 +56,7 @@ public class MqClient extends AbstractLifeCircle {
         this(config, new RaftClient(raftConfig, nioConfig), true);
     }
 
-    /** Share a RaftClient, e.g. with KvClient. Stopping this MqClient does not cancel requests already submitted. */
+    /** For internal sharing with KvClient. Stopping this client does not cancel requests submitted to {@link RaftClient}. */
     public MqClient(MqClientConfig config, RaftClient raftClient) {
         this(config, raftClient, false);
     }
