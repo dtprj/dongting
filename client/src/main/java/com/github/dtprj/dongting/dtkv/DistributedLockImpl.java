@@ -30,6 +30,7 @@ import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.RaftClient;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
@@ -60,7 +61,7 @@ public class DistributedLockImpl implements DistributedLock {
     final LockManager lockManager;
     final int groupId;
     final ByteArray key;
-    private final ReentrantLock opLock = new ReentrantLock();
+    final ReentrantLock opLock = new ReentrantLock();
 
     /**
      * Each rpc should increase the operationId by 1. When receive Commands.DTKV_LOCK_PUSH, check if
@@ -93,16 +94,7 @@ public class DistributedLockImpl implements DistributedLock {
         resetLeaseEndNanos();
     }
 
-    void fireCallbackTask(Runnable task) {
-        opLock.lock();
-        try {
-            fireCallbackTaskInLock(task);
-        } finally {
-            opLock.unlock();
-        }
-    }
-
-    private void fireCallbackTaskInLock(Runnable task) {
+    void fireCallbackTaskInLock(Runnable task) {
         if (sequentialTasks == null) {
             sequentialTasks = new ArrayDeque<>(4);
         }
@@ -179,6 +171,14 @@ public class DistributedLockImpl implements DistributedLock {
         private void start() {
             opLock.lock();
             try {
+                startInLock();
+            } finally {
+                opLock.unlock();
+            }
+        }
+
+        private void startInLock() {
+            try {
                 if (state == STATE_CLOSED) {
                     throw new IllegalStateException("lock is closed");
                 }
@@ -191,8 +191,6 @@ public class DistributedLockImpl implements DistributedLock {
                 }
             } catch (Throwable e) {
                 markFinishInLock(null, e);
-            } finally {
-                opLock.unlock();
             }
         }
 
@@ -215,17 +213,13 @@ public class DistributedLockImpl implements DistributedLock {
             }
 
             if (waiter != null) {
-                // Only the private waiter can be completed under opLock.
                 waiter.call(result, ex);
+            } else if (autoRenewal != null) {
+                autoRenewal.onResultInLock(result, ex);
             } else if (callback != null) {
                 opResult = result;
                 opEx = ex;
-                if (autoRenewal != null) {
-                    // Continue outside opLock, even for a synchronous send failure.
-                    lockManager.ioExecutor.execute(this);
-                } else {
-                    fireCallbackTaskInLock(this);
-                }
+                fireCallbackTaskInLock(this);
             }
         }
 
@@ -392,10 +386,10 @@ public class DistributedLockImpl implements DistributedLock {
         newTryLockOp(leaseMillis, waitLockTimeoutMillis).executeAsync(callback);
     }
 
-    void acquireOrRenew(long leaseMillis, boolean acquired, FutureCallback<Boolean> callback) {
+    void acquireOrRenewInLock(long leaseMillis, boolean acquired) {
         Op op = acquired ? new Op(Op.OP_TYPE_RENEW, leaseMillis, 0)
                 : new Op(Op.OP_TYPE_TRY_LOCK, leaseMillis, leaseMillis);
-        op.executeAsync(callback);
+        op.startInLock();
     }
 
     private Op newTryLockOp(long leaseMillis, long waitLockTimeoutMillis) {
@@ -471,14 +465,21 @@ public class DistributedLockImpl implements DistributedLock {
             if (expireListener != null) {
                 fireCallbackTaskInLock(expireListener);
             }
-            if (currentOp != null) {
-                currentOp.markFinishInLock(null, new NetException("lock expired and op canceled"));
+            cancelInLock("lock expired and op canceled");
+            if (autoRenewal != null) {
+                autoRenewal.startTaskInLock();
             }
         } finally {
             opLock.unlock();
         }
+    }
+
+    private void cancelInLock(String reason) {
         if (autoRenewal != null) {
-            autoRenewal.onExpire();
+            autoRenewal.cancelTaskInLock();
+        }
+        if (currentOp != null) {
+            currentOp.markFinishInLock(null, new NetException(reason));
         }
     }
 
@@ -589,9 +590,7 @@ public class DistributedLockImpl implements DistributedLock {
             }
             int oldState = state;
             state = STATE_CLOSED;
-            if (currentOp != null) {
-                currentOp.markFinishInLock(null, new NetException("canceled by close"));
-            }
+            cancelInLock("canceled by close");
 
             boolean needSendUnlock = (oldState == STATE_LOCKED || oldState == STATE_UNKNOWN)
                     && (newLeaseEndNanos - System.nanoTime() > 0);
@@ -599,10 +598,7 @@ public class DistributedLockImpl implements DistributedLock {
 
             cancelExpireTask();
 
-            if (autoRenewal != null) {
-                lockManager.ioExecutor.execute(autoRenewal::cancelTask);
-            }
-            if (needSendUnlock) {
+            if (needSendUnlock && lockManager.raftClient.getStatus() == RaftClient.STATUS_RUNNING) {
                 sendUnlock(null);
             }
         } catch (Exception e) {

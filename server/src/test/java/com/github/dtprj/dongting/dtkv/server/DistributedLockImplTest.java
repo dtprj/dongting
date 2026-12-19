@@ -17,13 +17,13 @@ package com.github.dtprj.dongting.dtkv.server;
 
 import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
+import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -49,13 +49,6 @@ class DistributedLockImplTest extends ServerClientLockTest {
     @AfterAll
     public static void teardown() {
         stopServerClient();
-    }
-
-    @BeforeEach
-    public void beforeEach() {
-        client1.reset();
-        client2.reset();
-        client3.reset();
     }
 
     // ========== P0: Basic lock/unlock operations ==========
@@ -158,8 +151,10 @@ class DistributedLockImplTest extends ServerClientLockTest {
         byte[] key = "test-lock-5".getBytes();
         DistributedLock lock1 = client1.createLock(groupId, key);
         DistributedLock lock2 = client2.createLock(groupId, key);
-        DistributedLock lock3 = client3.createLock(groupId, key);
+        KvClient client3 = new KvClient();
         try {
+            startClient(client3);
+            DistributedLock lock3 = client3.createLock(groupId, key);
             assertTrue(lock2.tryLock(60000, 0));
             // Wait for both contenders to queue on the server before releasing the lock.
             Future<Boolean> f1 = client1.getRaftClient().getNioClient().getBizExecutor()
@@ -180,7 +175,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
         } finally {
             lock1.close();
             lock2.close();
-            lock3.close();
+            stopClient(client3);
         }
     }
 

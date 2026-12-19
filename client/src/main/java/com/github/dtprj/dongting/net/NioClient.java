@@ -117,6 +117,7 @@ public class NioClient extends NioNet implements ChannelListener {
         lock.lock();
         try {
             while (connectCount < targetConnectCount) {
+                checkRunning();
                 if (!connectCond.await(timeout.rest(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS)) {
                     throw new NetTimeoutException("NioClient wait start timeout. timeout="
                             + timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms, connectCount=" + connectCount);
@@ -188,6 +189,13 @@ public class NioClient extends NioNet implements ChannelListener {
 
     @Override
     protected void doStop(DtTime timeout, boolean force) {
+        lock.lock();
+        try {
+            connectCond.signalAll();
+            permitCond.signalAll();
+        } finally {
+            lock.unlock();
+        }
         if (!force) {
             CompletableFuture<Void> pf = worker.prepareStop(timeout);
             try {

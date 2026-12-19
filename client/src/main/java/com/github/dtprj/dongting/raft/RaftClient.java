@@ -73,7 +73,6 @@ import static java.util.Objects.requireNonNull;
  */
 public class RaftClient extends AbstractLifeCircle {
     private static final DtLog log = DtLogs.getLogger(RaftClient.class);
-    private static volatile ExecutorService fallbackExecutor;
     private final RaftClientConfig config;
     protected final NioClient nioClient;
     // key is nodeId
@@ -100,8 +99,8 @@ public class RaftClient extends AbstractLifeCircle {
         this.nioClient = new NioClient(nioClientConfig);
         this.ioExecutor = task -> {
             if (!nioClient.runInIoThread(task)) {
-                // The worker has closed. Don't run cleanup under the raft lock or on the timer thread.
-                getFallbackExecutor().execute(task);
+                // The worker may still be draining previously accepted tasks.
+                Fallback.IO.execute(task);
             }
         };
         this.groupInfoManager = new GroupInfoManagerImpl(this, nioClient, lock);
@@ -675,24 +674,16 @@ public class RaftClient extends AbstractLifeCircle {
                 es.execute(task);
                 return;
             } catch (RejectedExecutionException e) {
-                log.error("task submit rejected, run it in fallback executor", e);
+                log.debug("biz executor rejected task, using fallback executor");
             }
         }
-        getFallbackExecutor().execute(task);
+        Fallback.BIZ.execute(task);
     }
 
-    private static ExecutorService getFallbackExecutor() {
-        ExecutorService es = fallbackExecutor;
-        if (es == null) {
-            synchronized (RaftClient.class) {
-                es = fallbackExecutor;
-                if (es == null) {
-                    es = Executors.newSingleThreadExecutor(new DtThreadFactory("DtClientFallbackExecutor", true));
-                    fallbackExecutor = es;
-                }
-            }
-        }
-        return es;
+    // Shutdown cleanup must never queue behind a blocking user callback.
+    private static final class Fallback {
+        static final Executor IO = Executors.newSingleThreadExecutor(new DtThreadFactory("DtClientIoFallback", true));
+        static final Executor BIZ = Executors.newSingleThreadExecutor(new DtThreadFactory("DtClientFallbackExecutor", true));
     }
 
     public DtTime createDefaultTimeout() {

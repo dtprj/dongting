@@ -49,8 +49,7 @@ public abstract class NioNet extends AbstractLifeCircle {
     private final PerfCallback perfCallback;
 
     protected final ReentrantLock lock = new ReentrantLock();
-    private final Condition pendingReqCond = lock.newCondition();
-    private final Condition pendingBytesCond = lock.newCondition();
+    final Condition permitCond = lock.newCondition();
 
     private final boolean server;
 
@@ -150,26 +149,18 @@ public abstract class NioNet extends AbstractLifeCircle {
                 if (request.permitBytes != 0) {
                     throw new IllegalStateException("request already holds a permit");
                 }
-                if (maxPending > 0 && nioStatus.outPendingRequests + 1 > maxPending) {
+                boolean tooMany = maxPending > 0 && nioStatus.outPendingRequests >= maxPending;
+                if (tooMany || (maxPendingBytes > 0 && nioStatus.outPendingBytes + estimateSize > maxPendingBytes)) {
+                    String reason = tooMany ? "too many pending requests" : "too many pending bytes";
                     if (noWait) {
-                        throw new NetPermitException("too many pending requests");
+                        throw new NetPermitException(reason);
                     }
-                    if (!pendingReqCond.await(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS)) {
-                        throw new NetTimeoutException("too many pending requests, client wait permit timeout in "
+                    checkRunning();
+                    if (!permitCond.await(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS)) {
+                        throw new NetTimeoutException(reason + ", client wait permit timeout in "
                                 + timeout.getTimeout(TimeUnit.MILLISECONDS) + " ms", true);
                     }
-                    // re-check all
-                    continue;
-                }
-                if (maxPendingBytes > 0 && nioStatus.outPendingBytes + estimateSize > maxPendingBytes) {
-                    if (noWait) {
-                        throw new NetPermitException("too many pending bytes");
-                    }
-                    if (!pendingBytesCond.await(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS)) {
-                        throw new NetTimeoutException("too many pending bytes, client wait permit timeout in "
-                                + timeout.getTimeout(TimeUnit.MILLISECONDS) + " ms", true);
-                    }
-                    // re-check all
+                    checkRunning();
                     continue;
                 }
                 request.permitBytes = estimateSize;
@@ -188,14 +179,17 @@ public abstract class NioNet extends AbstractLifeCircle {
         Objects.requireNonNull(callback);
         Objects.requireNonNull(request);
         DtUtil.checkPositive(request.command, "request.command");
-
-        if (status != STATUS_RUNNING) {
-            throw new NetException("error NioNet state: " + status, true);
-        }
+        checkRunning();
 
         int estimateSize = checkPacketSize(request);
         DtUtil.JDK_OPS.acquireFence();
         return estimateSize;
+    }
+
+    final void checkRunning() {
+        if (status != STATUS_RUNNING) {
+            throw new NetException("error NioNet state: " + status, true);
+        }
     }
 
     private int checkPacketSize(WritePacket request) {
@@ -240,8 +234,7 @@ public abstract class NioNet extends AbstractLifeCircle {
                 BugLog.log("pendingBytes is " + nioStatus.outPendingBytes);
                 nioStatus.outPendingBytes = 0;
             }
-            pendingReqCond.signalAll();
-            pendingBytesCond.signalAll();
+            permitCond.signalAll();
         } finally {
             lock.unlock();
         }

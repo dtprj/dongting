@@ -160,14 +160,15 @@ public class WatchManager implements ChannelListener, ServerEventListener {
 
     void unregisterListeners() {
         groupInfoManager.removeInternalServerEventListener(this);
-        // The channel listener list is not thread safe. A stopped listener is inert.
-        if (nioClient.getStatus() == NioClient.STATUS_STOPPED) {
-            nioClient.getConfig().channelListeners.remove(this);
+        // Only the worker can safely modify this list, even if stop() has timed out.
+        if (nioClient.getStatus() == NioClient.STATUS_RUNNING) {
+            nioClient.runInIoThread(() -> nioClient.getConfig().channelListeners.remove(this));
         }
     }
 
     private boolean isStopped() {
-        return kvClient.getStatus() >= KvClient.STATUS_PREPARE_STOP;
+        return kvClient.getStatus() >= KvClient.STATUS_PREPARE_STOP
+                || raftClient.getStatus() >= RaftClient.STATUS_PREPARE_STOP;
     }
 
     private void checkKeys(byte[][] keys) {

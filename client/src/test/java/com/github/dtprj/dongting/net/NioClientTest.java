@@ -50,6 +50,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -718,31 +719,25 @@ public class NioClientTest {
     }
 
     @Test
-    public void waitAutoConnectTimeoutTest() throws Exception {
+    public void stopWakesConnectAndPermitWaiters() throws Exception {
         NioClientConfig c = new NioClientConfig();
-        c.cleanInterval = 0;
-        c.selectTimeout = 1;
+        c.maxOutBytes = 1; // No request can get a permit, so no release can wake the waiter.
         client = new NioClient(c);
         client.start();
-        client.waitStart(new DtTime(1, TimeUnit.SECONDS));
-        Peer peer = client.addPeer(new HostPort("110.110.110.110", 2345)).get();
-
-        ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.wrap(new byte[]{1}));
-        wf.command = Commands.CMD_PING;
-
-        CompletableFuture<Void> f = new CompletableFuture<>();
-        client.sendRequest(peer, wf, ctx -> new RefBufferDecoderCallback(),
-                new DtTime(1, TimeUnit.MILLISECONDS), (result, ex) -> {
-                    if (ex != null) {
-                        if (ex.getMessage().equals("wait connect timeout")) {
-                            f.complete(null);
-                        } else {
-                            f.completeExceptionally(ex);
-                        }
-                    } else {
-                        f.completeExceptionally(new Exception("not fail"));
-                    }
-                });
+        DtTime timeout = new DtTime(tick(5000), TimeUnit.MILLISECONDS);
+        FutureTask<Void> connect = new FutureTask<>(() -> client.waitConnect(1, timeout), null);
+        FutureTask<Boolean> permit = new FutureTask<>(() -> client.acquirePermit(new SimpleWritePacket(null), timeout));
+        Thread t1 = new Thread(connect);
+        Thread t2 = new Thread(permit);
+        t1.start();
+        t2.start();
+        WaitUtil.waitUtil(() -> t1.getState() == Thread.State.TIMED_WAITING
+                && t2.getState() == Thread.State.TIMED_WAITING, tick(500));
+        client.stop(new DtTime(tick(500), TimeUnit.MILLISECONDS));
+        for (FutureTask<?> f : List.of(connect, permit)) {
+            ExecutionException e = assertThrows(ExecutionException.class, () -> f.get(tick(500), TimeUnit.MILLISECONDS));
+            assertEquals(NetException.class, e.getCause().getClass());
+        }
     }
 
     @Test

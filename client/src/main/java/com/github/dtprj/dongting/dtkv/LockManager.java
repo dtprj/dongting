@@ -36,7 +36,7 @@ public class LockManager {
     private static final DtLog log = DtLogs.getLogger(LockManager.class);
 
     private final HashMap<Integer, HashMap<ByteArray, DistributedLockImpl>> lockMap = new HashMap<>();
-    final ReentrantLock managerOpLock = new ReentrantLock();
+    private final ReentrantLock managerOpLock = new ReentrantLock();
 
     final KvClient kvClient;
     final RaftClient raftClient;
@@ -62,13 +62,13 @@ public class LockManager {
 
     private DistributedLockImpl createLock(int groupId, byte[] key, Runnable expireListener, long leaseMillis,
                                            AutoRenewalLockListener listener) {
-        if (groupInfoManager.getGroup(groupId) == null) {
-            throw new RaftException("group not found: " + groupId);
-        }
-
         ByteArray keyBytes = new ByteArray(key);
         managerOpLock.lock();
         try {
+            kvClient.checkStatus();
+            if (groupInfoManager.getGroup(groupId) == null) {
+                throw new RaftException("group not found: " + groupId);
+            }
             HashMap<ByteArray, DistributedLockImpl> m = lockMap.computeIfAbsent(groupId, k -> new HashMap<>());
             if (m.containsKey(keyBytes)) {
                 throw new IllegalStateException("lock exists for the key: " + keyBytes);
@@ -93,18 +93,7 @@ public class LockManager {
         managerOpLock.lock();
         try {
             HashMap<ByteArray, DistributedLockImpl> m = lockMap.get(lock.groupId);
-            if (m == null) {
-                log.error("no lock map found, groupId={}, key={}", lock.groupId, lock.key);
-                return;
-            }
-            DistributedLockImpl current = m.get(lock.key);
-            if (current == null) {
-                log.error("no lock found, groupId={}, key={}", lock.groupId, lock.key);
-                return;
-            }
-
-            if (current != lock) {
-                log.error("lock not same, groupId={}, key={}", lock.groupId, lock.key);
+            if (m == null || m.get(lock.key) != lock) {
                 return;
             }
 

@@ -21,7 +21,6 @@ import com.github.dtprj.dongting.dtkv.AutoRenewalLockListener;
 import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -47,13 +46,6 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
     @AfterAll
     public static void teardown() {
         stopServerClient();
-    }
-
-    @BeforeEach
-    public void beforeEach() {
-        client1.reset();
-        client2.reset();
-        client3.reset();
     }
 
     static class Listener implements AutoRenewalLockListener {

@@ -125,7 +125,7 @@ public class KvClient extends AbstractLifeCircle {
         }
     }
 
-    private void checkStatus() {
+    final void checkStatus() {
         if (getStatus() != STATUS_RUNNING) {
             throw new IllegalStateException("KvClient is not running");
         }
@@ -682,9 +682,7 @@ public class KvClient extends AbstractLifeCircle {
      * @throws IllegalStateException if an DistributedLock or AutoRenewLock instance exists with the same key
      */
     public DistributedLock createLock(int groupId, byte[] key) throws IllegalStateException {
-        checkKey(key, false);
-        checkStatus();
-        return lockManager.createLock(groupId, key, null);
+        return createLock(groupId, key, null);
     }
 
     /**
@@ -700,7 +698,6 @@ public class KvClient extends AbstractLifeCircle {
      */
     public DistributedLock createLock(int groupId, byte[] key, Runnable expireListener) throws IllegalStateException {
         checkKey(key, false);
-        checkStatus();
         return lockManager.createLock(groupId, key, expireListener);
     }
 
@@ -721,7 +718,6 @@ public class KvClient extends AbstractLifeCircle {
         Objects.requireNonNull(listener);
         DtUtil.checkPositive(leaseMillis, "leaseMillis");
         checkKey(key, false);
-        checkStatus();
         return lockManager.createAutoRenewLock(groupId, key, leaseMillis, listener);
     }
 
@@ -734,15 +730,13 @@ public class KvClient extends AbstractLifeCircle {
         }
     }
 
+    @Override
     protected void doStop(DtTime timeout, boolean force) {
-        try {
-            lockManager.removeAllLock();
-            watchManager.removeAllWatch();
-            if (ownRaftClient) {
-                raftClient.stop(timeout);
-            }
-        } finally {
-            watchManager.unregisterListeners();
+        watchManager.unregisterListeners();
+        lockManager.removeAllLock();
+        watchManager.removeAllWatch();
+        if (ownRaftClient) {
+            raftClient.stop(timeout);
         }
     }
 

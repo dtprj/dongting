@@ -29,6 +29,7 @@ import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.raft.server.ServerTestBase;
 import com.github.dtprj.dongting.util.MockRuntimeException;
+import org.junit.jupiter.api.BeforeEach;
 
 import java.util.concurrent.TimeUnit;
 
@@ -42,8 +43,7 @@ public class ServerClientLockTest {
     protected static String serviceServersStr;
     protected static Server server;
     protected static Client client1;
-    protected static Client client2;
-    protected static Client client3;
+    protected static KvClient client2;
 
     protected static class Server extends ServerTestBase {
         ServerInfo s1;
@@ -72,9 +72,20 @@ public class ServerClientLockTest {
         config.bizThreads = 1;
         config.maxOutRequests = 1;
         config.maxInBytes = 1;
-        client1 = createClient(config);
-        client2 = createClient(new NioClientConfig());
-        client3 = createClient(new NioClientConfig());
+        KvClientConfig c = new KvClientConfig();
+        c.autoRenewalRetryMillis = new long[]{tick(5), tick(50)};
+        client1 = new Client(c, new RaftClientConfig(), config);
+        startClient(client1);
+        client2 = new KvClient();
+        startClient(client2);
+    }
+
+    @BeforeEach
+    void resetMock() {
+        client1.offline = false;
+        client1.failNextRpc = false;
+        client1.dropNextRpc = false;
+        client1.renewCount = 0;
     }
 
     protected static class Client extends KvClient {
@@ -86,13 +97,6 @@ public class ServerClientLockTest {
 
         public Client(KvClientConfig kvClientConfig, RaftClientConfig raftClientConfig, NioClientConfig nioClientConfig) {
             super(kvClientConfig, raftClientConfig, nioClientConfig);
-        }
-
-        public void reset() {
-            offline = false;
-            failNextRpc = false;
-            dropNextRpc = false;
-            renewCount = 0;
         }
 
         @Override
@@ -123,25 +127,19 @@ public class ServerClientLockTest {
         }
     }
 
-    private static Client createClient(NioClientConfig nioConfig) {
-        KvClientConfig c = new KvClientConfig();
-        // 2nd backoff must exceed the lease left at the 2nd failure (~lease/2-tick(5)), else its retry renews the lease
-        c.autoRenewalRetryMillis = new long[]{tick(5), tick(50)};
-        Client client = new Client(c, new RaftClientConfig(), nioConfig);
+    protected static void startClient(KvClient client) {
         client.start();
         client.getRaftClient().clientAddNode(serviceServersStr);
         client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int[]{1});
-        return client;
     }
 
     protected static void stopServerClient() {
         stopClient(client1);
         stopClient(client2);
-        stopClient(client3);
         server.stopServers();
     }
 
-    private static void stopClient(KvClient client) {
+    protected static void stopClient(KvClient client) {
         if (client != null) {
             client.stop(new DtTime(1, TimeUnit.SECONDS));
         }
