@@ -24,6 +24,7 @@ import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.internal.GroupInfoManagerEx;
 
 import java.util.HashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -34,12 +35,13 @@ import java.util.concurrent.locks.ReentrantLock;
 public class LockManager {
     private static final DtLog log = DtLogs.getLogger(LockManager.class);
 
-    private final HashMap<Integer, HashMap<ByteArray, LockHolder>> lockMap = new HashMap<>();
+    private final HashMap<Integer, HashMap<ByteArray, DistributedLockImpl>> lockMap = new HashMap<>();
     final ReentrantLock managerOpLock = new ReentrantLock();
 
     final KvClient kvClient;
     final RaftClient raftClient;
     final GroupInfoManagerEx groupInfoManager;
+    final Executor ioExecutor;
 
     private int nextLockId = 1;
 
@@ -47,42 +49,19 @@ public class LockManager {
         this.kvClient = kvClient;
         this.raftClient = kvClient.getRaftClient();
         this.groupInfoManager = (GroupInfoManagerEx) raftClient.getGroupInfoManager();
-    }
-
-    private static class LockHolder {
-        final DistributedLockImpl lock;
-        final AutoRenewalLockImpl wrapper;
-
-        LockHolder(DistributedLockImpl lock, AutoRenewalLockImpl wrapper) {
-            this.lock = lock;
-            this.wrapper = wrapper;
-        }
+        this.ioExecutor = groupInfoManager.getIoExecutor();
     }
 
     DistributedLock createLock(int groupId, byte[] key, Runnable expireListener) {
-        if (groupInfoManager.getGroup(groupId) == null) {
-            throw new RaftException("group not found: " + groupId);
-        }
-
-        ByteArray keyBytes = new ByteArray(key);
-        managerOpLock.lock();
-        try {
-            HashMap<ByteArray, LockHolder> m = lockMap.computeIfAbsent(groupId, k -> new HashMap<>());
-            LockHolder h = m.get(keyBytes);
-            if (h == null) {
-                DistributedLockImpl l = createLockImpl(groupId, nextLockId++, keyBytes, expireListener);
-                h = new LockHolder(l, null);
-                m.put(keyBytes, h);
-                return h.lock;
-            } else {
-                throw new IllegalStateException("lock exists for the key: " + keyBytes);
-            }
-        } finally {
-            managerOpLock.unlock();
-        }
+        return createLock(groupId, key, expireListener, 0, null);
     }
 
     AutoRenewalLock createAutoRenewLock(int groupId, byte[] key, long leaseMillis, AutoRenewalLockListener listener) {
+        return createLock(groupId, key, null, leaseMillis, listener).autoRenewal;
+    }
+
+    private DistributedLockImpl createLock(int groupId, byte[] key, Runnable expireListener, long leaseMillis,
+                                           AutoRenewalLockListener listener) {
         if (groupInfoManager.getGroup(groupId) == null) {
             throw new RaftException("group not found: " + groupId);
         }
@@ -90,18 +69,16 @@ public class LockManager {
         ByteArray keyBytes = new ByteArray(key);
         managerOpLock.lock();
         try {
-            HashMap<ByteArray, LockHolder> m = lockMap.computeIfAbsent(groupId, k -> new HashMap<>());
-            LockHolder h = m.get(keyBytes);
-            if (h == null) {
-                // the expireListener is set in AutoRenewLockImpl constructor
-                DistributedLockImpl lock = createLockImpl(groupId, nextLockId++, keyBytes, null);
-                AutoRenewalLockImpl wrapper = new AutoRenewalLockImpl(groupId, kvClient, keyBytes, leaseMillis, listener, lock);
-                h = new LockHolder(lock, wrapper);
-                m.put(keyBytes, h);
-                return wrapper;
-            } else {
+            HashMap<ByteArray, DistributedLockImpl> m = lockMap.computeIfAbsent(groupId, k -> new HashMap<>());
+            if (m.containsKey(keyBytes)) {
                 throw new IllegalStateException("lock exists for the key: " + keyBytes);
             }
+            DistributedLockImpl lock = createLockImpl(groupId, nextLockId++, keyBytes, expireListener);
+            if (listener != null) {
+                lock.autoRenewal = new AutoRenewalLockImpl(lock, leaseMillis, listener);
+            }
+            m.put(keyBytes, lock);
+            return lock;
         } finally {
             managerOpLock.unlock();
         }
@@ -112,36 +89,26 @@ public class LockManager {
         return new DistributedLockImpl(lockId, this, groupId, key, expireListener);
     }
 
-    // for unit test
-    protected long getAutoRenewalMinValidLeaseMillis() {
-        return 1;
-    }
-
     void removeLock(DistributedLockImpl lock) {
         managerOpLock.lock();
         try {
-            HashMap<ByteArray, LockHolder> m = lockMap.get(lock.groupId);
+            HashMap<ByteArray, DistributedLockImpl> m = lockMap.get(lock.groupId);
             if (m == null) {
                 log.error("no lock map found, groupId={}, key={}", lock.groupId, lock.key);
                 return;
             }
-            LockHolder h = m.get(lock.key);
-            if (h == null) {
+            DistributedLockImpl current = m.get(lock.key);
+            if (current == null) {
                 log.error("no lock found, groupId={}, key={}", lock.groupId, lock.key);
                 return;
             }
 
-            if (h.lock != lock) {
+            if (current != lock) {
                 log.error("lock not same, groupId={}, key={}", lock.groupId, lock.key);
                 return;
             }
 
-            if (h.wrapper != null) {
-                h.wrapper.closeImpl();
-            } else {
-                h.lock.closeImpl();
-            }
-
+            lock.closeImpl();
             m.remove(lock.key);
             if (m.isEmpty()) {
                 lockMap.remove(lock.groupId);
@@ -154,13 +121,9 @@ public class LockManager {
     void removeAllLock() {
         managerOpLock.lock();
         try {
-            for (HashMap<ByteArray, LockHolder> m : lockMap.values()) {
-                for (LockHolder h : m.values()) {
-                    if (h.wrapper != null) {
-                        h.wrapper.closeImpl();
-                    } else {
-                        h.lock.closeImpl();
-                    }
+            for (HashMap<ByteArray, DistributedLockImpl> m : lockMap.values()) {
+                for (DistributedLockImpl lock : m.values()) {
+                    lock.closeImpl();
                 }
             }
             lockMap.clear();
@@ -170,37 +133,27 @@ public class LockManager {
     }
 
     void processLockPush(int groupId, KvReq req, int bizCode) {
-        LockHolder h;
+        DistributedLockImpl lock;
         ByteArray key = new ByteArray(req.key);
         this.managerOpLock.lock();
         try {
-            HashMap<ByteArray, LockHolder> groupLocks = lockMap.get(groupId);
+            HashMap<ByteArray, DistributedLockImpl> groupLocks = lockMap.get(groupId);
             if (groupLocks == null) {
                 log.info("group lock map not found: groupId={}, key={}", groupId, key);
                 return;
             }
-            h = groupLocks.get(key);
-            if (h == null) {
+            lock = groupLocks.get(key);
+            if (lock == null) {
                 log.info("lock not found: groupId={}, key={}", groupId, key);
                 return;
             }
         } finally {
             this.managerOpLock.unlock();
         }
-        h.lock.processLockPush(bizCode, req.value, req.ttlMillis);
+        lock.processLockPush(bizCode, req.value, req.ttlMillis);
     }
 
     Future<?> scheduleInIoThread(Runnable task, long delay, TimeUnit unit) {
-        return DtUtil.SCHEDULED_SERVICE.schedule(() -> groupInfoManager.getIoExecutor().execute(task), delay, unit);
-    }
-
-    Future<?> scheduleTask(Runnable task, long delay, TimeUnit unit) {
-        if (delay == 0) {
-            return raftClient.submitInBizExecutor(task);
-        } else {
-            // run task in the client executor, don't block DtUtil.SCHEDULED_SERVICE
-            Runnable r = () -> raftClient.submitInBizExecutor(task);
-            return DtUtil.SCHEDULED_SERVICE.schedule(r, delay, unit);
-        }
+        return DtUtil.SCHEDULED_SERVICE.schedule(() -> ioExecutor.execute(task), delay, unit);
     }
 }

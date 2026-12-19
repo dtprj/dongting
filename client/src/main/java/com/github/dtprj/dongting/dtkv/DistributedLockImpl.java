@@ -55,7 +55,8 @@ public class DistributedLockImpl implements DistributedLock {
      */
     private final int lockId;
 
-    Runnable expireListener;
+    private final Runnable expireListener;
+    AutoRenewalLockImpl autoRenewal;
     final LockManager lockManager;
     final int groupId;
     final ByteArray key;
@@ -156,7 +157,6 @@ public class DistributedLockImpl implements DistributedLock {
         private Boolean opResult;
         private Throwable opEx;
 
-        private boolean logTryLockTimeout = true;
         private boolean force;
 
         Op(int opType, long leaseMillis, long tryLockTimeoutMillis) {
@@ -220,7 +220,12 @@ public class DistributedLockImpl implements DistributedLock {
             } else if (callback != null) {
                 opResult = result;
                 opEx = ex;
-                fireCallbackTaskInLock(this);
+                if (autoRenewal != null) {
+                    // Continue outside opLock, even for a synchronous send failure.
+                    lockManager.ioExecutor.execute(this);
+                } else {
+                    fireCallbackTaskInLock(this);
+                }
             }
         }
 
@@ -238,7 +243,7 @@ public class DistributedLockImpl implements DistributedLock {
                 opLock.unlock();
             }
 
-            if (logTryLockTimeout) {
+            if (autoRenewal == null) {
                 log.info("tryLock timeout after {} ms, key: {}", tryLockTimeoutMillis, key);
             } else {
                 log.debug("tryLock timeout after {} ms, key: {}", tryLockTimeoutMillis, key);
@@ -384,13 +389,12 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void tryLock(long leaseMillis, long waitLockTimeoutMillis, FutureCallback<Boolean> callback) {
-        tryLock(leaseMillis, waitLockTimeoutMillis, callback, true);
+        newTryLockOp(leaseMillis, waitLockTimeoutMillis).executeAsync(callback);
     }
 
-    // For AutoRenewalLock internal use only
-    void tryLock(long leaseMillis, long waitLockTimeoutMillis, FutureCallback<Boolean> callback, boolean logTimeout) {
-        Op op = newTryLockOp(leaseMillis, waitLockTimeoutMillis);
-        op.logTryLockTimeout = logTimeout;
+    void acquireOrRenew(long leaseMillis, boolean acquired, FutureCallback<Boolean> callback) {
+        Op op = acquired ? new Op(Op.OP_TYPE_RENEW, leaseMillis, 0)
+                : new Op(Op.OP_TYPE_TRY_LOCK, leaseMillis, leaseMillis);
         op.executeAsync(callback);
     }
 
@@ -472,6 +476,9 @@ public class DistributedLockImpl implements DistributedLock {
             }
         } finally {
             opLock.unlock();
+        }
+        if (autoRenewal != null) {
+            autoRenewal.onExpire();
         }
     }
 
@@ -592,6 +599,9 @@ public class DistributedLockImpl implements DistributedLock {
 
             cancelExpireTask();
 
+            if (autoRenewal != null) {
+                lockManager.ioExecutor.execute(autoRenewal::cancelTask);
+            }
             if (needSendUnlock) {
                 sendUnlock(null);
             }

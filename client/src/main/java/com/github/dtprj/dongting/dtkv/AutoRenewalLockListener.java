@@ -16,13 +16,10 @@
 package com.github.dtprj.dongting.dtkv;
 
 /**
- * The listener of AutoRenewalLock. AutoRenewalLock ensures:
- * <ul>
- *     <li>The onAcquired()/onLost() callback is always invoked in sequential manner.</li>
- *     <li>The onAcquired() will not be invoked after onAcquired()</li>
- *     <li>The onLost() will not be invoked after onLost()</li>
- *     <li>If AutoRenewalLock closed when it holds the lock, the onLost() callback will be invoked.</li>
- * </ul>
+ * Events for one lock are delivered serially on the client biz executor, alternating between
+ * {@link #onAcquired} and {@link #onLost}. Closing a held lock also generates a lost event.
+ * A slow listener delays subsequent events, not renewal or reacquisition. The lock's current
+ * state may already differ from the event being delivered.
  *
  * @author huangli
  */
@@ -30,15 +27,11 @@ public interface AutoRenewalLockListener {
 
     /**
      * Invoked when the lock is successfully acquired.
-     * It will execute in bizExecutor of NioClient by default. It's recommended to do non-blocking operations
-     * in the listener, because it may block the next callbacks.
      */
     void onAcquired(AutoRenewalLock lock);
 
     /**
-     * Invoked when the lock is lost (include expire or the AutoRenewalLock instance closed when it held the lock).
-     * It will execute in bizExecutor of NioClient by default. It's recommended to do non-blocking operations
-     * in the listener, because it may block the next callbacks.
+     * Invoked when a held lock expires or is closed.
      */
     void onLost(AutoRenewalLock lock);
 }

@@ -289,7 +289,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
         try {
             Future<Thread> biz = client1.getRaftClient().getNioClient().getBizExecutor().submit(() -> {
                 assertTrue(lock.tryLock(tick(40), 0));
-                client1.mockCount = 1; // Drop the renewal RPC, only expiry can wake the waiter.
+                client1.dropNextRpc = true; // Only expiry can wake the waiter.
                 NetException ex = assertThrows(NetException.class, () -> lock.updateLease(10000));
                 assertTrue(ex.getCause().getMessage().contains("lock expired"));
                 assertFalse(lock.isHeldByCurrentClient());
@@ -379,14 +379,11 @@ class DistributedLockImplTest extends ServerClientLockTest {
     public void testNetworkTimeout(boolean failImmediate) {
         DistributedLock lock = client1.createLock(groupId, "test-lock-22".getBytes());
         try {
-            client1.mockCount = 1;
-            if (failImmediate) {
-                client1.mockFailSync = true;
-            } else {
-                client1.mockFailInCallback = true;
-            }
+            client1.offline = failImmediate;
+            client1.failNextRpc = !failImmediate;
             assertThrows(NetException.class, () -> lock.tryLock(60000, 1000));
         } finally {
+            client1.offline = false;
             lock.close();
         }
     }

@@ -16,7 +16,6 @@
 package com.github.dtprj.dongting.dtkv.server;
 
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.dtkv.AutoRenewalLock;
 import com.github.dtprj.dongting.dtkv.AutoRenewalLockListener;
 import com.github.dtprj.dongting.test.WaitUtil;
@@ -25,9 +24,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.*;
@@ -72,72 +73,49 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
     }
 
     @Test
-    void testBasicAcquireAndHold() {
-        Listener listener = new Listener();
-
-        byte[] key = "test.lock1".getBytes();
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, 5000, listener);
-        lock.start();
-
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-        assertEquals(0, listener.lostCount.get());
-        assertTrue(lock.isHeldByCurrentClient());
-        assertTrue(lock.getLeaseRestMillis() > 0);
-
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void testAutoRenewal() {
-        Listener listener = new Listener();
-
-        byte[] key = "test.lock2".getBytes();
-        long leaseMillis = tick(30);
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, leaseMillis, listener);
-        lock.start();
-
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-        AtomicLong leaseRestMillis = new AtomicLong(lock.getLeaseRestMillis());
-
-        WaitUtil.waitUtil(() -> {
-            long rest = lock.getLeaseRestMillis();
-            if (rest > 0 && rest < leaseRestMillis.get()) {
-                leaseRestMillis.set(rest);
-                return false;
-            } else {
-                return true;
+    void testRenewAndReacquireWithBlockedListener() throws Exception {
+        Thread biz = client1.getRaftClient().getNioClient().getBizExecutor()
+                .submit(Thread::currentThread).get(tick(500), TimeUnit.MILLISECONDS);
+        List<String> events = new CopyOnWriteArrayList<>();
+        CompletableFuture<Thread> first = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        AutoRenewalLockListener listener = new AutoRenewalLockListener() {
+            @Override
+            public void onAcquired(AutoRenewalLock lock) {
+                events.add("acquired");
+                first.complete(Thread.currentThread());
+                release.join();
             }
-        });
 
-        // Lock should still be held
-        assertTrue(lock.isHeldByCurrentClient());
-        assertEquals(0, listener.lostCount.get());
-
-        // Should not trigger onAcquired again
-        assertEquals(1, listener.acquiredCount.get());
-
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void testLockExpireAndReacquire() {
-        Listener listener = new Listener();
-
-        byte[] key = "test.lock3".getBytes();
-        long leaseMillis = tick(30);
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, leaseMillis, listener);
+            @Override
+            public void onLost(AutoRenewalLock lock) {
+                events.add("lost");
+            }
+        };
+        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, "test.lock1".getBytes(), tick(50), listener);
         lock.start();
+        try {
+            assertSame(biz, first.get(tick(500), TimeUnit.MILLISECONDS));
+            // After a failed renewal, both the retry and the next periodic renewal must run.
+            client1.failNextRpc = true;
+            WaitUtil.waitUtil(() -> !client1.failNextRpc, tick(500));
+            int before = client1.renewCount;
+            WaitUtil.waitUtil(() -> client1.renewCount >= before + 2, tick(500));
+            assertTrue(lock.isHeldByCurrentClient());
 
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-
-        // updateLease and its first retry fail; the backoff after the 2nd failure lets the lease expire
-        client1.mockFailInCallback = true;
-        client1.mockCount = 2;
-
-        WaitUtil.waitUtil(1, listener.lostCount::get);
-        WaitUtil.waitUtil(2, listener.acquiredCount::get);
-
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
+            // Drop a renewal. Only expiry and reacquisition can produce another renewal.
+            client1.dropNextRpc = true;
+            WaitUtil.waitUtil(() -> !client1.dropNextRpc, tick(500));
+            int dropped = client1.renewCount;
+            WaitUtil.waitUtil(() -> client1.renewCount > dropped, tick(500));
+            assertTrue(lock.isHeldByCurrentClient());
+            assertEquals(List.of("acquired"), events);
+        } finally {
+            lock.stop(new DtTime(1, TimeUnit.SECONDS));
+            release.complete(null);
+        }
+        assertFalse(lock.isHeldByCurrentClient());
+        WaitUtil.waitUtil(List.of("acquired", "lost", "acquired", "lost"), () -> events, tick(500));
     }
 
     @Test
@@ -146,54 +124,29 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
         Listener listener2 = new Listener();
 
         byte[] key = "test.lock4".getBytes();
-        long leaseMillis = tick(30);
-        AutoRenewalLock lock1 = client1.createAutoRenewalLock(groupId, key, leaseMillis, listener1);
-        AutoRenewalLock lock2 = client2.createAutoRenewalLock(groupId, key, leaseMillis, listener2);
+        AutoRenewalLock lock1 = client1.createAutoRenewalLock(groupId, key, tick(40), listener1);
+        AutoRenewalLock lock2 = client2.createAutoRenewalLock(groupId, key, tick(1000), listener2);
         lock1.start();
+        WaitUtil.waitUtil(1, listener1.acquiredCount::get);
         lock2.start();
+        WaitUtil.waitUtil(2, () -> client1.list(groupId, key).size(), tick(500));
 
-        // One of them should acquire the lock
-        WaitUtil.waitUtil(() -> listener1.acquiredCount.get() == 1 || listener2.acquiredCount.get() == 1);
+        // Keep client1 offline until client2 takes over, then let client1 rejoin the queue.
+        client1.offline = true;
+        WaitUtil.waitUtil(1, listener1.lostCount::get);
+        WaitUtil.waitUtil(1, listener2.acquiredCount::get);
+        assertFalse(lock1.isHeldByCurrentClient());
+        client1.offline = false;
+        WaitUtil.waitUtil(2, () -> client2.list(groupId, key).size(), tick(500));
 
-        // Only one should be holding the lock
-        if (lock1.isHeldByCurrentClient()) {
-            assertFalse(lock2.isHeldByCurrentClient());
-            client1.mockFailSync = true;
-            client1.mockCount = 100;
-            WaitUtil.waitUtil(1, listener1.lostCount::get);
-            WaitUtil.waitUtil(1, listener2.acquiredCount::get);
-        } else {
-            assertFalse(lock1.isHeldByCurrentClient());
-            client2.mockFailSync = true;
-            client2.mockCount = 100;
-            WaitUtil.waitUtil(1, listener2.lostCount::get);
-            WaitUtil.waitUtil(1, listener1.acquiredCount::get);
-        }
-        lock1.stop(new DtTime(1, TimeUnit.SECONDS));
         lock2.stop(new DtTime(1, TimeUnit.SECONDS));
+        WaitUtil.waitUtil(2, listener1.acquiredCount::get);
+        assertFalse(lock2.isHeldByCurrentClient());
+        lock1.stop(new DtTime(1, TimeUnit.SECONDS));
     }
 
     @Test
-    void testCloseWhileHolding() {
-        Listener listener = new Listener();
-
-        byte[] key = "test.lock5".getBytes();
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, tick(30), listener);
-        lock.start();
-
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-        assertTrue(lock.isHeldByCurrentClient());
-
-        // Close while holding
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
-
-        // Should trigger onLost
-        WaitUtil.waitUtil(1, listener.lostCount::get);
-        assertFalse(lock.isHeldByCurrentClient());
-    }
-
-    @Test
-    void testCloseBeforeAcquire() throws Exception {
+    void testCloseBeforeAcquire() {
         Listener listener1 = new Listener();
         Listener listener2 = new Listener();
 
@@ -207,70 +160,14 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
         // Second client tries to get the same lock (will wait)
         AutoRenewalLock lock2 = client2.createAutoRenewalLock(groupId, key, 1000, listener2);
         lock2.start();
-
-        // Close before acquiring
+        WaitUtil.waitUtil(2, () -> client1.list(groupId, key).size(), tick(500));
         lock2.stop(new DtTime(1, TimeUnit.SECONDS));
-        Thread.sleep(tick(5));
+        WaitUtil.waitUtil(1, () -> client1.list(groupId, key).size(), tick(500));
 
         assertEquals(0, listener2.acquiredCount.get());
         assertEquals(0, listener2.lostCount.get());
 
         lock1.stop(new DtTime(1, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void testRetryAfterUpdateLeaseFailure() throws Exception {
-        Listener listener = new Listener();
-
-        byte[] key = "test.lock7".getBytes();
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, tick(40), listener);
-        lock.start();
-
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-
-        // update lease fail and retry after tick(5)ms
-        client1.mockFailSync = true;
-        client1.mockCount = 1;
-
-        Thread.sleep(tick(40));
-
-        assertTrue(lock.isHeldByCurrentClient());
-        assertEquals(0, listener.lostCount.get());
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void testExpireDuringRpcInProgress() {
-        Listener listener = new Listener();
-        byte[] key = "testExpireDuringRpcInProgress".getBytes();
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, tick(20), listener);
-        lock.start();
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-        client1.mockDelayMillis = tick(20);
-        client1.mockCount = 1;
-        WaitUtil.waitUtil(1, listener.lostCount::get);
-        WaitUtil.waitUtil(2, listener.acquiredCount::get);
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void testRestLeaseTooSmall() {
-        Listener listener = new Listener(){
-            @Override
-            public void onLost(AutoRenewalLock lock) {
-                super.onLost(lock);
-                client1.autoRenewalMinValidLeaseMillis = 1;
-            }
-        };
-        byte[] key = "testRestLeaseTooSmall".getBytes();
-        AutoRenewalLock lock = client1.createAutoRenewalLock(groupId, key, tick(20), listener);
-        lock.start();
-        WaitUtil.waitUtil(1, listener.acquiredCount::get);
-        client1.autoRenewalMinValidLeaseMillis = 10000;
-        DtUtil.JDK_OPS.fullFence();
-        WaitUtil.waitUtil(1, listener.lostCount::get);
-        WaitUtil.waitUtil(2, listener.acquiredCount::get);
-        lock.stop(new DtTime(1, TimeUnit.SECONDS));
     }
 
     @Test

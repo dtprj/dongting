@@ -17,16 +17,13 @@ package com.github.dtprj.dongting.dtkv.server;
 
 import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.dtkv.DistributedLockImpl;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvClientConfig;
-import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.LockManager;
-import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.NioClientConfig;
-import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
@@ -82,24 +79,20 @@ public class ServerClientLockTest {
 
     protected static class Client extends KvClient {
 
-        protected int mockCount = 0;
-        protected boolean mockFailSync;
-        protected boolean mockFailInCallback;
-        protected int mockRpcResult = KvCodes.SUCCESS;
-        protected long mockDelayMillis = 0;
-        protected long autoRenewalMinValidLeaseMillis = 0;
+        protected volatile boolean offline;
+        protected volatile boolean failNextRpc;
+        protected volatile boolean dropNextRpc;
+        protected volatile int renewCount;
 
         public Client(KvClientConfig kvClientConfig, RaftClientConfig raftClientConfig, NioClientConfig nioClientConfig) {
             super(kvClientConfig, raftClientConfig, nioClientConfig);
         }
 
         public void reset() {
-            mockCount = 0;
-            mockFailSync = false;
-            mockFailInCallback = false;
-            mockRpcResult = KvCodes.SUCCESS;
-            mockDelayMillis = 0;
-            autoRenewalMinValidLeaseMillis = 0;
+            offline = false;
+            failNextRpc = false;
+            dropNextRpc = false;
+            renewCount = 0;
         }
 
         @Override
@@ -110,40 +103,21 @@ public class ServerClientLockTest {
                     return new DistributedLockImpl(lockId, this, groupId, key, expireListener) {
                         @Override
                         protected void sendRpc(WritePacket packet, RpcCallback<Void> callback) {
-                            if (mockCount > 0) {
-                                mockCount--;
-                                if (mockDelayMillis > 0) {
-                                    DtUtil.SCHEDULED_SERVICE.schedule(() -> {
-                                        if (mockFailInCallback) {
-                                            FutureCallback.callFail(callback, new MockRuntimeException());
-                                        } else {
-                                            ReadPacket<Void> r = new ReadPacket<>();
-                                            r.bizCode = mockRpcResult;
-                                            r.command = packet.command;
-                                            r.respCode = CmdCodes.SUCCESS;
-                                            FutureCallback.callSuccess(callback, r);
-                                        }
-                                    }, mockDelayMillis, TimeUnit.MILLISECONDS);
-                                } else if (mockFailSync) {
-                                    throw new MockRuntimeException();
-                                } else if (mockFailInCallback) {
-                                    FutureCallback.callFail(callback, new MockRuntimeException());
-                                }
+                            if (offline) {
+                                throw new MockRuntimeException();
+                            } else if (failNextRpc) {
+                                failNextRpc = false;
+                                FutureCallback.callFail(callback, new MockRuntimeException());
+                            } else if (dropNextRpc) {
+                                dropNextRpc = false;
                             } else {
+                                if (packet.command == Commands.DTKV_UPDATE_LOCK_LEASE) {
+                                    renewCount++;
+                                }
                                 super.sendRpc(packet, callback);
                             }
                         }
                     };
-                }
-
-                @Override
-                protected long getAutoRenewalMinValidLeaseMillis() {
-                    if (autoRenewalMinValidLeaseMillis == 0) {
-                        return super.getAutoRenewalMinValidLeaseMillis();
-                    } else {
-                        DtUtil.JDK_OPS.fullFence();
-                        return autoRenewalMinValidLeaseMillis;
-                    }
                 }
             };
         }

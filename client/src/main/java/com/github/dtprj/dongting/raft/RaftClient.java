@@ -58,7 +58,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -668,21 +667,6 @@ public class RaftClient extends AbstractLifeCircle {
     /**
      * Submit a task to the biz executor of NioClient, or to the shared single-thread fallback executor
      * if the biz executor has not started or rejects the task (e.g. the client is stopping).
-     */
-    public Future<?> submitInBizExecutor(Runnable task) {
-        ExecutorService es = nioClient.getBizExecutor();
-        if (es != null) {
-            try {
-                return es.submit(task);
-            } catch (RejectedExecutionException e) {
-                log.error("task submit rejected, run it in fallback executor", e);
-            }
-        }
-        return getFallbackExecutor().submit(task);
-    }
-
-    /**
-     * Same as {@link #submitInBizExecutor(Runnable)}, but without creating a Future.
      */
     public void executeInBizExecutor(Runnable task) {
         ExecutorService es = nioClient.getBizExecutor();

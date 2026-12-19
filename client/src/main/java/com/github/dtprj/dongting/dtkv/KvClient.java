@@ -706,16 +706,13 @@ public class KvClient extends AbstractLifeCircle {
 
     /**
      * Create an automatically renewing distributed lock with the given key in the specified raft group.
-     * The lock will be automatically renewed before it expires, until the lock is closed.
-     * Call close() method of the returned object will remove it from the KvClient.
+     * Call start() to begin acquisition and renewal, and stop() to release and remove the lock.
      *
      * @param groupId     the raft group id
      * @param key         not null or empty, use '.' as path separator
-     * @param leaseMillis lease time in milliseconds, must be positive. If you don't know how to set it,
+     * @param leaseMillis lease time in milliseconds, must be greater than 1. If you don't know how to set it,
      *                    60000 (60 seconds) may be a good default value.
-     * @param listener    The listener to receive lock events, can not be null. It will execute in bizExecutor
-     *                    of NioClient by default. It's recommended to do non-blocking operations in the listener,
-     *                    because it may block the next callbacks.
+     * @param listener    Non-null listener. Events run serially on the client biz executor without delaying renewal.
      * @return the AutoRenewalLock instance
      * @throws IllegalStateException if an DistributedLock or AutoRenewalLock instance exists with the same key
      */

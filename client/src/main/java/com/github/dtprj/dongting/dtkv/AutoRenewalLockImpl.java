@@ -16,8 +16,8 @@
 package com.github.dtprj.dongting.dtkv;
 
 import com.github.dtprj.dongting.common.AbstractLifeCircle;
-import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 
@@ -28,188 +28,117 @@ import java.util.concurrent.TimeUnit;
  * @author huangli
  */
 class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock {
-    private static final DtLog log = DtLogs.getLogger(AutoRenewalLockImpl.class);
+    private static final DtLog lockLog = DtLogs.getLogger(AutoRenewalLockImpl.class);
+    private static final int MIN_LEASE_MILLIS = 1;
 
-    // Retry intervals in milliseconds
     private final long[] retryIntervals;
-
-    private final int groupId;
-    private final ByteArray key;
     private final long leaseMillis;
     private final AutoRenewalLockListener listener;
     private final DistributedLockImpl lock;
     private final LockManager lockManager;
 
-    // DistributedLockImpl ensures sequential run of callbacks (include onExpire), and the invocation of
-    // a callback is happened-before the next one, so no extra synchronization is needed except for closeImpl() method.
-    private boolean locked;
-    private boolean rpcInProgress;
-
+    // IO thread only. Expiry replaces the task, invalidating queued retries and RPC callbacks.
     private AutoRenewTask currentTask;
 
-    AutoRenewalLockImpl(int groupId, KvClient client, ByteArray key, long leaseMillis, AutoRenewalLockListener listener,
-                        DistributedLockImpl lock) {
-        if (leaseMillis <= 1) {
+    AutoRenewalLockImpl(DistributedLockImpl lock, long leaseMillis, AutoRenewalLockListener listener) {
+        if (leaseMillis <= MIN_LEASE_MILLIS) {
             throw new IllegalArgumentException("leaseMillis too small: " + leaseMillis);
         }
         DistributedLockImpl.checkLeaseMillis(leaseMillis);
-        this.groupId = groupId;
-        this.key = key;
         this.leaseMillis = leaseMillis;
         this.listener = listener;
         this.lock = lock;
-        this.lockManager = client.lockManager;
-        this.retryIntervals = client.config.autoRenewalRetryMillis;
-        lock.expireListener = this::onExpire;
-        this.currentTask = new AutoRenewTask();
+        this.lockManager = lock.lockManager;
+        this.retryIntervals = lockManager.kvClient.config.autoRenewalRetryMillis;
     }
 
     @Override
-    public void doStart() {
-        if (currentTask == null) {
-            throw new IllegalStateException("lock is closed");
-        }
+    protected void doStart() {
         if (lockManager.kvClient.getStatus() != STATUS_RUNNING) {
             throw new IllegalStateException("KvClient is not running");
         }
-        // the first run is immediate and run() clears scheduleFuture itself, don't assign it here
-        lockManager.raftClient.executeInBizExecutor(currentTask);
+        lockManager.ioExecutor.execute(this::startTask);
     }
 
     private boolean isClosed() {
-        return status >= AbstractLifeCircle.STATUS_STOPPING;
+        return status >= STATUS_STOPPING || lockManager.kvClient.getStatus() >= STATUS_STOPPING;
     }
 
-    private final class AutoRenewTask implements Runnable {
-        private int retryIndex;
-        private Future<?> scheduleFuture;
-        private boolean thisTaskGetLock; // false -> true, and never change to false
-
-        @Override
-        public void run() {
-            if (isClosed()) {
-                return;
-            }
-            if (currentTask != this) {
-                return;
-            }
-            if (lockManager.raftClient.getStatus() != STATUS_RUNNING) {
-                log.warn("raft client is not running, stop auto renewal. key={}", key);
-                return;
-            }
-            scheduleFuture = null;
-            long leaseRest = lock.getLeaseRestMillis();
-            if (leaseRest > lockManager.getAutoRenewalMinValidLeaseMillis()) {
-                sendRpc(false);
-            } else {
-                if (thisTaskGetLock) {
-                    // Do nothing, break execute chain of this task. Wait for expire event to start a new task.
-                    log.warn("lock lease is near to expire. key={}, restLeaseMillis={}", key, leaseRest);
-                } else {
-                    sendRpc(true);
-                }
-            }
-        }
-
-        private void sendRpc(boolean tryLock) {
-            try {
-                rpcInProgress = true;
-                if (tryLock) {
-                    lock.tryLock(leaseMillis, leaseMillis, (result, ex) -> rpcCallback(true, ex), false);
-                } else {
-                    lock.updateLease(leaseMillis, (v, ex) -> rpcCallback(false, ex));
-                }
-            } catch (Throwable e) {
-                rpcCallback(tryLock, e);
-            }
-        }
-
-        private void rpcCallback(boolean tryLock, Throwable ex) {
-            rpcInProgress = false;
-            if (isClosed()) {
-                return;
-            }
-            if (currentTask != this) {
-                if (currentTask != null) {
-                    // ignore rpc callback action of "this" task, and run the new task
-                    currentTask.run();
-                }
-                return;
-            }
-            String op = tryLock ? "tryLock" : "updateLease";
-            if (ex != null) {
-                long delayMillis;
-                if (retryIndex < retryIntervals.length) {
-                    delayMillis = retryIntervals[retryIndex];
-                } else {
-                    delayMillis = retryIntervals[retryIntervals.length - 1];
-                }
-                log.warn("{} failed, retry after {}ms. key={}, groupId={}, retryIndex={}",
-                        op, delayMillis, key, groupId, retryIndex, ex);
-                retryIndex++;
-                schedule(delayMillis);
-            } else {
-                retryIndex = 0;
-                if (lock.getLeaseRestMillis() > lockManager.getAutoRenewalMinValidLeaseMillis()) {
-                    thisTaskGetLock = true;
-                    changeStateIfNeeded(true);
-                    schedule(leaseMillis / 2);
-                } else {
-                    run();
-                }
-            }
-        }
-
-        private void schedule(long delayMillis) {
-            scheduleFuture = lockManager.scheduleTask(this, delayMillis, TimeUnit.MILLISECONDS);
-        }
-    }
-
-    private void changeStateIfNeeded(boolean newLocked) {
-        try {
-            if (locked != newLocked) {
-                locked = newLocked;
-                if (newLocked) {
-                    log.info("get lock: {}", lock.key);
-                    listener.onAcquired(this);
-                } else {
-                    log.info("lost lock: {}", lock.key);
-                    listener.onLost(this);
-                }
-            }
-        } catch (Throwable e) {
-            log.error("error in lock callback", e);
-        }
-    }
-
-    private void onExpire() {
+    private void startTask() {
         if (isClosed()) {
             return;
         }
-        if (!locked) {
-            // underlying lock was held only briefly (lease exhausted during rpc round-trip)
-            // but never reported to the upper layer; nothing to lose, let the retry task recover.
-            log.info("lock lease expired before onAcquired, key: {}", key);
-            return;
-        }
-        cancelTask();
-        changeStateIfNeeded(false);
-
         currentTask = new AutoRenewTask();
-        //noinspection StatementWithEmptyBody
-        if (rpcInProgress) {
-            // If rpc is in progress, any rpc operation will be rejected in DistributedLockImpl,
-            // so we run new task in rpcCallback method in the old task.
-        } else {
-            currentTask.run();
+        currentTask.run();
+    }
+
+    private final class AutoRenewTask implements Runnable, FutureCallback<Boolean> {
+        private int retryIndex;
+        private Future<?> scheduleFuture;
+        private boolean acquired;
+
+        @Override
+        public void run() {
+            if (currentTask != this || isClosed()) {
+                return;
+            }
+            scheduleFuture = null;
+            if (acquired && lock.getLeaseRestMillis() <= MIN_LEASE_MILLIS) {
+                // Wait for expiry to start a new task.
+                return;
+            }
+            lock.acquireOrRenew(leaseMillis, acquired, this);
+        }
+
+        @Override
+        public void call(Boolean result, Throwable ex) {
+            if (currentTask != this || isClosed()) {
+                return;
+            }
+            if (ex != null) {
+                if (lockManager.raftClient.getStatus() != STATUS_RUNNING) {
+                    return;
+                }
+                long delay = retryIntervals[Math.min(retryIndex, retryIntervals.length - 1)];
+                lockLog.warn("{} failed, retry after {}ms. key={}, groupId={}, retryIndex={}",
+                        acquired ? "updateLease" : "tryLock", delay, lock.key, lock.groupId, retryIndex, ex);
+                retryIndex++;
+                scheduleFuture = lockManager.scheduleInIoThread(this, delay, TimeUnit.MILLISECONDS);
+                return;
+            }
+            retryIndex = 0;
+            if (Boolean.FALSE.equals(result)) {
+                // tryLock timed out without acquiring a lease.
+                run();
+            } else if (lock.getLeaseRestMillis() > MIN_LEASE_MILLIS) {
+                scheduleFuture = lockManager.scheduleInIoThread(this, leaseMillis / 2, TimeUnit.MILLISECONDS);
+                if (!acquired) {
+                    acquired = true;
+                    lockLog.info("get lock: {}", lock.key);
+                    lock.fireCallbackTask(() -> listener.onAcquired(AutoRenewalLockImpl.this));
+                }
+            }
         }
     }
 
-    private void cancelTask() {
-        if (currentTask.scheduleFuture != null && !currentTask.scheduleFuture.isDone()) {
-            currentTask.scheduleFuture.cancel(false);
+    void onExpire() {
+        cancelTask();
+        startTask();
+    }
+
+    void cancelTask() {
+        AutoRenewTask task = currentTask;
+        if (task == null) {
+            return;
         }
         currentTask = null;
+        if (task.scheduleFuture != null) {
+            task.scheduleFuture.cancel(false);
+        }
+        if (task.acquired) {
+            lockLog.info("lost lock: {}", lock.key);
+            lock.fireCallbackTask(() -> listener.onLost(this));
+        }
     }
 
     @Override
@@ -223,20 +152,7 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
     }
 
     @Override
-    public void doStop(DtTime timeout, boolean force) {
+    protected void doStop(DtTime timeout, boolean force) {
         lockManager.removeLock(lock);
-    }
-
-    public void closeImpl() {
-        // if we call KvClient.close(), it will close all locks and then close NioClient immediately,
-        // the unlock operation in DistributedLockImpl.closeImpl() may fail if we call it in the callback
-        // of fireCallbackTask, so we move it out of the callback.
-        lock.closeImpl(); // the method is thread safe
-
-        // use fireCallbackTask to ensure sequential execution with other callbacks
-        lock.fireCallbackTask(() -> {
-            cancelTask();
-            changeStateIfNeeded(false);
-        });
     }
 }
