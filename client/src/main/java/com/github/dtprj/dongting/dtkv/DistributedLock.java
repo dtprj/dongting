@@ -92,12 +92,12 @@ public interface DistributedLock {
     void unlock(FutureCallback<Void> callback);
 
     /**
-     * Asynchronously to release the lock, if the client is not the owner of the lock, do nothing and invoke the callback.
+     * Asynchronously releases the lock or cancels a pending acquisition.
      *
      * @param callback the async callback
-     * @param force Force send rpc to server (the server is idempotent) to ensure the unlock operation.
-     *              If the force is false, local client think it does not hold the lock, the rpc request is not send
-     *              (the server status is not same with client because of time measure).
+     * @param force if true, send an unlock request for this instance's latest acquisition attempt even if
+     *              the client believes it does not hold the lock. If this instance has never attempted to
+     *              acquire the lock, no request is sent.
      */
     void unlock(FutureCallback<Void> callback, boolean force);
 

@@ -244,11 +244,11 @@ public class DtKV implements StateMachine {
             case BIZ_TYPE_UPDATE_TTL:
                 return kv.updateTtl(index, key);
             case BIZ_TYPE_UPDATE_LOCK_LEASE:
-                return kv.updateLockLease(index, key);
+                return kv.updateLockLease(index, key, KvImpl.readLockVersion(req.value));
             case BIZ_TYPE_TRY_LOCK:
                 return kv.tryLock(index, key, req.value);
             case BIZ_TYPE_UNLOCK:
-                return kv.unlock(index, key);
+                return kv.unlock(index, key, KvImpl.readLockVersion(req.value));
             default:
                 throw new IllegalArgumentException("unknown bizType " + bizType);
         }

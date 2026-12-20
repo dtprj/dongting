@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
+import static com.github.dtprj.dongting.it.support.StressAdvancedValidator.clearResidualLock;
+
 /**
  * Validator for distributed lock exclusivity.
  * Verifies that two clients cannot hold the same lock simultaneously.
@@ -81,29 +83,30 @@ public class StressLockValidator implements Runnable {
         this.failed = failed;
 
         long most = 234324325663423L;
-        this.client1 = clientFactory.apply("StressLockValidator" + validatorId + "_1",
-                new UUID(most, validatorId * 10L + 1));
-        this.client2 = clientFactory.apply("StressLockValidator" + validatorId + "_2",
-                new UUID(most, validatorId * 10L + 2));
-
+        UUID uuid1 = new UUID(most, validatorId * 10L + 1);
+        UUID uuid2 = new UUID(most, validatorId * 10L + 2);
+        this.client1 = clientFactory.apply("StressLockValidator" + validatorId + "_1", uuid1);
+        this.client2 = clientFactory.apply("StressLockValidator" + validatorId + "_2", uuid2);
 
         client1.mkdir(groupId, PREFIX.getBytes());
-        String autoRenewalKey = key("autoRenewalLock");
+        byte[] autoRenewalKey = key("autoRenewalLock").getBytes();
+        byte[] lockKey = key("generalLock").getBytes();
+        clearResidualLock(client1, groupId, autoRenewalKey, uuid1);
+        clearResidualLock(client2, groupId, autoRenewalKey, uuid2);
+        clearResidualLock(client1, groupId, lockKey, uuid1);
+        clearResidualLock(client2, groupId, lockKey, uuid2);
 
         autoLockThread1 = new AutoLockThread(client1);
         autoLockThread2 = new AutoLockThread(client2);
-        autoLock1 = client1.createAutoRenewalLock(groupId, autoRenewalKey.getBytes(),
-                lockLeaseMillis, autoLockThread1);
-        autoLock2 = client2.createAutoRenewalLock(groupId, autoRenewalKey.getBytes(),
-                lockLeaseMillis, autoLockThread2);
+        autoLock1 = client1.createAutoRenewalLock(groupId, autoRenewalKey, lockLeaseMillis, autoLockThread1);
+        autoLock2 = client2.createAutoRenewalLock(groupId, autoRenewalKey, lockLeaseMillis, autoLockThread2);
         autoLockThread1.myLock = autoLock1;
         autoLockThread1.otherLock = autoLock2;
         autoLockThread2.myLock = autoLock2;
         autoLockThread2.otherLock = autoLock1;
 
-        String lockKey = key("generalLock");
-        lock1 = client1.createLock(groupId, lockKey.getBytes());
-        lock2 = client2.createLock(groupId, lockKey.getBytes());
+        lock1 = client1.createLock(groupId, lockKey);
+        lock2 = client2.createLock(groupId, lockKey);
 
         thread1 = new Thread(() -> runValidator(lock1, lock2, client1));
         thread2 = new Thread(() -> runValidator(lock2, lock1, client2));

@@ -64,6 +64,7 @@ public class KvReqTest {
     @Test
     public void testSmallBuffer() {
         KvReq req = buildReq();
+        req.ownerUuid = new UUID(0, 1);
         KvReq r = (KvReq) CodecTestUtil.smallBufferEncodeAndParse(req, new KvReq.KvReqCallback());
         compare2(req, r);
     }

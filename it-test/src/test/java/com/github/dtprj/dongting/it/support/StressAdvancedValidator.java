@@ -15,7 +15,7 @@
  */
 package com.github.dtprj.dongting.it.support;
 
-import com.github.dtprj.dongting.common.CallbackFuture;
+import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
@@ -23,10 +23,14 @@ import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvException;
 import com.github.dtprj.dongting.dtkv.KvNode;
+import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.KvResult;
 import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
+import com.github.dtprj.dongting.net.Commands;
+import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
+import com.github.dtprj.dongting.raft.RaftClient;
 import org.junit.jupiter.api.Assertions;
 
 import java.util.ArrayDeque;
@@ -35,9 +39,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
@@ -62,6 +64,7 @@ public class StressAdvancedValidator implements Runnable {
     private final KvClient client;
 
     private static final String PREFIX = "StressAdvancedValidator";
+    private static final UUID CLIENT_ID = new UUID(4574397593475L, 1);
 
     public static final AtomicLong verifyCount = new AtomicLong();
     public static final AtomicLong violationCount = new AtomicLong();
@@ -74,7 +77,7 @@ public class StressAdvancedValidator implements Runnable {
         this.groupId = groupId;
         this.lockLeaseMillis = lockLeaseMillis;
         this.stop = stop;
-        this.client = clientFactory.apply("StressAdvancedValidator", new UUID(4574397593475L, 1));
+        this.client = clientFactory.apply("StressAdvancedValidator", CLIENT_ID);
         client.getWatchManager().setListener(event -> verifyCount.incrementAndGet());
         client.mkdir(groupId, PREFIX.getBytes());
     }
@@ -104,7 +107,7 @@ public class StressAdvancedValidator implements Runnable {
         }
     }
 
-    private void clearResidualData() throws InterruptedException {
+    private void clearResidualData() {
         // Delete from root using list, depth-first (children first, then parent)
         // Fault injection hasn't started, any error should fail the test
         clearDirRecursive(PREFIX.getBytes());
@@ -115,7 +118,7 @@ public class StressAdvancedValidator implements Runnable {
     /**
      * Recursively clear directory contents. Throws exception on any error.
      */
-    private void clearDirRecursive(byte[] dirKey) throws InterruptedException {
+    private void clearDirRecursive(byte[] dirKey) {
         List<KvResult> children;
         try {
             children = client.list(groupId, dirKey);
@@ -140,21 +143,29 @@ public class StressAdvancedValidator implements Runnable {
             // Now delete this child
             if (isLock) {
                 log.debug("unlock... {}", new String(childKey));
-                // For lock: createLock -> unlock -> close
-                // Any failure will propagate and fail the test
-                DistributedLock lock = client.createLock(groupId, childKey);
-                CallbackFuture<Void> f = new CallbackFuture<>();
-                lock.unlock(f, true);
-                try {
-                    f.get(5, TimeUnit.SECONDS);
-                } catch (ExecutionException | TimeoutException e) {
-                    throw new RuntimeException(e);
-                }
-                lock.close();
+                clearResidualLock(client, groupId, childKey, CLIENT_ID);
             } else {
                 log.debug("remove... {}", new String(childKey));
                 client.remove(groupId, childKey);
             }
+        }
+    }
+
+    // Only before the first acquisition: stress clients reuse their handshake UUID across runs.
+    static void clearResidualLock(KvClient client, int groupId, byte[] key, UUID uuid) {
+        byte[] subKey = concatKey(key, uuid.toString().replace("-", "").getBytes());
+        KvNode node = client.get(groupId, subKey);
+        if (node == null) {
+            return;
+        }
+        assertEquals(16, node.data.length);
+        int offset = KvReq.OFFSET_LOCK_VERSION;
+        KvReq req = new KvReq(groupId, key, Arrays.copyOfRange(node.data, offset, offset + Long.BYTES));
+        RaftClient raft = client.getRaftClient();
+        int code = raft.sendRequest(groupId, new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req),
+                DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR, raft.createDefaultTimeout()).bizCode;
+        if (code != KvCodes.SUCCESS && code != KvCodes.LOCK_BY_OTHER && code != KvCodes.NOT_FOUND) {
+            throw new KvException(code);
         }
     }
 

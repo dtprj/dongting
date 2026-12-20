@@ -108,13 +108,13 @@ final class KvProcessor extends RaftProcessor<KvReq> {
                     checkTtlAndSubmit(reqInfo, DtKV.BIZ_TYPE_UPDATE_TTL, req);
                     break;
                 case Commands.DTKV_TRY_LOCK:
-                    checkTtlAndSubmit(reqInfo, DtKV.BIZ_TYPE_TRY_LOCK, req);
+                    checkLockAndSubmit(reqInfo, DtKV.BIZ_TYPE_TRY_LOCK, req);
                     break;
                 case Commands.DTKV_UNLOCK:
-                    submitWriteTask(reqInfo, DtKV.BIZ_TYPE_UNLOCK, req);
+                    checkLockAndSubmit(reqInfo, DtKV.BIZ_TYPE_UNLOCK, req);
                     break;
                 case Commands.DTKV_UPDATE_LOCK_LEASE:
-                    checkTtlAndSubmit(reqInfo, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, req);
+                    checkLockAndSubmit(reqInfo, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, req);
                     break;
                 default:
                     throw new RaftException("unknown command: " + frame.command);
@@ -125,8 +125,20 @@ final class KvProcessor extends RaftProcessor<KvReq> {
         return null;
     }
 
+    private void checkLockAndSubmit(ReqInfo<KvReq> reqInfo, int bizType, KvReq req) {
+        if (!KvImpl.validLockValue(req.value, bizType == DtKV.BIZ_TYPE_TRY_LOCK)) {
+            EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS, "invalid lock value");
+            p.bizCode = KvCodes.INVALID_VALUE;
+            reqInfo.reqContext.writeRespInBizThreads(p);
+        } else if (bizType == DtKV.BIZ_TYPE_UNLOCK) {
+            submitWriteTask(reqInfo, bizType, req);
+        } else {
+            checkTtlAndSubmit(reqInfo, bizType, req);
+        }
+    }
+
     private void checkTtlAndSubmit(ReqInfo<KvReq> reqInfo, int bizType, KvReq req) {
-        String errorMsg = KvImpl.checkTtl(req.ttlMillis, req.value, bizType == DtKV.BIZ_TYPE_TRY_LOCK);
+        String errorMsg = KvImpl.checkTtl(req.ttlMillis, bizType == DtKV.BIZ_TYPE_TRY_LOCK ? req.value : null);
         if (errorMsg != null) {
             EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS, errorMsg);
             p.bizCode = KvCodes.INVALID_TTL;

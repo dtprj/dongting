@@ -44,6 +44,9 @@ public class KvReq extends RaftRpcData implements Encodable {
     private static final int IDX_KEYS = 9;
     private static final int IDX_VALUES = 10;
 
+    public static final int OFFSET_LOCK_VERSION = 0;
+    public static final int OFFSET_LOCK_LEASE_MILLIS = 8;
+
     public byte[] key;
     public byte[] value;
     public List<byte[]> keys;
@@ -249,7 +252,7 @@ public class KvReq extends RaftRpcData implements Encodable {
                 ParseUtil.checkCountMatch(keysSize, keys.size(), "keys");
             }
             checkKeysAndValues();
-            if (uuid1 != 0 && uuid2 != 0) {
+            if (uuid1 != 0 || uuid2 != 0) {
                 ownerUuid = new UUID(uuid1, uuid2);
             }
             return this;

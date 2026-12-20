@@ -20,8 +20,6 @@ import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvNode;
 import com.github.dtprj.dongting.dtkv.KvResult;
-import com.github.dtprj.dongting.log.BugLog;
-import com.github.dtprj.dongting.raft.test.TestUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -38,345 +36,163 @@ import static org.junit.jupiter.api.Assertions.*;
 class KvLockTest {
 
     private KvImpl kv;
-    private static Timestamp ts;
-    private int ver;
+    private final Timestamp ts = new Timestamp();
+    private long index = 1;
+    private final ByteArray key = new ByteArray("lock1".getBytes());
     private final UUID owner1 = UUID.randomUUID();
     private final UUID owner2 = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
-        ver = 1;
-        ts = new Timestamp();
         TtlManager tm = new TtlManager(ts, null);
         KvServerConfig c = new KvServerConfig();
         c.initMapCapacity = 16;
-        kv = new KvImpl(null, tm, ts, 0, c);
+        kv = new KvImpl(null, tm, ts, 1, c);
     }
 
-    static ByteArray ba(String str) {
-        return new ByteArray(str.getBytes());
+    private ByteArray subKey(UUID owner) {
+        return KvServerUtil.buildLockKey(key, owner.getMostSignificantBits(), owner.getLeastSignificantBits());
     }
 
     private void initOpContext(UUID uuid, int bizType, long ttlMillis) {
         kv.opContext.init(bizType, uuid, ttlMillis, ts.wallClockMillis, ts.nanoTime);
     }
 
-    private byte[] buildLockValue(long holdTtlMillis, int lockId, int opId) {
-        byte[] value = new byte[16];
-        ByteBuffer bb = ByteBuffer.wrap(value);
-        bb.putLong(holdTtlMillis);
-        bb.putInt(lockId);
-        bb.putInt(opId);
-        return value;
+    private byte[] buildLockValue(long lockVersion, long leaseMillis) {
+        return ByteBuffer.allocate(16).putLong(lockVersion).putLong(leaseMillis).array();
+    }
+
+    private int tryLock(UUID owner, long version, long leaseMillis, long waitMillis) {
+        initOpContext(owner, DtKV.BIZ_TYPE_TRY_LOCK, waitMillis);
+        return kv.tryLock(index++, key, buildLockValue(version, leaseMillis)).getBizCode();
+    }
+
+    private KvResult unlock(UUID owner, long version) {
+        initOpContext(owner, DtKV.BIZ_TYPE_UNLOCK, 0);
+        return kv.unlock(index++, key, version);
+    }
+
+    private int renew(UUID owner, long version, long leaseMillis) {
+        initOpContext(owner, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, leaseMillis);
+        return kv.updateLockLease(index++, key, version).getBizCode();
     }
 
     @Test
     void testTryLockFirstTime() {
-        // first time acquire lock
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        KvResult r = kv.tryLock(ver++, ba("lock1"), value);
-        assertEquals(KvCodes.SUCCESS, r.getBizCode());
-
-        // verify lock dir created
-        KvResult dirResult = kv.get(ba("lock1"));
-        assertEquals(KvCodes.SUCCESS, dirResult.getBizCode());
-        assertTrue(dirResult.getNode().isDir());
-        assertEquals(KvNode.FLAG_LOCK_MASK, dirResult.getNode().flag & KvNode.FLAG_LOCK_MASK);
-
-        // verify lock sub node created with TTL
-        ByteArray lockKey = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        KvNodeHolder holder = kv.map.get(lockKey);
-        assertNotNull(holder);
-        assertNotNull(holder.latest.ttlInfo);
+        assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 0));
+        KvNode dir = kv.get(key).getNode();
+        assertTrue(dir.isDir());
+        assertEquals(KvNode.FLAG_LOCK_MASK, dir.flag & KvNode.FLAG_LOCK_MASK);
+        KvNodeHolder holder = kv.map.get(subKey(owner1));
         assertEquals(5000, holder.latest.ttlInfo.ttlMillis);
         assertEquals(owner1, holder.latest.ttlInfo.owner);
-    }
 
-    @Test
-    void testTryLockDirExists() {
-        // create lock dir first
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value1 = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value1);
-
-        // second client tries to acquire
-        initOpContext(owner2, DtKV.BIZ_TYPE_TRY_LOCK, 2000);
-        byte[] value2 = buildLockValue(5000, 2, 1);
-        KvResult r = kv.tryLock(ver++, ba("lock1"), value2);
-        
-        // should return LOCK_BY_OTHER because owner1 holds the lock
-        assertEquals(KvCodes.LOCK_BY_OTHER, r.getBizCode());
+        assertEquals(KvCodes.SUCCESS, unlock(owner1, 1).getBizCode());
+        assertNull(kv.map.get(subKey(owner1)));
+        assertNull(kv.map.get(key));
+        assertEquals(KvCodes.NOT_FOUND, unlock(owner1, 1).getBizCode());
+        assertEquals(KvCodes.NOT_FOUND, renew(owner1, 1, 5000));
     }
 
     @Test
     void testTryLockByOther() {
-        // owner1 acquires lock
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value1 = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value1);
+        assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
+        assertEquals(KvCodes.LOCK_BY_OTHER, unlock(owner2, 1).getBizCode());
+        assertEquals(KvCodes.LOCK_BY_OTHER, renew(owner2, 1, 6000));
 
-        // owner2 tries to acquire
-        initOpContext(owner2, DtKV.BIZ_TYPE_TRY_LOCK, 2000);
-        byte[] value2 = buildLockValue(5000, 2, 1);
-        KvResult r = kv.tryLock(ver++, ba("lock1"), value2);
-        
-        assertEquals(KvCodes.LOCK_BY_OTHER, r.getBizCode());
-
-        // verify owner1 still holds the lock
-        ByteArray lockKey1 = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        KvNodeHolder holder = kv.map.get(lockKey1);
-        assertNotNull(holder);
-        assertFalse(holder.latest.removed);
+        assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 1, 5000, 2000));
+        assertEquals(KvCodes.LOCK_BY_OTHER, renew(owner2, 1, 6000));
+        assertEquals(KvCodes.LOCK_BY_OTHER, unlock(owner2, 1).getBizCode());
+        assertNull(kv.map.get(subKey(owner2)));
+        assertSame(kv.map.get(subKey(owner1)), kv.map.get(key).latest.peekNextOwner());
     }
 
     @Test
     void testTryLockBySelf() {
-        // owner1 acquires lock
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value1 = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value1);
+        long version = (1L << 32) + 1;
+        assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
+        KvNodeHolder holder = kv.map.get(subKey(owner1));
+        long oldTtlIndex = holder.latest.ttlInfo.raftIndex;
+        assertEquals(KvCodes.LOCK_BY_SELF, tryLock(owner1, version, 6000, 2000));
+        KvNodeEx acquired = holder.latest;
+        TtlInfo ttl = acquired.ttlInfo;
+        assertEquals(6000, ttl.ttlMillis);
+        assertArrayEquals(buildLockValue(version, 6000), acquired.data);
 
-        // owner1 tries to acquire again (wait mode with ttl > 0)
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 2000);
-        byte[] value2 = buildLockValue(6000, 1, 2);
-        KvResult r = kv.tryLock(ver++, ba("lock1"), value2);
-        
-        // when ttl > 0 (wait mode) and lock is held by same client, returns LOCK_BY_SELF
-        assertEquals(KvCodes.LOCK_BY_SELF, r.getBizCode());
-        ByteArray lockKey1 = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        KvNodeHolder holder = kv.map.get(lockKey1);
-        assertNotNull(holder);
-        assertFalse(holder.latest.removed);
-        assertEquals(6000, holder.latest.ttlInfo.ttlMillis); // TTL updated
+        assertEquals(KvCodes.LOCK_BY_SELF, tryLock(owner1, version, 6000, 2000));
+        assertEquals(KvCodes.NOT_OWNER, tryLock(owner1, 1, 5000, 1000));
+        assertEquals(KvCodes.NOT_OWNER, renew(owner1, 1, 1000));
+        assertEquals(KvCodes.NOT_OWNER, unlock(owner1, 1).getBizCode());
+        initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_TTL, 1000);
+        assertEquals(KvCodes.IS_LOCK_NODE, kv.updateTtl(index++, holder.key).getBizCode());
+        initOpContext(null, DtKV.BIZ_TYPE_EXPIRE, 0);
+        assertEquals(KvCodes.TTL_INDEX_MISMATCH, kv.expire(index++, holder.key, oldTtlIndex).getBizCode());
+        assertSame(acquired, holder.latest);
+        assertSame(ttl, acquired.ttlInfo);
+        assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 1, 5000, 0));
+        assertNull(kv.map.get(subKey(owner2)));
     }
 
     @Test
     void testTryLockParentNotExists() {
         initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        KvResult r = kv.tryLock(ver++, ba("parent.lock1"), value);
-        
+        KvResult r = kv.tryLock(index++, new ByteArray("parent.lock1".getBytes()), buildLockValue(1, 5000));
         assertEquals(KvCodes.PARENT_DIR_NOT_EXISTS, r.getBizCode());
     }
 
     @Test
-    void testTryLockInvalidTtl() {
-        // test with invalid hold ttl (less than wait ttl)
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 5000);
-        byte[] value = buildLockValue(3000, 1, 1); // holdTtl < waitTtl
-        
-        String errorMsg = KvImpl.checkTtl(5000, value, true);
-        assertNotNull(errorMsg);
-        assertTrue(errorMsg.contains("less than ttl"));
-    }
-
-    @Test
     void testTryLockValueValidation() {
-        // test value field validation
-        byte[] value = buildLockValue(5000, 1, 1);
-        String errorMsg = KvImpl.checkTtl(1000, value, true);
-        assertNull(errorMsg);
-
-        // test missing value
-        errorMsg = KvImpl.checkTtl(1000, null, true);
-        assertNotNull(errorMsg);
-        assertTrue(errorMsg.contains("no hold ttl"));
-
-        // test short value
-        errorMsg = KvImpl.checkTtl(1000, new byte[4], true);
-        assertNotNull(errorMsg);
-    }
-
-    @Test
-    void testUnlockSuccess() {
-        // acquire lock first
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value);
-
-        // unlock
-        initOpContext(owner1, DtKV.BIZ_TYPE_UNLOCK, 0);
-        KvResult r = kv.unlock(ver++, ba("lock1"));
-        
-        assertEquals(KvCodes.SUCCESS, r.getBizCode());
-
-        // verify lock sub node deleted
-        ByteArray lockKey = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        assertNull(kv.map.get(lockKey));
-
-        // verify lock dir deleted
-        assertNull(kv.map.get(ba("lock1")));
-    }
-
-    @Test
-    void testUnlockByNonHolder() {
-        // owner1 acquires lock
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value);
-
-        // owner2 tries to unlock
-        initOpContext(owner2, DtKV.BIZ_TYPE_UNLOCK, 0);
-        KvResult r = kv.unlock(ver++, ba("lock1"));
-        
-        // returns LOCK_BY_OTHER because owner2's lock sub node does not exist
-        assertEquals(KvCodes.LOCK_BY_OTHER, r.getBizCode());
-
-        // verify owner1's lock still exists
-        ByteArray lockKey1 = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        KvNodeHolder holder = kv.map.get(lockKey1);
-        assertNotNull(holder);
-        assertFalse(holder.latest.removed);
-    }
-
-    @Test
-    void testUnlockNotFound() {
-        initOpContext(owner1, DtKV.BIZ_TYPE_UNLOCK, 0);
-        KvResult r = kv.unlock(ver++, ba("nonexistent"));
-        
-        assertEquals(KvCodes.NOT_FOUND, r.getBizCode());
+        byte[] value = buildLockValue(1, 5000);
+        assertTrue(KvImpl.validLockValue(value, true));
+        assertFalse(KvImpl.validLockValue(null, true));
+        assertFalse(KvImpl.validLockValue(new byte[8], true));
+        assertFalse(KvImpl.validLockValue(buildLockValue(0, 5000), true));
+        assertFalse(KvImpl.validLockValue(value, false));
+        assertFalse(KvImpl.validLockValue(ByteBuffer.allocate(8).putLong(-1).array(), false));
+        assertNull(KvImpl.checkTtl(1000, value));
+        assertNotNull(KvImpl.checkTtl(6000, value));
     }
 
     @Test
     void testUnlockWithWaitingQueue() {
-        // owner1 acquires lock
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value1 = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value1);
+        assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
+        assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 1, 5000, 1000));
+        KvNodeHolder waiter = kv.map.get(subKey(owner2));
+        long createIndex = waiter.latest.createIndex;
+        assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 2, 6000, 2000));
+        assertEquals(createIndex, waiter.latest.createIndex);
+        TtlInfo waiting = waiter.latest.ttlInfo;
+        assertEquals(2000, waiting.ttlMillis);
 
-        // owner2 waits in queue
-        initOpContext(owner2, DtKV.BIZ_TYPE_TRY_LOCK, 2000);
-        byte[] value2 = buildLockValue(6000, 2, 1);
-        kv.tryLock(ver++, ba("lock1"), value2);
+        assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 2, 6000, 2000));
+        assertEquals(KvCodes.NOT_OWNER, tryLock(owner2, 1, 5000, 1000));
+        assertEquals(KvCodes.NOT_OWNER, unlock(owner2, 1).getBizCode());
+        assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 3, 5000, 0));
+        assertSame(waiting, waiter.latest.ttlInfo);
 
-        // owner1 unlocks
-        TestUtil.updateTimestamp(ts, ts.nanoTime + 100_000_000L, ts.wallClockMillis + 100);
-        initOpContext(owner1, DtKV.BIZ_TYPE_UNLOCK, 0);
-        KvImpl.KvResultWithNewOwnerInfo r = (KvImpl.KvResultWithNewOwnerInfo) kv.unlock(ver++, ba("lock1"));
-        // updateTimestamp trigger BugLog: nanoTime go back
-        BugLog.reset();
-
+        KvImpl.KvResultWithNewOwnerInfo r = (KvImpl.KvResultWithNewOwnerInfo) unlock(owner1, 1);
         assertEquals(KvCodes.SUCCESS, r.getBizCode());
-
-        // verify next owner notified
-        assertNotNull(r.newOwner);
+        assertNull(kv.map.get(subKey(owner1)));
+        assertSame(waiter.latest, r.newOwner);
         assertEquals(owner2, r.newOwner.ttlInfo.owner);
+        assertEquals(6000, r.newOwner.ttlInfo.ttlMillis);
+        assertArrayEquals(buildLockValue(2, 6000), r.newOwner.data);
         assertTrue(r.newOwnerServerSideWaitNanos >= 0);
-
-        // verify owner1's lock removed
-        ByteArray lockKey1 = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        assertNull(kv.map.get(lockKey1));
-
-        // verify owner2 now holds the lock
-        ByteArray lockKey2 = KvServerUtil.buildLockKey(ba("lock1"),
-                owner2.getMostSignificantBits(), owner2.getLeastSignificantBits());
-        KvNodeHolder holder2 = kv.map.get(lockKey2);
-        assertNotNull(holder2);
-        assertFalse(holder2.latest.removed);
-    }
-
-    @Test
-    void testUnlockClearEmptyDir() {
-        // acquire and release lock, verify dir cleaned up
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value);
-
-        initOpContext(owner1, DtKV.BIZ_TYPE_UNLOCK, 0);
-        kv.unlock(ver++, ba("lock1"));
-
-        // both sub node and dir should be removed
-        ByteArray lockKey = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        assertNull(kv.map.get(lockKey));
-        assertNull(kv.map.get(ba("lock1")));
-    }
-
-    @Test
-    void testUpdateLockLeaseSuccess() {
-        // acquire lock first
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value);
-
-        // update lease
-        TestUtil.updateTimestamp(ts, ts.nanoTime + 100_000_000L, ts.wallClockMillis + 100);
-        initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, 8000);
-        KvResult r = kv.updateLockLease(ver++, ba("lock1"));
-        // updateTimestamp trigger BugLog: nanoTime go back
-        BugLog.reset();
-
-        assertEquals(KvCodes.SUCCESS, r.getBizCode());
-
-        // verify TTL updated
-        ByteArray lockKey = KvServerUtil.buildLockKey(ba("lock1"),
-                owner1.getMostSignificantBits(), owner1.getLeastSignificantBits());
-        KvNodeHolder holder = kv.map.get(lockKey);
-        assertNotNull(holder);
-        assertEquals(8000, holder.latest.ttlInfo.ttlMillis);
-    }
-
-    @Test
-    void testUpdateLockLeaseByNonOwner() {
-        // owner1 acquires lock
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value);
-
-        // owner2 tries to update lease
-        initOpContext(owner2, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, 6000);
-        KvResult r = kv.updateLockLease(ver++, ba("lock1"));
-        
-        // updateLockLease builds lock key with owner2's UUID, which doesn't exist
-        assertEquals(KvCodes.LOCK_BY_OTHER, r.getBizCode());
-    }
-
-    @Test
-    void testUpdateLockLeaseNotFound() {
-        initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, 5000);
-        KvResult r = kv.updateLockLease(ver++, ba("nonexistent"));
-        
-        assertEquals(KvCodes.NOT_FOUND, r.getBizCode());
+        assertEquals(KvCodes.SUCCESS, renew(owner2, 2, 8000));
+        assertEquals(8000, waiter.latest.ttlInfo.ttlMillis);
     }
 
     @Test
     void testUpdateLockLeaseInvalidTtl() {
-        // acquire lock first
-        initOpContext(owner1, DtKV.BIZ_TYPE_TRY_LOCK, 1000);
-        byte[] value = buildLockValue(5000, 1, 1);
-        kv.tryLock(ver++, ba("lock1"), value);
-
-        // try to update with invalid TTL (zero)
-        initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, 0);
-        KvResult r = kv.updateLockLease(ver++, ba("lock1"));
-        
-        assertEquals(KvCodes.INVALID_TTL, r.getBizCode());
-
-        // try to update with negative TTL
-        initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, -1);
-        r = kv.updateLockLease(ver++, ba("lock1"));
-        
-        assertEquals(KvCodes.INVALID_TTL, r.getBizCode());
+        assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
+        assertEquals(KvCodes.INVALID_TTL, renew(owner1, 1, 0));
+        assertEquals(KvCodes.INVALID_TTL, renew(owner1, 1, -1));
     }
 
     @Test
     void testUpdateLockLeaseOnNonLockNode() {
-        // create regular node
         initOpContext(owner1, DtKV.BIZ_TYPE_PUT, 0);
-        kv.put(ver++, ba("regular"), "value".getBytes());
-
-        // try to update lease on non-lock node
-        initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, 5000);
-        KvResult r = kv.updateLockLease(ver++, ba("regular"));
-        
-        // should fail because regular node is not a lock
-        assertEquals(KvCodes.NOT_LOCK_NODE, r.getBizCode());
+        kv.put(index++, key, "value".getBytes());
+        assertEquals(KvCodes.NOT_LOCK_NODE, renew(owner1, 1, 5000));
     }
 }

@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -563,6 +564,7 @@ public class DtKVTest extends BaseFiberTest {
     @ValueSource(booleans = {false, true})
     public void testSnapshotWithTempNodes(boolean useSeparateExecutor) throws Exception {
         kv = createAndStart(useSeparateExecutor);
+        byte[] lockValue = ByteBuffer.allocate(16).putLong(123).putLong(5000).array();
         AtomicReference<KvSnapshot> snapshotRef = new AtomicReference<>();
         doInFiber(new FiberFrame<>() {
             @Override
@@ -585,7 +587,8 @@ public class DtKVTest extends BaseFiberTest {
             }
 
             private FrameCallResult afterPutTemp(KvResult r) {
-                return takeSnapshot(this::afterTakeSnapshot);
+                KvReq req = new KvReq(1, "lock".getBytes(), lockValue);
+                return exec(ver++, DtKV.BIZ_TYPE_TRY_LOCK, req).await(v -> takeSnapshot(this::afterTakeSnapshot));
             }
 
             private FrameCallResult afterTakeSnapshot(Snapshot snapshot) {
@@ -599,9 +602,14 @@ public class DtKVTest extends BaseFiberTest {
         }
         assertEquals("tempValue", getStr(newKv, "tempKey"));
 
-        KvNodeEx n = (KvNodeEx) get("tempKey").getNode();
+        KvNodeEx lock = (KvNodeEx) get(newKv, "lock").getNode();
+        KvNodeEx owner = lock.peekNextOwner().latest;
+        assertArrayEquals(lockValue, owner.data);
+        assertEquals(uuid, owner.ttlInfo.owner);
+        assertEquals(5000, owner.ttlInfo.ttlMillis);
+        KvNodeEx n = (KvNodeEx) get(newKv, "tempKey").getNode();
         assertEquals(500, n.ttlInfo.ttlMillis);
-        n = (KvNodeEx) get("tempDir").getNode();
+        n = (KvNodeEx) get(newKv, "tempDir").getNode();
         assertEquals(500, n.ttlInfo.ttlMillis);
 
         // re-install over existing data: orphaned TtlInfo of the old KvImpl must be cleared
@@ -618,7 +626,7 @@ public class DtKVTest extends BaseFiberTest {
             }
         });
         doInFiber(new CopyFrame(snapshotRef2.get(), newKv));
-        assertEquals(2, newKv.ttlManager.ttlQueue.size() + newKv.ttlManager.pendingQueue.size());
+        assertEquals(3, newKv.ttlManager.ttlQueue.size() + newKv.ttlManager.pendingQueue.size());
 
         stop(newKv);
         stop(kv);

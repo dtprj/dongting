@@ -51,11 +51,6 @@ public class DistributedLockImpl implements DistributedLock {
     private static final int STATE_UNKNOWN = 2;     // uncertain state (network issue, etc.)
     private static final int STATE_CLOSED = 3;      // lock instance closed
 
-    /**
-     * When receive Commands.DTKV_LOCK_PUSH, check if lockId is the same as the one in push, if not, ignore the push.
-     */
-    private final int lockId;
-
     private final Runnable expireListener;
     AutoRenewalLockImpl autoRenewal;
     final LockManager lockManager;
@@ -63,11 +58,8 @@ public class DistributedLockImpl implements DistributedLock {
     final ByteArray key;
     final ReentrantLock opLock = new ReentrantLock();
 
-    /**
-     * Each rpc should increase the operationId by 1. When receive Commands.DTKV_LOCK_PUSH, check if
-     * opId is the same as the one in push, if not, ignore the push.
-     */
-    private int opId;
+    // One version per acquisition, shared by its push, renewals and release.
+    private long lockVersion;
     private int expireTaskId;
 
     // Current lock state
@@ -84,8 +76,7 @@ public class DistributedLockImpl implements DistributedLock {
 
     private final Runnable sequentialRunnable = this::runCallback;
 
-    protected DistributedLockImpl(int lockId, LockManager lockManager, int groupId, ByteArray key, Runnable expireListener) {
-        this.lockId = lockId;
+    protected DistributedLockImpl(LockManager lockManager, int groupId, ByteArray key, Runnable expireListener) {
         this.lockManager = lockManager;
         this.groupId = groupId;
         this.key = key;
@@ -133,7 +124,6 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     private class Op implements RpcCallback<Void>, Runnable {
-        private int taskOpId;
         private CallbackFuture<Boolean> waiter;
         private FutureCallback<?> callback;
         private final long tryLockTimeoutMillis;
@@ -271,9 +261,9 @@ public class DistributedLockImpl implements DistributedLock {
                     markFinishInLock(null, ex);
                 } else {
                     int bizCode = p.bizCode;
-                    if (taskOpId != opId) {
+                    if (currentOp != this) {
                         // we check finish flag first, so this should not happen
-                        markFinishInLock(null, new DtBugException("opId not match"));
+                        markFinishInLock(null, new DtBugException("currentOp mismatch"));
                     } else if (opType == OP_TYPE_TRY_LOCK) {
                         if (bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_SELF) {
                             processLockResultAndMarkFinish(bizCode, 0);
@@ -294,7 +284,8 @@ public class DistributedLockImpl implements DistributedLock {
                             markFinishInLock(null, new KvException(bizCode));
                         }
                     } else if (opType == OP_TYPE_UNLOCK) {
-                        if (p.bizCode == KvCodes.SUCCESS || p.bizCode == KvCodes.LOCK_BY_OTHER || p.bizCode == KvCodes.NOT_FOUND) {
+                        if (bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_OTHER
+                                || bizCode == KvCodes.NOT_FOUND || bizCode == KvCodes.NOT_OWNER) {
                             resetLeaseEndNanos();
                             state = STATE_NOT_LOCKED;
                             if (p.bizCode == KvCodes.SUCCESS) {
@@ -408,9 +399,8 @@ public class DistributedLockImpl implements DistributedLock {
         if (currentOp != null) {
             throw new IllegalStateException(currentOp.opTypeStr() + " operation in progress");
         }
+        lockVersion = lockManager.nextLockVersion();
         currentOp = op;
-
-        op.taskOpId = ++opId;
         state = STATE_UNKNOWN;
 
         long waitLockTimeoutMillis = op.tryLockTimeoutMillis;
@@ -419,13 +409,9 @@ public class DistributedLockImpl implements DistributedLock {
                     waitLockTimeoutMillis, TimeUnit.MILLISECONDS);
         }
 
-        // Create request with leaseMillis in value and operationId
-        byte[] value = new byte[16];
-        ByteBuffer bb = ByteBuffer.wrap(value);
-        bb.putLong(op.leaseMillis); // big endian
-        bb.putInt(lockId);
-        bb.putInt(op.taskOpId);
-
+        byte[] value = ByteBuffer.allocate(16)
+                .putLong(KvReq.OFFSET_LOCK_VERSION, lockVersion)
+                .putLong(KvReq.OFFSET_LOCK_LEASE_MILLIS, op.leaseMillis).array();
         KvReq req = new KvReq(groupId, key.getData(), value, waitLockTimeoutMillis);
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_TRY_LOCK, req);
 
@@ -503,7 +489,7 @@ public class DistributedLockImpl implements DistributedLock {
     private void unlock0(Op op) {
         if (state == STATE_NOT_LOCKED) {
             log.warn("unlock called on a lock that is not locked, key: {}", key);
-            if (!op.force) {
+            if (!op.force || lockVersion == 0) {
                 op.markFinishInLock(null, null);
                 return;
             }
@@ -513,8 +499,6 @@ public class DistributedLockImpl implements DistributedLock {
         }
 
         currentOp = op;
-
-        op.taskOpId = ++opId;
         state = STATE_UNKNOWN;
         resetLeaseEndNanos();
 
@@ -524,8 +508,12 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     private void sendUnlock(Op op) {
-        KvReq req = new KvReq(groupId, key.getData(), null);
+        KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes());
         sendRpc(new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req), op);
+    }
+
+    private byte[] lockVersionBytes() {
+        return ByteBuffer.allocate(8).putLong(KvReq.OFFSET_LOCK_VERSION, lockVersion).array();
     }
 
     @Override
@@ -554,9 +542,7 @@ public class DistributedLockImpl implements DistributedLock {
             throw new IllegalStateException("lease expired");
         }
 
-        op.taskOpId = ++opId;
-
-        KvReq req = new KvReq(groupId, key.getData(), null, op.leaseMillis);
+        KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes(), op.leaseMillis);
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_UPDATE_LOCK_LEASE, req);
 
         newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
@@ -609,19 +595,17 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     void processLockPush(int bizCode, byte[] value, long serverSideWaitNanos) {
-        if (value.length < 16) {
-            log.warn("ignore lock push because value length is invalid: {}, key: {}", value.length, key);
+        if (bizCode != KvCodes.SUCCESS || value == null || value.length != 16) {
+            log.warn("ignore invalid lock push, key: {}", key);
             return;
         }
-        int pushLockId = DtUtil.JDK_OPS.getInt(value, 8);
-        int pushOpId = DtUtil.JDK_OPS.getInt(value, 12);
+        long pushVersion = DtUtil.JDK_OPS.getLong(value, KvReq.OFFSET_LOCK_VERSION);
 
         opLock.lock();
         try {
             Op op = currentOp;
-            if (pushLockId != lockId || op == null || op.opType != Op.OP_TYPE_TRY_LOCK || pushOpId != op.taskOpId) {
-                log.info("ignore lock push. key: {}, pushOpId: {}, opId: {}, pushLockId: {}, lockId: {}",
-                        key, pushOpId, opId, pushLockId, lockId);
+            if (op == null || op.opType != Op.OP_TYPE_TRY_LOCK || pushVersion != lockVersion) {
+                log.info("ignore lock push. key: {}, pushVersion: {}, lockVersion: {}", key, pushVersion, lockVersion);
                 return;
             }
             op.processLockResultAndMarkFinish(bizCode, serverSideWaitNanos);

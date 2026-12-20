@@ -103,8 +103,8 @@ public class ServerClientLockTest {
         protected LockManager createLockManager() {
             return new LockManager(this) {
                 @Override
-                protected DistributedLockImpl createLockImpl(int groupId, int lockId, ByteArray key, Runnable expireListener) {
-                    return new DistributedLockImpl(lockId, this, groupId, key, expireListener) {
+                protected DistributedLockImpl createLockImpl(int groupId, ByteArray key, Runnable expireListener) {
+                    return new DistributedLockImpl(this, groupId, key, expireListener) {
                         @Override
                         protected void sendRpc(WritePacket packet, RpcCallback<Void> callback) {
                             if (offline) {

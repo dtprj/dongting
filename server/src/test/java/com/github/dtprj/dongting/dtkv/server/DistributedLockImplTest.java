@@ -248,14 +248,18 @@ class DistributedLockImplTest extends ServerClientLockTest {
 
     @Test
     public void testRecreateAfterClose() {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock-11".getBytes());
+        byte[] key = "test-lock-11".getBytes();
+        DistributedLock lock1 = client1.createLock(groupId, key);
+        assertTrue(lock1.tryLock(60000, 0));
+        long version = KvImpl.readLockVersion(client1.list(groupId, key).get(0).getNode().data);
+        client1.dropNextRpc = true; // Leave the previous lease on the server.
         lock1.close();
 
-        // recreate lock with the same key
-        DistributedLock lock2 = client1.createLock(groupId, "test-lock-11".getBytes());
+        DistributedLock lock2 = client1.createLock(groupId, key);
         try {
             assertNotSame(lock1, lock2, "should return a new instance");
             assertTrue(lock2.tryLock(60000, 0), "new lock instance should work");
+            assertTrue(KvImpl.readLockVersion(client1.list(groupId, key).get(0).getNode().data) > version);
         } finally {
             lock2.close();
         }

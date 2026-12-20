@@ -24,6 +24,7 @@ import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvClientConfig;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvNode;
+import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.KvResult;
 import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
@@ -121,20 +122,10 @@ class KvImpl {
                 }
                 return null;
             case DtKV.BIZ_TYPE_UPDATE_TTL:
-                if (h == null || latest.removed) {
-                    return KvResult.NOT_FOUND;
-                }
-                if ((latest.flag & KvNode.FLAG_TEMP_MASK) == 0) {
-                    return new KvResult(KvCodes.NOT_TEMP_NODE);
-                }
-                if (!latest.ttlInfo.owner.equals(ctx.operator)) {
-                    return new KvResult(KvCodes.NOT_OWNER);
-                }
-                return null;
             case DtKV.BIZ_MK_TEMP_DIR:
             case DtKV.BIZ_TYPE_PUT_TEMP_NODE:
                 if (h == null || latest.removed) {
-                    return null;
+                    return ctx.bizType == DtKV.BIZ_TYPE_UPDATE_TTL ? KvResult.NOT_FOUND : null;
                 }
                 if ((latest.flag & KvNode.FLAG_LOCK_MASK) != 0) {
                     return new KvResult(KvCodes.IS_LOCK_NODE);
@@ -909,7 +900,7 @@ class KvImpl {
         return KvResult.SUCCESS;
     }
 
-    public KvResult updateLockLease(long index, ByteArray key) {
+    public KvResult updateLockLease(long index, ByteArray key, long lockVersion) {
         int ck = checkKey(key, false, false);
         if (ck != KvCodes.SUCCESS) {
             return new KvResult(ck);
@@ -928,10 +919,12 @@ class KvImpl {
         ByteArray subKey = KvServerUtil.buildLockKey(key, opContext.operator.getMostSignificantBits(),
                 opContext.operator.getLeastSignificantBits());
 
-        // check node sub node
         KvNodeHolder sh = map.get(subKey);
-        if (ph.latest.peekNextOwner() != sh) {
+        if (sh == null || ph.latest.peekNextOwner() != sh) {
             return new KvResult(KvCodes.LOCK_BY_OTHER);
+        }
+        if (readLockVersion(sh.latest.data) != lockVersion) {
+            return new KvResult(KvCodes.NOT_OWNER);
         }
 
         // no need to lock, because readers not check ttl
@@ -971,29 +964,29 @@ class KvImpl {
         }
     }
 
-    // helper to read first 8 bytes of data as big-endian long; returns 0 if data too short or null
-    private static long readHoldTtlMillis(byte[] data) {
-        if (data == null || data.length < 8) {
-            return 0L;
-        }
-        return DtUtil.JDK_OPS.getLong(data, 0);
+    static boolean validLockValue(byte[] data, boolean tryLock) {
+        return data != null && data.length == (tryLock ? 16 : 8) && readLockVersion(data) > 0;
     }
 
+    static long readLockVersion(byte[] data) {
+        return DtUtil.JDK_OPS.getLong(data, KvReq.OFFSET_LOCK_VERSION);
+    }
+
+    private static long readHoldTtlMillis(byte[] data) {
+        return DtUtil.JDK_OPS.getLong(data, KvReq.OFFSET_LOCK_LEASE_MILLIS);
+    }
 
     private static final long MAX_TTL_MILLIS = TimeUnit.DAYS.toMillis(100 * 365);
 
-    static String checkTtl(long ttl, byte[] data, boolean lock) {
+    static String checkTtl(long ttl, byte[] lockValue) {
         if (ttl > MAX_TTL_MILLIS) {
             return "ttl too large: " + ttl;
         }
-        if (lock) {
+        if (lockValue != null) {
             if (ttl < 0) {
                 return "ttl must be non-negative: " + ttl;
             }
-            if (data == null || data.length < 8) {
-                return "no hold ttl";
-            }
-            long holdTtl = readHoldTtlMillis(data);
+            long holdTtl = readHoldTtlMillis(lockValue);
             if (holdTtl <= 0) {
                 return "hold ttl must be positive: " + holdTtl;
             } else if (holdTtl > MAX_TTL_MILLIS) {
@@ -1100,6 +1093,16 @@ class KvImpl {
                     opContext.operator.getMostSignificantBits(), opContext.operator.getLeastSignificantBits());
             KvNodeHolder sub = map.get(fullKey);
             KvNodeHolder oldOwner = parent.latest.peekNextOwner();
+            if (sub != null && !sub.latest.removed) {
+                long version = readLockVersion(data);
+                long currentVersion = readLockVersion(sub.latest.data);
+                if (version < currentVersion) {
+                    return new KvResult(KvCodes.NOT_OWNER);
+                }
+                if (version == currentVersion) {
+                    return new KvResult(oldOwner == sub ? KvCodes.LOCK_BY_SELF : KvCodes.LOCK_BY_OTHER);
+                }
+            }
             if (opContext.ttlMillis == 0 && oldOwner != null && oldOwner != sub) {
                 // tryLock and has lock owner
                 return new KvResult(KvCodes.LOCK_BY_OTHER);
@@ -1113,7 +1116,7 @@ class KvImpl {
         }
     }
 
-    public KvResult unlock(long index, ByteArray key) {
+    public KvResult unlock(long index, ByteArray key, long lockVersion) {
         int ck = checkKey(key, false, false);
         if (ck != KvCodes.SUCCESS) {
             return new KvResult(ck);
@@ -1128,6 +1131,9 @@ class KvImpl {
         KvNodeHolder sub = map.get(fullKey);
         if (sub == null || sub.latest.removed) {
             return new KvResult(KvCodes.LOCK_BY_OTHER);
+        }
+        if (readLockVersion(sub.latest.data) != lockVersion) {
+            return new KvResult(KvCodes.NOT_OWNER);
         }
         if (sub.parent != parent) {
             BugLog.logAndThrow("sub.parent != parent");

@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -43,7 +44,7 @@ public class LockManager {
     final GroupInfoManagerEx groupInfoManager;
     final Executor ioExecutor;
 
-    private int nextLockId = 1;
+    private final AtomicLong lockVersion = new AtomicLong();
 
     protected LockManager(KvClient kvClient) {
         this.kvClient = kvClient;
@@ -73,7 +74,7 @@ public class LockManager {
             if (m.containsKey(keyBytes)) {
                 throw new IllegalStateException("lock exists for the key: " + keyBytes);
             }
-            DistributedLockImpl lock = createLockImpl(groupId, nextLockId++, keyBytes, expireListener);
+            DistributedLockImpl lock = createLockImpl(groupId, keyBytes, expireListener);
             if (listener != null) {
                 lock.autoRenewal = new AutoRenewalLockImpl(lock, leaseMillis, listener);
             }
@@ -84,9 +85,13 @@ public class LockManager {
         }
     }
 
+    long nextLockVersion() {
+        return lockVersion.incrementAndGet();
+    }
+
     // for unit test
-    protected DistributedLockImpl createLockImpl(int groupId, int lockId, ByteArray key, Runnable expireListener) {
-        return new DistributedLockImpl(lockId, this, groupId, key, expireListener);
+    protected DistributedLockImpl createLockImpl(int groupId, ByteArray key, Runnable expireListener) {
+        return new DistributedLockImpl(this, groupId, key, expireListener);
     }
 
     void removeLock(DistributedLockImpl lock) {
