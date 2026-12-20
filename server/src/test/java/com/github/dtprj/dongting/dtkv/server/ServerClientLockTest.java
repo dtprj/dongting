@@ -85,6 +85,8 @@ public class ServerClientLockTest {
         client1.offline = false;
         client1.failNextRpc = false;
         client1.dropNextRpc = false;
+        client1.droppedRpc = null;
+        client1.unlockCount = 0;
         client1.renewCount = 0;
     }
 
@@ -93,6 +95,8 @@ public class ServerClientLockTest {
         protected volatile boolean offline;
         protected volatile boolean failNextRpc;
         protected volatile boolean dropNextRpc;
+        protected volatile Runnable droppedRpc;
+        protected volatile int unlockCount;
         protected volatile int renewCount;
 
         public Client(KvClientConfig kvClientConfig, RaftClientConfig raftClientConfig, NioClientConfig nioClientConfig) {
@@ -107,12 +111,16 @@ public class ServerClientLockTest {
                     return new DistributedLockImpl(this, groupId, key, expireListener) {
                         @Override
                         protected void sendRpc(WritePacket packet, RpcCallback<Void> callback) {
+                            if (packet.command == Commands.DTKV_UNLOCK) {
+                                unlockCount++;
+                            }
                             if (offline) {
                                 throw new MockRuntimeException();
                             } else if (failNextRpc) {
                                 failNextRpc = false;
                                 FutureCallback.callFail(callback, new MockRuntimeException());
                             } else if (dropNextRpc) {
+                                droppedRpc = () -> sendRpc(packet, callback);
                                 dropNextRpc = false;
                             } else {
                                 if (packet.command == Commands.DTKV_UPDATE_LOCK_LEASE) {

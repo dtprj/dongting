@@ -26,12 +26,14 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.*;
@@ -344,29 +346,53 @@ class DistributedLockImplTest extends ServerClientLockTest {
     // ========== P1: Concurrency control ==========
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testCancelPendingTryLock(boolean close) {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock-20".getBytes());
-        DistributedLock lock2 = client2.createLock(groupId, "test-lock-20".getBytes());
+    @CsvSource({"true, false, 0", "false, true, 1000", "false, true, 0"})
+    public void testCancelPendingTryLock(boolean close, boolean heldByOther, int waitMillis) throws Exception {
+        byte[] key = ("test-lock-20-" + heldByOther + "-" + waitMillis).getBytes();
+        DistributedLock lock1 = client1.createLock(groupId, key);
+        DistributedLock lock2 = client2.createLock(groupId, key);
         try {
-            assertTrue(lock2.tryLock(60000, 0));
+            if (heldByOther) {
+                assertTrue(lock2.tryLock(60000, 0));
+            }
+            // Hold the acquisition as if Raft were still looking for the leader.
+            client1.dropNextRpc = true;
+            AtomicInteger calls = new AtomicInteger();
             CallbackFuture<Boolean> future = new CallbackFuture<>();
-            lock1.tryLock(60000, tick(1000), future);
+            lock1.tryLock(60000, tick(waitMillis), (result, ex) -> {
+                calls.incrementAndGet();
+                future.call(result, ex);
+            });
             assertThrows(IllegalStateException.class, () -> lock1.tryLock(2000, 1000));
             assertThrows(IllegalStateException.class, () -> lock1.updateLease(2000));
+            CallbackFuture<Void> unlocked = new CallbackFuture<>();
             if (close) {
                 lock1.close();
             } else {
-                lock1.unlock();
+                lock1.unlock(unlocked);
+                assertFalse(unlocked.isDone());
             }
             ExecutionException ex = assertThrows(ExecutionException.class,
                     () -> future.get(tick(500), TimeUnit.MILLISECONDS));
             assertEquals(close ? "canceled by close" : "canceled by unlock", ex.getCause().getMessage());
-            assertTrue(lock2.isHeldByCurrentClient());
-        } finally {
+            assertEquals(0, client1.unlockCount);
+
+            client1.droppedRpc.run();
             if (!close) {
-                lock1.close();
+                unlocked.get(tick(500), TimeUnit.MILLISECONDS);
             }
+            int releases = heldByOther && waitMillis == 0 ? 0 : 1;
+            WaitUtil.waitUtil(releases, () -> client1.unlockCount, tick(500));
+            if (heldByOther) {
+                WaitUtil.waitUtil(1, () -> client2.list(groupId, key).size(), tick(500));
+                assertTrue(lock2.isHeldByCurrentClient());
+            } else {
+                WaitUtil.waitUtil(() -> client2.get(groupId, key) == null, tick(500));
+            }
+            assertEquals(1, calls.get());
+            assertFalse(lock1.isHeldByCurrentClient());
+        } finally {
+            lock1.close();
             lock2.close();
         }
     }
@@ -385,5 +411,6 @@ class DistributedLockImplTest extends ServerClientLockTest {
             client1.offline = false;
             lock.close();
         }
+        assertEquals(0, client1.unlockCount);
     }
 }

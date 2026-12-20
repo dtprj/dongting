@@ -75,8 +75,9 @@ public interface DistributedLock {
     void tryLock(long leaseMillis, long waitLockTimeoutMillis, FutureCallback<Boolean> callback);
 
     /**
-     * Synchronously to release the lock, if the client is not the owner of the lock, do nothing and return.
-     * If there is another tryLock/unlock/updateLease operation in progress, the old operation will fail.
+     * Releases the lock synchronously and cancels any pending operation locally at once.
+     * If a tryLock request is still in flight, waits for its result and sends an unlock only if the server
+     * confirms ownership or a place in the queue.
      *
      * @throws IllegalStateException if the lock is closed
      * @throws KvException           any biz exception
@@ -85,7 +86,7 @@ public interface DistributedLock {
     void unlock() throws IllegalStateException, KvException, NetException;
 
     /**
-     * Asynchronously to release the lock, if the client is not the owner of the lock, do nothing and invoke the callback.
+     * Asynchronous version of {@link #unlock()}.
      *
      * @param callback the async callback
      */
@@ -95,9 +96,9 @@ public interface DistributedLock {
      * Asynchronously releases the lock or cancels a pending acquisition.
      *
      * @param callback the async callback
-     * @param force if true, send an unlock request for this instance's latest acquisition attempt even if
-     *              the client believes it does not hold the lock. If this instance has never attempted to
-     *              acquire the lock, no request is sent.
+     * @param force if true, target this instance's latest acquisition attempt even if the client believes
+     *              it does not hold the lock. A pending tryLock still follows the ordering in {@link #unlock()}.
+     *              If this instance has never attempted to acquire the lock, no request is sent.
      */
     void unlock(FutureCallback<Void> callback, boolean force);
 
@@ -149,8 +150,8 @@ public interface DistributedLock {
      * After close, call createLock() in KvClient will get a new created instance.
      * After close, any method (except isHeldByCurrentClient and getLeaseRestMillis) invoked on this
      * instance will throw IllegalStateException.
-     * This method try to asynchronously release the lock if the current client is the owner of the lock or
-     * the ownership status cannot be determined (e.g., due to a network error).
+     * Cancels a pending acquisition locally and attempts to release a confirmed lease or queue entry,
+     * even if the confirmation arrives after close.
      *
      * <p>
      * This method will not throw any exception, and do not block caller thread.
