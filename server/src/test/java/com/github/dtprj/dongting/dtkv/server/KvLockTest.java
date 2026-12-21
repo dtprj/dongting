@@ -174,14 +174,16 @@ class KvLockTest {
         assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 3, 5000, 0));
         assertSame(waiting, waiter.latest.ttlInfo);
 
-        KvImpl.KvResultWithNewOwnerInfo r = (KvImpl.KvResultWithNewOwnerInfo) unlock(owner1, 1);
+        // The leader's wall clock jumped by a minute, but the waiter only waited 10 ms.
+        kv.opContext.init(DtKV.BIZ_TYPE_UNLOCK, owner1, 0, ts.wallClockMillis + 60_000, ts.nanoTime + 10_000_000L);
+        KvImpl.KvResultWithNewOwnerInfo r = (KvImpl.KvResultWithNewOwnerInfo) kv.unlock(index++, key, 1);
         assertEquals(KvCodes.SUCCESS, r.getBizCode());
         assertNull(kv.map.get(subKey(owner1)));
         assertSame(waiter.latest, r.newOwner);
         assertEquals(owner2, r.newOwner.ttlInfo.owner);
         assertEquals(6000, r.newOwner.ttlInfo.ttlMillis);
         assertArrayEquals(buildLockValue(2, 6000), r.newOwner.data);
-        assertTrue(r.newOwnerServerSideWaitNanos >= 0);
+        assertEquals(9_000_000L, r.newOwnerServerSideWaitNanos);
         long renewalIndex = index;
         assertEquals(KvCodes.SUCCESS, renew(owner2, 2));
         assertEquals(renewalIndex, waiter.latest.ttlInfo.raftIndex);

@@ -61,6 +61,17 @@ public abstract class WritePacket extends Packet implements Encodable {
 
     protected abstract boolean encodeBody(EncodeContext context, ByteBuffer dest);
 
+    /** Called once per send attempt before encoding. Return false if the request has expired. */
+    protected boolean prepareForSend() {
+        return true;
+    }
+
+    /** A change in prepareForSend may shrink the body but must not exceed the original size estimate. */
+    protected final void resetBodySize() {
+        bodySize = 0;
+        dumpSize = 0;
+    }
+
     public final int calcMaxPacketSize() {
         if (maxPacketSize == 0) {
             byte[] msgBytes = getMsgBytes();

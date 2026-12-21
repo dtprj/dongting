@@ -153,6 +153,20 @@ class DistributedLockImplTest extends ServerClientLockTest {
     }
 
     @Test
+    public void testWaitExpiresBeforeSend() {
+        DistributedLock lock = client1.createLock(groupId, "test-lock-10".getBytes());
+        try {
+            client1.dropNextRpc = true;
+            assertFalse(lock.tryLock(60000, tick(10)));
+            client1.droppedRpc.run();
+            lock.unlock(); // Wait for the deferred send to finish.
+        } finally {
+            lock.close();
+        }
+        assertEquals(0, client1.unlockCount);
+    }
+
+    @Test
     public void testLockPushWithBusyClient() throws Exception {
         byte[] key = "test-lock-5".getBytes();
         DistributedLock lock1 = client1.createLock(groupId, key);
@@ -309,23 +323,35 @@ class DistributedLockImplTest extends ServerClientLockTest {
     // ========== P1: Async operations ==========
 
     @Test
-    public void testAsyncTryLockFail() throws Exception {
-        DistributedLock lock1 = client1.createLock(groupId, "test-lock-17".getBytes());
-        DistributedLock lock2 = client2.createLock(groupId, "test-lock-17".getBytes());
+    public void testLateLockPush() throws Exception {
+        byte[] key = "test-lock-17".getBytes();
+        DistributedLock lock1 = client1.createLock(groupId, key);
+        DistributedLock lock2 = client2.createLock(groupId, key);
         try {
-            // client1 acquires lock
-            assertTrue(lock1.tryLock(60000, 0));
-
-            // client2 tries asynchronously
+            assertTrue(lock2.tryLock(60000, 0));
+            client1.delayedPush = new CompletableFuture<>();
+            AtomicInteger calls = new AtomicInteger();
             CallbackFuture<Boolean> future = new CallbackFuture<>();
-            lock2.tryLock(60000, 0, future);
-            Boolean acquired = future.get(tick(500), TimeUnit.MILLISECONDS);
-            assertFalse(acquired, "async tryLock should fail when lock is held");
-            assertFalse(lock2.isHeldByCurrentClient());
+            lock1.tryLock(60000, tick(100), (result, ex) -> {
+                calls.incrementAndGet();
+                future.call(result, ex);
+            });
+            WaitUtil.waitUtil(2, () -> client2.list(groupId, key).size(), tick(500));
+            lock2.unlock();
+            Runnable push = client1.delayedPush.get(tick(500), TimeUnit.MILLISECONDS);
+            assertFalse(future.get(tick(500), TimeUnit.MILLISECONDS));
+            assertEquals(0, client1.unlockCount);
+
+            push.run();
+            push.run();
+            assertFalse(lock1.isHeldByCurrentClient());
+            assertTrue(lock2.tryLock(60000, tick(500)));
+            assertEquals(1, calls.get());
         } finally {
             lock1.close();
             lock2.close();
         }
+        assertEquals(1, client1.unlockCount);
     }
 
     @Test

@@ -27,6 +27,7 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.WritePacket;
@@ -72,6 +73,8 @@ public class DistributedLockImpl implements DistributedLock {
     private Op currentOp;
     // The latest acquisition RPC can outlive its caller's wait.
     private Op tryLockRpc;
+    // The timed-out tryLock Op for late grant push.
+    private Op timedOutOp;
 
     private Future<?> expireTask;
 
@@ -131,8 +134,11 @@ public class DistributedLockImpl implements DistributedLock {
         private CallbackFuture<Boolean> waiter;
         private FutureCallback<?> callback;
         private final long tryLockTimeoutMillis;
+        private final long waitDeadlineNanos;
         private final long leaseMillis;
         private Future<?> tryLockTimeoutTask;
+        // Lock version of this timed-out Op, or 0 if not timed out.
+        private long timedOutVersion;
 
         private final int opType;
         private static final int OP_TYPE_TRY_LOCK = 1;
@@ -151,6 +157,8 @@ public class DistributedLockImpl implements DistributedLock {
 
         Op(int opType, long leaseMillis, long tryLockTimeoutMillis) {
             this.tryLockTimeoutMillis = tryLockTimeoutMillis;
+            this.waitDeadlineNanos = tryLockTimeoutMillis > 0
+                    ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(tryLockTimeoutMillis) : 0;
             this.leaseMillis = leaseMillis;
             this.opType = opType;
         }
@@ -230,7 +238,7 @@ public class DistributedLockImpl implements DistributedLock {
                 if (finish) {
                     return;
                 }
-                markFinishInLock(Boolean.FALSE, null);
+                finishTimeoutInLock();
             } catch (Exception e) {
                 BugLog.log(e);
                 return;
@@ -245,8 +253,37 @@ public class DistributedLockImpl implements DistributedLock {
             }
         }
 
+        private void finishTimeoutInLock() {
+            timedOutVersion = lockVersion;
+            timedOutOp = this;
+            markFinishInLock(Boolean.FALSE, null);
+        }
+
+        private void clearTimeout() {
+            timedOutVersion = 0;
+            if (timedOutOp == this) {
+                timedOutOp = null;
+            }
+        }
+
+        private void onLateResult(boolean acquired, boolean queued, Throwable ex) {
+            if (timedOutVersion == lockVersion && ex == null) {
+                state = queued ? STATE_ACCEPTED : STATE_NOT_LOCKED;
+            }
+            if (queued) {
+                return; // Still waiting for a possible grant, not canceling the queue entry.
+            }
+            long version = timedOutVersion;
+            clearTimeout();
+            if (acquired) {
+                sendUnlock(null, version);
+            }
+        }
+
         @Override
         public void run() {
+            FutureCallback<?> callback = this.callback;
+            this.callback = null;
             if (opResult == null) {
                 FutureCallback.callResult(callback, null, opEx);
             } else {
@@ -260,8 +297,8 @@ public class DistributedLockImpl implements DistributedLock {
             opLock.lock();
             try {
                 if (opType == OP_TYPE_TRY_LOCK) {
-                    // A push or a newer attempt may have overtaken this response.
-                    if (tryLockRpc == this) {
+                    // Handle current RPC or late result of this timed-out Op.
+                    if (tryLockRpc == this || timedOutVersion != 0) {
                         onTryLockResult(ex == null ? p.bizCode : KvCodes.ERROR, 0, ex);
                     }
                     return;
@@ -318,28 +355,43 @@ public class DistributedLockImpl implements DistributedLock {
         }
 
         private void onTryLockResult(int bizCode, long serverSideWaitNanos, Throwable ex) {
-            tryLockRpc = null;
+            if (tryLockRpc == this) {
+                tryLockRpc = null;
+            }
             boolean acquired = bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_SELF;
             boolean queued = bizCode == KvCodes.LOCK_BY_OTHER && tryLockTimeoutMillis > 0;
+            long now = System.nanoTime();
+            boolean waitExpired = tryLockTimeoutMillis > 0 && waitDeadlineNanos - now <= 0;
+            if (waitExpired && ex instanceof NetTimeoutBeforeSendException) {
+                ex = null;
+            }
+            // Check wait and lease timeouts, including server queue time.
+            if (!finish && (waitExpired || acquired && newLeaseEndNanos + serverSideWaitNanos - now <= 0)) {
+                finishTimeoutInLock();
+            }
+            if (timedOutVersion != 0) {
+                onLateResult(acquired, queued, ex);
+                return;
+            }
             if (state != STATE_CLOSED && ex == null) {
                 state = acquired || queued ? STATE_ACCEPTED : STATE_NOT_LOCKED;
             }
             if (state == STATE_CLOSED || isUnlocking()) {
                 if (acquired || queued) {
-                    sendUnlock(currentOp);
+                    sendUnlock(currentOp, lockVersion);
                 } else if (currentOp != null) {
                     currentOp.markFinishInLock(null, ex);
                 }
                 return;
             }
-            if (finish || queued) {
+            if (queued) {
                 return;
             }
             if (ex != null) {
                 log.error("tryLock rpc error. {}", ex.toString());
                 markFinishInLock(null, ex);
             } else if (acquired) {
-                onAcquired(bizCode, serverSideWaitNanos);
+                onAcquired(bizCode, serverSideWaitNanos, now);
             } else if (bizCode == KvCodes.LOCK_BY_OTHER) {
                 markFinishInLock(Boolean.FALSE, null);
             } else {
@@ -347,16 +399,8 @@ public class DistributedLockImpl implements DistributedLock {
             }
         }
 
-        private void onAcquired(int bizCode, long serverSideWaitNanos) {
+        private void onAcquired(int bizCode, long serverSideWaitNanos, long now) {
             newLeaseEndNanos += serverSideWaitNanos;
-            long now = System.nanoTime();
-            if (newLeaseEndNanos - now <= 0) {
-                log.warn("tryLock success in server side, but already expires locally." +
-                                " leaseMillis={}, serverSideWaitMillis={}, key={}",
-                        leaseMillis, serverSideWaitNanos / 1_000_000, key);
-                markFinishInLock(Boolean.FALSE, null);
-                return;
-            }
             if (log.isDebugEnabled()) {
                 log.debug("tryLock success, key: {}, code={}", key, KvCodes.toStr(bizCode));
             }
@@ -419,26 +463,55 @@ public class DistributedLockImpl implements DistributedLock {
         if (currentOp != null) {
             throw new IllegalStateException(currentOp.opTypeStr() + " operation in progress");
         }
+        long now = System.nanoTime();
+        long waitLockTimeoutMillis = op.tryLockTimeoutMillis;
+        if (waitLockTimeoutMillis > 0 && op.waitDeadlineNanos - now <= 0) {
+            op.markFinishInLock(Boolean.FALSE, null);
+            return;
+        }
         lockVersion = lockManager.nextLockVersion();
         leaseNanos = TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
+        newLeaseEndNanos = now + leaseNanos;
         currentOp = op;
         tryLockRpc = op;
         state = STATE_UNKNOWN;
 
-        long waitLockTimeoutMillis = op.tryLockTimeoutMillis;
         if (waitLockTimeoutMillis > 0) {
             op.tryLockTimeoutTask = lockManager.scheduleInIoThread(op::onTryLockTimeout,
-                    waitLockTimeoutMillis, TimeUnit.MILLISECONDS);
+                    op.waitDeadlineNanos - now, TimeUnit.NANOSECONDS);
         }
 
         byte[] value = ByteBuffer.allocate(16)
                 .putLong(KvReq.OFFSET_LOCK_VERSION, lockVersion)
                 .putLong(KvReq.OFFSET_LOCK_LEASE_MILLIS, op.leaseMillis).array();
         KvReq req = new KvReq(groupId, key.getData(), value, waitLockTimeoutMillis);
-        EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_TRY_LOCK, req);
-
-        newLeaseEndNanos = System.nanoTime() + leaseNanos;
+        WritePacket packet = waitLockTimeoutMillis > 0 ? new TryLockPacket(req, op.waitDeadlineNanos)
+                : new EncodableBodyWritePacket(Commands.DTKV_TRY_LOCK, req);
         sendRpc(packet, op);
+    }
+
+    private static final class TryLockPacket extends EncodableBodyWritePacket {
+        private final KvReq req;
+        private final long deadlineNanos;
+
+        TryLockPacket(KvReq req, long deadlineNanos) {
+            super(Commands.DTKV_TRY_LOCK, req);
+            this.req = req;
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        @Override
+        protected boolean prepareForSend() {
+            long rest = deadlineNanos - System.nanoTime();
+            if (rest <= 0) {
+                return false;
+            }
+            // Reserve up to 10 ms for notification, without turning a short wait into a zero-wait request.
+            long millis = TimeUnit.NANOSECONDS.toMillis(rest);
+            req.updateTtlMillis(Math.max(1, millis - Math.min(10, millis / 10)));
+            resetBodySize();
+            return true;
+        }
     }
 
     // for unit test mock
@@ -485,6 +558,9 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     private void cancelInLock(String reason) {
+        if (timedOutOp != null && timedOutOp.timedOutVersion == lockVersion) {
+            timedOutOp.clearTimeout();
+        }
         if (autoRenewal != null) {
             autoRenewal.cancelTaskInLock();
         }
@@ -536,28 +612,28 @@ public class DistributedLockImpl implements DistributedLock {
         cancelInLock("canceled by unlock");
         currentOp = op;
         if (tryLockRpc == null) {
-            sendUnlock(op);
+            sendUnlock(op, lockVersion);
         }
     }
 
-    private void sendUnlock(Op op) {
+    private void sendUnlock(Op op, long version) {
         if (op == null && lockManager.raftClient.getStatus() != RaftClient.STATUS_RUNNING) {
             return;
         }
         try {
-            KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes());
+            KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes(version));
             sendRpc(new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req), op);
         } catch (Throwable e) {
             if (op != null) {
                 op.markFinishInLock(null, e);
             } else {
-                log.error("lock close error", e);
+                log.error("lock release error", e);
             }
         }
     }
 
-    private byte[] lockVersionBytes() {
-        return ByteBuffer.allocate(8).putLong(KvReq.OFFSET_LOCK_VERSION, lockVersion).array();
+    private static byte[] lockVersionBytes(long version) {
+        return ByteBuffer.allocate(8).putLong(KvReq.OFFSET_LOCK_VERSION, version).array();
     }
 
     @Override
@@ -584,7 +660,7 @@ public class DistributedLockImpl implements DistributedLock {
         currentOp = op;
         newLeaseEndNanos = now + leaseNanos;
 
-        KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes());
+        KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes(lockVersion));
         sendRpc(new EncodableBodyWritePacket(Commands.DTKV_RENEW_LOCK, req), op);
     }
 
@@ -618,7 +694,7 @@ public class DistributedLockImpl implements DistributedLock {
             state = STATE_CLOSED;
             cancelInLock("canceled by close");
             if (needSendUnlock) {
-                sendUnlock(null);
+                sendUnlock(null, lockVersion);
             }
         } catch (Exception e) {
             log.error("lock close error", e);
@@ -636,6 +712,10 @@ public class DistributedLockImpl implements DistributedLock {
 
         opLock.lock();
         try {
+            if (timedOutOp != null && timedOutOp.timedOutVersion == pushVersion) {
+                timedOutOp.onTryLockResult(bizCode, serverSideWaitNanos, null);
+                return;
+            }
             Op op = tryLockRpc != null ? tryLockRpc : currentOp;
             if (op == null || op.opType != Op.OP_TYPE_TRY_LOCK || pushVersion != lockVersion) {
                 log.info("ignore lock push. key: {}, pushVersion: {}, lockVersion: {}", key, pushVersion, lockVersion);

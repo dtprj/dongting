@@ -34,8 +34,7 @@ import com.github.dtprj.dongting.net.NetException;
 public interface DistributedLock {
 
     /**
-     * Synchronously to acquire the lock, block caller thread and wait up to waitLockTimeoutMillis
-     * if the lock is held by others.
+     * Tries to acquire the lock synchronously. A positive wait timeout includes leader lookup and queuing.
      *
      * <p>
      * NOTICE: not forget check the return value, if false, means acquire lock failed.
@@ -57,8 +56,8 @@ public interface DistributedLock {
             throws IllegalStateException, KvException, NetException;
 
     /**
-     * Asynchronously to acquire the lock, wait up to waitLockTimeoutMillis if the lock is held by others.
-     * The timeout limits the wait for the lock, not callback delivery.
+     * Tries to acquire the lock asynchronously. A positive wait timeout includes leader lookup and queuing,
+     * but not callback delivery.
      *
      * <p>
      * NOTICE: not forget check the return value in the callback, if false, means acquire lock failed.

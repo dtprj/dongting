@@ -21,6 +21,7 @@ import com.github.dtprj.dongting.common.FutureCallback;
 import com.github.dtprj.dongting.dtkv.DistributedLockImpl;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvClientConfig;
+import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.LockManager;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.NioClientConfig;
@@ -31,6 +32,7 @@ import com.github.dtprj.dongting.raft.server.ServerTestBase;
 import com.github.dtprj.dongting.util.MockRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static com.github.dtprj.dongting.test.Tick.tick;
@@ -86,6 +88,7 @@ public class ServerClientLockTest {
         client1.failNextRpc = false;
         client1.dropNextRpc = false;
         client1.droppedRpc = null;
+        client1.delayedPush = null;
         client1.unlockCount = 0;
         client1.renewCount = 0;
     }
@@ -96,6 +99,7 @@ public class ServerClientLockTest {
         protected volatile boolean failNextRpc;
         protected volatile boolean dropNextRpc;
         protected volatile Runnable droppedRpc;
+        protected volatile CompletableFuture<Runnable> delayedPush;
         protected volatile int unlockCount;
         protected volatile int renewCount;
 
@@ -106,6 +110,16 @@ public class ServerClientLockTest {
         @Override
         protected LockManager createLockManager() {
             return new LockManager(this) {
+                @Override
+                protected void processLockPush(int groupId, KvReq req, int bizCode) {
+                    CompletableFuture<Runnable> f = delayedPush;
+                    if (f == null) {
+                        super.processLockPush(groupId, req, bizCode);
+                    } else {
+                        f.complete(() -> super.processLockPush(groupId, req, bizCode));
+                    }
+                }
+
                 @Override
                 protected DistributedLockImpl createLockImpl(int groupId, ByteArray key, Runnable expireListener) {
                     return new DistributedLockImpl(this, groupId, key, expireListener) {

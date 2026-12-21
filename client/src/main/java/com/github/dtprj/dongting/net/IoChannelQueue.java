@@ -409,6 +409,9 @@ class IoChannelQueue {
         }
 
         if (request) {
+            if (!f.prepareForSend()) {
+                return ENCODE_CANCEL;
+            }
             f.seq = dtc.getAndIncSeq();
             f.timeout = rest;
         }

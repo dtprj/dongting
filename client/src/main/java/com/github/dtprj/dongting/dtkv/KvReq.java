@@ -87,6 +87,11 @@ public class KvReq extends RaftRpcData implements Encodable {
         checkKeysAndValues();
     }
 
+    void updateTtlMillis(long ttlMillis) {
+        this.ttlMillis = ttlMillis;
+        encodeSize = 0;
+    }
+
     public KvReq(int groupId, byte[] key, byte[] value, byte[] expectValue) {
         this.groupId = groupId;
         this.key = key;

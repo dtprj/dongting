@@ -126,7 +126,7 @@ public class LockManager {
         }
     }
 
-    void processLockPush(int groupId, KvReq req, int bizCode) {
+    protected void processLockPush(int groupId, KvReq req, int bizCode) {
         DistributedLockImpl lock;
         ByteArray key = new ByteArray(req.key);
         this.managerOpLock.lock();

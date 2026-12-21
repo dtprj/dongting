@@ -1053,11 +1053,10 @@ class KvImpl {
             KvNodeEx n = nextLockOwner.latest;
             long newHoldTtlMillis = readHoldTtlMillis(n.data);
 
-
-            ts.refresh(1);
-            long localCreateNanos = n.ttlInfo.expireNanos - n.ttlInfo.ttlMillis * 1_000_000L;
+            // The lease starts at log creation, not application.
+            long waitStartNanos = n.ttlInfo.expireNanos - n.ttlInfo.ttlMillis * 1_000_000L;
             // max serverSideWaitNanos error is 1ms (1_000_000L), so subtract it
-            long serverSideWaitNanos = Math.max(0, ts.nanoTime - localCreateNanos - 1_000_000L);
+            long serverSideWaitNanos = Math.max(0, opContext.localCreateNanos - waitStartNanos - 1_000_000L);
 
             // NOTICE here re-use the opContext, so the old context is overwritten and should not be used later.
             // re-init opContext so owner/ttlMillis are set appropriately.
