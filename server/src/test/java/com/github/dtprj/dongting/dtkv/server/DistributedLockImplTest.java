@@ -228,7 +228,12 @@ class DistributedLockImplTest extends ServerClientLockTest {
         byte[] key = "test-lock-9".getBytes();
         DistributedLock lock1 = client1.createLock(groupId, key);
         assertTrue(lock1.tryLock(60000, 0));
+        client1.failNextRpc = true;
+        assertThrows(NetException.class, lock1::unlock);
+        assertFalse(lock1.isHeldByCurrentClient());
+        assertEquals(1, client1.unlockCount);
         lock1.close();
+        assertEquals(2, client1.unlockCount);
 
         assertThrows(IllegalStateException.class, () -> lock1.tryLock(60000, 0));
         assertThrows(IllegalStateException.class, lock1::renew);
@@ -250,13 +255,18 @@ class DistributedLockImplTest extends ServerClientLockTest {
         assertTrue(lock1.tryLock(60000, 0));
         long version = KvImpl.readLockVersion(client1.list(groupId, key).get(0).getNode().data);
         client1.dropNextRpc = true; // Leave the previous lease on the server.
+        lock1.unlock(null);
+        assertFalse(lock1.isHeldByCurrentClient());
         lock1.close();
+        assertEquals(1, client1.unlockCount);
 
         DistributedLock lock2 = client1.createLock(groupId, key);
         try {
             assertNotSame(lock1, lock2, "should return a new instance");
             assertTrue(lock2.tryLock(60000, 0), "new lock instance should work");
             assertTrue(KvImpl.readLockVersion(client1.list(groupId, key).get(0).getNode().data) > version);
+            client1.droppedRpc.run();
+            lock2.renew();
         } finally {
             lock2.close();
         }
@@ -333,6 +343,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
         } finally {
             lock.close();
         }
+        assertEquals(1, client1.unlockCount);
     }
 
     // ========== P1: Concurrency control ==========

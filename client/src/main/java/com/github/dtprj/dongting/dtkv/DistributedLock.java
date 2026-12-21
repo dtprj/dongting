@@ -149,7 +149,7 @@ public interface DistributedLock {
      * After close, any method (except isHeldByCurrentClient and getLeaseRestMillis) invoked on this
      * instance will throw IllegalStateException.
      * Cancels a pending acquisition locally and attempts to release a confirmed lease or queue entry,
-     * even if the confirmation arrives after close.
+     * even after a failed unlock or a late confirmation. An unlock in flight is not duplicated.
      *
      * <p>
      * This method will not throw any exception, and do not block caller thread.

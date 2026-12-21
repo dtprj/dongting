@@ -283,7 +283,6 @@ public class DistributedLockImpl implements DistributedLock {
                     } else if (opType == OP_TYPE_UNLOCK) {
                         if (bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_OTHER
                                 || bizCode == KvCodes.NOT_FOUND || bizCode == KvCodes.NOT_OWNER) {
-                            resetLeaseEndNanos();
                             state = STATE_NOT_LOCKED;
                             if (p.bizCode == KvCodes.SUCCESS) {
                                 if (log.isDebugEnabled()) {
@@ -322,18 +321,16 @@ public class DistributedLockImpl implements DistributedLock {
             tryLockRpc = null;
             boolean acquired = bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_SELF;
             boolean queued = bizCode == KvCodes.LOCK_BY_OTHER && tryLockTimeoutMillis > 0;
-            if (state == STATE_CLOSED || (currentOp != null && currentOp.opType == OP_TYPE_UNLOCK)) {
+            if (state != STATE_CLOSED && ex == null) {
+                state = acquired || queued ? STATE_ACCEPTED : STATE_NOT_LOCKED;
+            }
+            if (state == STATE_CLOSED || isUnlocking()) {
                 if (acquired || queued) {
                     sendUnlock(currentOp);
                 } else if (currentOp != null) {
-                    state = ex == null ? STATE_NOT_LOCKED : STATE_UNKNOWN;
                     currentOp.markFinishInLock(null, ex);
                 }
                 return;
-            }
-
-            if (ex == null) {
-                state = acquired || queued ? STATE_ACCEPTED : STATE_NOT_LOCKED;
             }
             if (finish || queued) {
                 return;
@@ -513,6 +510,19 @@ public class DistributedLockImpl implements DistributedLock {
         op.executeAsync(callback);
     }
 
+    private boolean isUnlocking() {
+        return currentOp != null && currentOp.opType == Op.OP_TYPE_UNLOCK;
+    }
+
+    private void revokeLocalLease() {
+        if (state == STATE_LOCKED) {
+            // Keep the confirmed release target until unlock succeeds.
+            state = STATE_ACCEPTED;
+            resetLeaseEndNanos();
+            cancelExpireTask();
+        }
+    }
+
     private void unlock0(Op op) {
         if (state == STATE_NOT_LOCKED) {
             log.warn("unlock called on a lock that is not locked, key: {}", key);
@@ -520,17 +530,11 @@ public class DistributedLockImpl implements DistributedLock {
                 op.markFinishInLock(null, null);
                 return;
             }
+            state = STATE_UNKNOWN;
         }
-        if (currentOp != null) {
-            currentOp.markFinishInLock(null, new NetException("canceled by unlock"));
-        }
-
+        revokeLocalLease();
+        cancelInLock("canceled by unlock");
         currentOp = op;
-        state = STATE_UNKNOWN;
-        resetLeaseEndNanos();
-
-        cancelExpireTask();
-
         if (tryLockRpc == null) {
             sendUnlock(op);
         }
@@ -609,13 +613,10 @@ public class DistributedLockImpl implements DistributedLock {
             if (state == STATE_CLOSED) {
                 return;
             }
-            boolean needSendUnlock = state == STATE_LOCKED || state == STATE_ACCEPTED;
+            revokeLocalLease();
+            boolean needSendUnlock = state == STATE_ACCEPTED && !isUnlocking();
             state = STATE_CLOSED;
             cancelInLock("canceled by close");
-            resetLeaseEndNanos();
-
-            cancelExpireTask();
-
             if (needSendUnlock) {
                 sendUnlock(null);
             }
