@@ -49,7 +49,7 @@ public interface DistributedLock {
      *                              return false if timeout.
      * @return whether acquire the lock successfully
      * @throws IllegalStateException if the lock is closed, or is already held by current client, or another
-     *                               tryLock/unlock/updateLease operation is in progress.
+     *                               tryLock/unlock/renew operation is in progress.
      * @throws KvException           any biz exception
      * @throws NetException          any other exception such as network error, timeout, interrupted, etc.
      */
@@ -103,25 +103,23 @@ public interface DistributedLock {
     void unlock(FutureCallback<Void> callback, boolean force);
 
     /**
-     * Synchronously to update the lease time of the lock.
+     * Renews the lock synchronously for the duration specified by the successful {@link #tryLock(long, long)}.
+     * The new lease runs from the start of this request, not from the previous expiry or the response.
+     * The client extends its lease only if it receives confirmation before the current lease expires.
      *
-     * @param newLeaseMillis the new lease time, should be positive, the lease time starts when this
-     *                       method invoked, that is, measured from the client side, not the server side
-     * @throws IllegalStateException if the lock is closed, or is not held by current client,
-     *                               or another tryLock/unlock/updateLease operation is in progress,
-     *                               or the lease has expired.
+     * @throws IllegalStateException if the lock is closed, not held by this client, or already expired,
+     *                               or another operation is in progress
      * @throws KvException           any biz exception
      * @throws NetException          any other exception such as network error, timeout, interrupted, etc.
      */
-    void updateLease(long newLeaseMillis) throws IllegalStateException, KvException, NetException;
+    void renew() throws IllegalStateException, KvException, NetException;
 
     /**
-     * Asynchronously to update the lease time of the lock.
-     * @param newLeaseMillis the new lease time, should be positive, the lease time starts when this
-     *                       method invoked, that is, measured from the client side, not the server side
+     * Asynchronous version of {@link #renew()}. A successful renewal takes effect before callback delivery.
+     *
      * @param callback the async callback
      */
-    void updateLease(long newLeaseMillis, FutureCallback<Void> callback);
+    void renew(FutureCallback<Void> callback);
 
     /**
      * Detect whether the current client is the owner of the lock. This method returns immediately and will not

@@ -123,7 +123,7 @@ public class ServerClientLockTest {
                                 droppedRpc = () -> sendRpc(packet, callback);
                                 dropNextRpc = false;
                             } else {
-                                if (packet.command == Commands.DTKV_UPDATE_LOCK_LEASE) {
+                                if (packet.command == Commands.DTKV_RENEW_LOCK) {
                                     renewCount++;
                                 }
                                 super.sendRpc(packet, callback);

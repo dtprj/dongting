@@ -139,7 +139,7 @@ class KvImpl {
                 return null;
             case DtKV.BIZ_TYPE_TRY_LOCK:
             case DtKV.BIZ_TYPE_UNLOCK:
-            case DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE:
+            case DtKV.BIZ_TYPE_RENEW_LOCK:
                 if (h == null || latest.removed) {
                     return ctx.bizType == DtKV.BIZ_TYPE_TRY_LOCK ? null : KvResult.NOT_FOUND;
                 }
@@ -900,14 +900,10 @@ class KvImpl {
         return KvResult.SUCCESS;
     }
 
-    public KvResult updateLockLease(long index, ByteArray key, long lockVersion) {
+    public KvResult renewLock(long index, ByteArray key, long lockVersion) {
         int ck = checkKey(key, false, false);
         if (ck != KvCodes.SUCCESS) {
             return new KvResult(ck);
-        }
-        long newTtlMillis = opContext.ttlMillis;
-        if (newTtlMillis <= 0) {
-            return new KvResult(KvCodes.INVALID_TTL);
         }
 
         KvNodeHolder ph = map.get(key);
@@ -916,19 +912,16 @@ class KvImpl {
             return r;
         }
 
-        ByteArray subKey = KvServerUtil.buildLockKey(key, opContext.operator.getMostSignificantBits(),
-                opContext.operator.getLeastSignificantBits());
-
-        KvNodeHolder sh = map.get(subKey);
-        if (sh == null || ph.latest.peekNextOwner() != sh) {
+        KvNodeHolder owner = ph.latest.peekNextOwner();
+        if (owner == null || !owner.latest.ttlInfo.owner.equals(opContext.operator)) {
             return new KvResult(KvCodes.LOCK_BY_OTHER);
         }
-        if (readLockVersion(sh.latest.data) != lockVersion) {
+        if (readLockVersion(owner.latest.data) != lockVersion) {
             return new KvResult(KvCodes.NOT_OWNER);
         }
 
-        // no need to lock, because readers not check ttl
-        ttlManager.updateTtl(index, subKey, sh.latest, opContext);
+        opContext.ttlMillis = readHoldTtlMillis(owner.latest.data);
+        ttlManager.updateTtl(index, owner.key, owner.latest, opContext);
         return KvResult.SUCCESS;
     }
 

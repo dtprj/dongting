@@ -92,7 +92,7 @@ public class DtKV implements StateMachine {
     public static final int BIZ_TYPE_UPDATE_TTL = 14;
     public static final int BIZ_TYPE_TRY_LOCK = 15;
     public static final int BIZ_TYPE_UNLOCK = 16;
-    public static final int BIZ_TYPE_UPDATE_LOCK_LEASE = 17;
+    public static final int BIZ_TYPE_RENEW_LOCK = 17;
 
     public final Timestamp ts;
     final DtKVExecutor dtkvExecutor;
@@ -243,8 +243,8 @@ public class DtKV implements StateMachine {
                 return kv.expire(index, key, expectRaftIndex);
             case BIZ_TYPE_UPDATE_TTL:
                 return kv.updateTtl(index, key);
-            case BIZ_TYPE_UPDATE_LOCK_LEASE:
-                return kv.updateLockLease(index, key, KvImpl.readLockVersion(req.value));
+            case BIZ_TYPE_RENEW_LOCK:
+                return kv.renewLock(index, key, KvImpl.readLockVersion(req.value));
             case BIZ_TYPE_TRY_LOCK:
                 return kv.tryLock(index, key, req.value);
             case BIZ_TYPE_UNLOCK:

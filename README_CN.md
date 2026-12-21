@@ -484,7 +484,7 @@ dongting-server模块需要以一个配置来启动，并且可以在运行时�
 
 [ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/ttl) 目录包含使用客户端设置带 TTL 的 key 的示例，TTL 过期后，key 将被自动删除。
 
-[lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/lock) 目录包含使用分布式锁的示例。分布式锁可以手动使用 tryLock/unlock 操作，也可以使用 tryLock/updateLease 完全自动化（可用于业务代码中的 leader 选举）。
+[lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/lock) 目录包含分布式锁示例：手动锁（`tryLock`、`renew`、`unlock`）和自动续租锁（可用于 Leader 选举）。
 
 ## 使用 JLink 裁剪 JRE
 

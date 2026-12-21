@@ -113,8 +113,8 @@ final class KvProcessor extends RaftProcessor<KvReq> {
                 case Commands.DTKV_UNLOCK:
                     checkLockAndSubmit(reqInfo, DtKV.BIZ_TYPE_UNLOCK, req);
                     break;
-                case Commands.DTKV_UPDATE_LOCK_LEASE:
-                    checkLockAndSubmit(reqInfo, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, req);
+                case Commands.DTKV_RENEW_LOCK:
+                    checkLockAndSubmit(reqInfo, DtKV.BIZ_TYPE_RENEW_LOCK, req);
                     break;
                 default:
                     throw new RaftException("unknown command: " + frame.command);
@@ -126,14 +126,15 @@ final class KvProcessor extends RaftProcessor<KvReq> {
     }
 
     private void checkLockAndSubmit(ReqInfo<KvReq> reqInfo, int bizType, KvReq req) {
-        if (!KvImpl.validLockValue(req.value, bizType == DtKV.BIZ_TYPE_TRY_LOCK)) {
+        boolean tryLock = bizType == DtKV.BIZ_TYPE_TRY_LOCK;
+        if (!KvImpl.validLockValue(req.value, tryLock)) {
             EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS, "invalid lock value");
             p.bizCode = KvCodes.INVALID_VALUE;
             reqInfo.reqContext.writeRespInBizThreads(p);
-        } else if (bizType == DtKV.BIZ_TYPE_UNLOCK) {
-            submitWriteTask(reqInfo, bizType, req);
-        } else {
+        } else if (tryLock) {
             checkTtlAndSubmit(reqInfo, bizType, req);
+        } else {
+            submitWriteTask(reqInfo, bizType, req);
         }
     }
 
@@ -179,7 +180,7 @@ final class KvProcessor extends RaftProcessor<KvReq> {
                     case Commands.DTKV_PUT_TEMP_NODE:
                     case Commands.DTKV_MAKE_TEMP_DIR:
                     case Commands.DTKV_UPDATE_TTL:
-                    case Commands.DTKV_UPDATE_LOCK_LEASE:
+                    case Commands.DTKV_RENEW_LOCK:
                     case Commands.DTKV_TRY_LOCK: {
                         KvResult r = (KvResult) result;
                         resp = new EncodableBodyWritePacket(new KvResp(raftIndex, Collections.singletonList(r)));

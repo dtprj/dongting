@@ -512,9 +512,8 @@ a directory, where the client receives notifications for any changes to its chil
 The [ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/ttl) directory contains an example of using a client to 
 set a key with a TTL, after the TTL expires, the key will be deleted automatically.
 
-The [lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/lock) directory contains examples of using distributed 
-locks. Distributed locks can be manually operated with tryLock/unlock, or can be fully automated with 
-tryLock/updateLease (which can be used for leader election in business code).
+The [lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/lock) directory shows manual distributed locking
+(`tryLock`, `renew`, `unlock`) and automatic lease renewal for leader election.
 
 ## Trim JRE with JLink
 

@@ -115,7 +115,7 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
             }
             long delay = retryIntervals[Math.min(task.retryIndex, retryIntervals.length - 1)];
             log.warn("{} failed, retry after {}ms. key={}, groupId={}, retryIndex={}",
-                    task.acquired ? "updateLease" : "tryLock", delay, lock.key, lock.groupId, task.retryIndex, ex);
+                    task.acquired ? "renew" : "tryLock", delay, lock.key, lock.groupId, task.retryIndex, ex);
             task.retryIndex++;
             task.scheduleFuture = lockManager.scheduleInIoThread(task, delay, TimeUnit.MILLISECONDS);
             return;

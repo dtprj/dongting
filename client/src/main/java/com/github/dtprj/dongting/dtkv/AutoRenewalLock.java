@@ -50,7 +50,7 @@ public interface AutoRenewalLock extends LifeCircle {
     long getLeaseRestMillis();
 
     /**
-     * Start the background tryLock/updateLease operation.
+     * Start acquiring and renewing the lock in the background using the configured lease duration.
      */
     @Override
     void start();

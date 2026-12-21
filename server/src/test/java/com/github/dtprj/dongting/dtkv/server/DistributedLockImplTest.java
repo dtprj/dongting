@@ -73,15 +73,19 @@ class DistributedLockImplTest extends ServerClientLockTest {
                 assertFalse(lock.isHeldByCurrentClient());
                 assertEquals(0, lock.getLeaseRestMillis());
 
-                assertTrue(lock.tryLock(60000, 0));
-                assertTrue(lock.getLeaseRestMillis() > 59000);
-                lock.updateLease(15000);
+                assertTrue(lock.tryLock(15000, 0));
+                lock.renew();
                 long rest = lock.getLeaseRestMillis();
                 assertTrue(rest > 14000 && rest <= 15000);
 
-                // The new lease takes effect before this callback returns, but its callback must wait.
-                lock.updateLease(30000, renewed);
-                WaitUtil.waitUtil(() -> lock.getLeaseRestMillis() > 15000, tick(500));
+                // Renewal takes effect after confirmation, even while its callback is blocked.
+                long threshold = 15000 - tick(40);
+                WaitUtil.waitUtil(() -> lock.getLeaseRestMillis() < threshold, tick(500));
+                client1.dropNextRpc = true;
+                lock.renew(renewed);
+                assertTrue(lock.getLeaseRestMillis() < threshold);
+                client1.droppedRpc.run();
+                WaitUtil.waitUtil(() -> lock.getLeaseRestMillis() > threshold, tick(500));
                 assertFalse(renewed.isDone());
             });
             lock.tryLock(60000, 0, first);
@@ -187,17 +191,8 @@ class DistributedLockImplTest extends ServerClientLockTest {
     public void testInvalidLeaseTime() {
         DistributedLock lock = client1.createLock(groupId, "test-lock-6".getBytes());
         try {
-            // zero lease time
             assertThrows(IllegalArgumentException.class, () -> lock.tryLock(0, 0));
-
-            // negative lease time
             assertThrows(IllegalArgumentException.class, () -> lock.tryLock(-1000, 0));
-
-            // updateLease with zero
-            assertThrows(IllegalArgumentException.class, () -> lock.updateLease(0));
-
-            // updateLease with negative
-            assertThrows(IllegalArgumentException.class, () -> lock.updateLease(-5000));
         } finally {
             lock.close();
         }
@@ -236,7 +231,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
         lock1.close();
 
         assertThrows(IllegalStateException.class, () -> lock1.tryLock(60000, 0));
-        assertThrows(IllegalStateException.class, () -> lock1.updateLease(60000));
+        assertThrows(IllegalStateException.class, lock1::renew);
         assertThrows(IllegalStateException.class, lock1::unlock);
 
         // Close releases the lock asynchronously.
@@ -270,13 +265,10 @@ class DistributedLockImplTest extends ServerClientLockTest {
     // ========== P1: Lease management ==========
 
     @Test
-    public void testUpdateLeaseWithoutHolding() {
+    public void testRenewWithoutHolding() {
         DistributedLock lock = client1.createLock(groupId, "test-lock-13".getBytes());
         try {
-            // try to update lease without holding lock
-            assertThrows(IllegalStateException.class,
-                    () -> lock.updateLease(10000),
-                    "should throw when updating lease without holding lock");
+            assertThrows(IllegalStateException.class, lock::renew);
         } finally {
             lock.close();
         }
@@ -291,10 +283,10 @@ class DistributedLockImplTest extends ServerClientLockTest {
             Future<Thread> biz = client1.getRaftClient().getNioClient().getBizExecutor().submit(() -> {
                 assertTrue(lock.tryLock(tick(40), 0));
                 client1.dropNextRpc = true; // Only expiry can wake the waiter.
-                NetException ex = assertThrows(NetException.class, () -> lock.updateLease(10000));
+                NetException ex = assertThrows(NetException.class, lock::renew);
                 assertTrue(ex.getCause().getMessage().contains("lock expired"));
                 assertFalse(lock.isHeldByCurrentClient());
-                assertThrows(IllegalStateException.class, () -> lock.updateLease(10000));
+                assertThrows(IllegalStateException.class, lock::renew);
                 assertFalse(expired.isDone());
                 return Thread.currentThread();
             });
@@ -364,7 +356,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
                 future.call(result, ex);
             });
             assertThrows(IllegalStateException.class, () -> lock1.tryLock(2000, 1000));
-            assertThrows(IllegalStateException.class, () -> lock1.updateLease(2000));
+            assertThrows(IllegalStateException.class, lock1::renew);
             CallbackFuture<Void> unlocked = new CallbackFuture<>();
             if (close) {
                 lock1.close();

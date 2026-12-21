@@ -63,7 +63,6 @@ public class KvServerUtil {
         nioServer.register(Commands.DTKV_BATCH_PUT, p, null);
         nioServer.register(Commands.DTKV_BATCH_REMOVE, p, null);
         nioServer.register(Commands.DTKV_CAS, p, null);
-        nioServer.register(Commands.DTKV_UPDATE_LOCK_LEASE, p, null);
 
         nioServer.register(Commands.DTKV_SYNC_WATCH, new WatchProcessor(server), null);
         server.addRaftGroupProcessor(nioServer, Commands.DTKV_QUERY_STATUS, new KvStatusProcessor(server));
@@ -74,6 +73,7 @@ public class KvServerUtil {
 
         nioServer.register(Commands.DTKV_TRY_LOCK, p, null);
         nioServer.register(Commands.DTKV_UNLOCK, p, null);
+        nioServer.register(Commands.DTKV_RENEW_LOCK, p, null);
     }
 
     static DtKV getStateMachine(ReqInfo<?> reqInfo) {

@@ -59,8 +59,9 @@ public class DistributedLockImpl implements DistributedLock {
     final ByteArray key;
     final ReentrantLock opLock = new ReentrantLock();
 
-    // One version per acquisition, shared by its push, renewals and release.
+    // The version and lease duration are fixed for each acquisition.
     private long lockVersion;
+    private long leaseNanos;
     private int expireTaskId;
 
     // Current lock state
@@ -144,6 +145,10 @@ public class DistributedLockImpl implements DistributedLock {
 
         private boolean force;
 
+        Op(int opType) {
+            this(opType, 0, 0);
+        }
+
         Op(int opType, long leaseMillis, long tryLockTimeoutMillis) {
             this.tryLockTimeoutMillis = tryLockTimeoutMillis;
             this.leaseMillis = leaseMillis;
@@ -180,7 +185,7 @@ public class DistributedLockImpl implements DistributedLock {
                 } else if (opType == OP_TYPE_UNLOCK) {
                     unlock0(this);
                 } else {
-                    updateLease0(this);
+                    renew0(this);
                 }
             } catch (Throwable e) {
                 if (tryLockRpc == this) {
@@ -191,7 +196,7 @@ public class DistributedLockImpl implements DistributedLock {
         }
 
         private String opTypeStr() {
-            return opType == OP_TYPE_TRY_LOCK ? "tryLock" : opType == OP_TYPE_UNLOCK ? "unlock" : "updateLease";
+            return opType == OP_TYPE_TRY_LOCK ? "tryLock" : opType == OP_TYPE_UNLOCK ? "unlock" : "renew";
         }
 
         private void markFinishInLock(Boolean result, Throwable ex) {
@@ -292,17 +297,14 @@ public class DistributedLockImpl implements DistributedLock {
                             markFinishInLock(null, new KvException(p.bizCode));
                         }
                     } else {
-                        // update lease
                         long now = System.nanoTime();
-                        if (state != STATE_LOCKED || leaseEndNanos - now <= 0 || newLeaseEndNanos - now <= 0) {
+                        if (state != STATE_LOCKED || leaseEndNanos - now <= 0) {
                             markFinishInLock(null, new NetException("not held by current client"));
-                        } else if (p.bizCode == KvCodes.SUCCESS) {
-                            leaseEndNanos = newLeaseEndNanos;
-                            cancelExpireTask();
-                            scheduleExpireTask(leaseEndNanos - now);
+                        } else if (bizCode == KvCodes.SUCCESS) {
+                            applyNewLease(now);
                             markFinishInLock(null, null);
                         } else {
-                            markFinishInLock(null, new KvException(p.bizCode));
+                            markFinishInLock(null, new KvException(bizCode));
                         }
                     }
                 }
@@ -362,13 +364,10 @@ public class DistributedLockImpl implements DistributedLock {
                 log.debug("tryLock success, key: {}, code={}", key, KvCodes.toStr(bizCode));
             }
             state = STATE_LOCKED;
-            leaseEndNanos = newLeaseEndNanos;
-
             if (expireTask != null) {
                 BugLog.log("expireTask already exists, key: {}", key);
-                cancelExpireTask();
             }
-            scheduleExpireTask(leaseEndNanos - now);
+            applyNewLease(now);
             markFinishInLock(Boolean.TRUE, null);
         }
     }
@@ -402,7 +401,7 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     void acquireOrRenewInLock(long leaseMillis, boolean acquired) {
-        Op op = acquired ? new Op(Op.OP_TYPE_RENEW, leaseMillis, 0)
+        Op op = acquired ? new Op(Op.OP_TYPE_RENEW)
                 : new Op(Op.OP_TYPE_TRY_LOCK, leaseMillis, leaseMillis);
         op.startInLock();
     }
@@ -424,6 +423,7 @@ public class DistributedLockImpl implements DistributedLock {
             throw new IllegalStateException(currentOp.opTypeStr() + " operation in progress");
         }
         lockVersion = lockManager.nextLockVersion();
+        leaseNanos = TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
         currentOp = op;
         tryLockRpc = op;
         state = STATE_UNKNOWN;
@@ -440,7 +440,7 @@ public class DistributedLockImpl implements DistributedLock {
         KvReq req = new KvReq(groupId, key.getData(), value, waitLockTimeoutMillis);
         EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_TRY_LOCK, req);
 
-        newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
+        newLeaseEndNanos = System.nanoTime() + leaseNanos;
         sendRpc(packet, op);
     }
 
@@ -450,9 +450,11 @@ public class DistributedLockImpl implements DistributedLock {
                 DecoderCallbackCreator.VOID_DECODE_CALLBACK_CREATOR, lockManager.raftClient.createDefaultTimeout(), callback);
     }
 
-    private void scheduleExpireTask(long delayNanos) {
+    private void applyNewLease(long now) {
+        leaseEndNanos = newLeaseEndNanos;
+        cancelExpireTask();
         int id = ++expireTaskId;
-        expireTask = lockManager.scheduleInIoThread(() -> execExpireTask(id), delayNanos, TimeUnit.NANOSECONDS);
+        expireTask = lockManager.scheduleInIoThread(() -> execExpireTask(id), newLeaseEndNanos - now, TimeUnit.NANOSECONDS);
     }
 
     private void cancelExpireTask() {
@@ -472,7 +474,7 @@ public class DistributedLockImpl implements DistributedLock {
             expireTask = null;
             state = STATE_NOT_LOCKED;
             resetLeaseEndNanos();
-            log.warn("lock expired without unlock or update lease, key: {}", key);
+            log.warn("lock expired without unlock or renewal, key: {}", key);
             if (expireListener != null) {
                 fireCallbackTaskInLock(expireListener);
             }
@@ -496,7 +498,7 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void unlock() throws KvException, NetException {
-        new Op(Op.OP_TYPE_UNLOCK, 0, 0).executeSync();
+        new Op(Op.OP_TYPE_UNLOCK).executeSync();
     }
 
     @Override
@@ -506,7 +508,7 @@ public class DistributedLockImpl implements DistributedLock {
 
     @Override
     public void unlock(FutureCallback<Void> callback, boolean force) {
-        Op op = new Op(Op.OP_TYPE_UNLOCK, 0, 0);
+        Op op = new Op(Op.OP_TYPE_UNLOCK);
         op.force = force;
         op.executeAsync(callback);
     }
@@ -555,36 +557,31 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     @Override
-    public void updateLease(long newLeaseMillis) {
-        checkLeaseMillis(newLeaseMillis);
-        new Op(Op.OP_TYPE_RENEW, newLeaseMillis, 0).executeSync();
+    public void renew() {
+        new Op(Op.OP_TYPE_RENEW).executeSync();
     }
 
     @Override
-    public void updateLease(long leaseMillis, FutureCallback<Void> callback) {
-        checkLeaseMillis(leaseMillis);
-        new Op(Op.OP_TYPE_RENEW, leaseMillis, 0).executeAsync(callback);
+    public void renew(FutureCallback<Void> callback) {
+        new Op(Op.OP_TYPE_RENEW).executeAsync(callback);
     }
 
-    private void updateLease0(Op op) {
+    private void renew0(Op op) {
         if (state != STATE_LOCKED) {
             throw new IllegalStateException("not locked by current client");
         }
         if (currentOp != null) {
             throw new IllegalStateException(currentOp.opTypeStr() + " operation in progress");
         }
-        currentOp = op;
-
         long now = System.nanoTime();
         if (leaseEndNanos - now <= 0) {
             throw new IllegalStateException("lease expired");
         }
+        currentOp = op;
+        newLeaseEndNanos = now + leaseNanos;
 
-        KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes(), op.leaseMillis);
-        EncodableBodyWritePacket packet = new EncodableBodyWritePacket(Commands.DTKV_UPDATE_LOCK_LEASE, req);
-
-        newLeaseEndNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(op.leaseMillis);
-        sendRpc(packet, op);
+        KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes());
+        sendRpc(new EncodableBodyWritePacket(Commands.DTKV_RENEW_LOCK, req), op);
     }
 
     @Override

@@ -29,7 +29,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Test class for distributed lock operations: tryLock, unlock, updateLockLease.
+ * Test class for distributed lock operations: tryLock, unlock, renewLock.
  *
  * @author huangli
  */
@@ -72,9 +72,9 @@ class KvLockTest {
         return kv.unlock(index++, key, version);
     }
 
-    private int renew(UUID owner, long version, long leaseMillis) {
-        initOpContext(owner, DtKV.BIZ_TYPE_UPDATE_LOCK_LEASE, leaseMillis);
-        return kv.updateLockLease(index++, key, version).getBizCode();
+    private int renew(UUID owner, long version) {
+        initOpContext(owner, DtKV.BIZ_TYPE_RENEW_LOCK, 0);
+        return kv.renewLock(index++, key, version).getBizCode();
     }
 
     @Test
@@ -91,17 +91,17 @@ class KvLockTest {
         assertNull(kv.map.get(subKey(owner1)));
         assertNull(kv.map.get(key));
         assertEquals(KvCodes.NOT_FOUND, unlock(owner1, 1).getBizCode());
-        assertEquals(KvCodes.NOT_FOUND, renew(owner1, 1, 5000));
+        assertEquals(KvCodes.NOT_FOUND, renew(owner1, 1));
     }
 
     @Test
     void testTryLockByOther() {
         assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
         assertEquals(KvCodes.LOCK_BY_OTHER, unlock(owner2, 1).getBizCode());
-        assertEquals(KvCodes.LOCK_BY_OTHER, renew(owner2, 1, 6000));
+        assertEquals(KvCodes.LOCK_BY_OTHER, renew(owner2, 1));
 
         assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 1, 5000, 2000));
-        assertEquals(KvCodes.LOCK_BY_OTHER, renew(owner2, 1, 6000));
+        assertEquals(KvCodes.LOCK_BY_OTHER, renew(owner2, 1));
         assertEquals(KvCodes.LOCK_BY_OTHER, unlock(owner2, 1).getBizCode());
         assertNull(kv.map.get(subKey(owner2)));
         assertSame(kv.map.get(subKey(owner1)), kv.map.get(key).latest.peekNextOwner());
@@ -121,7 +121,7 @@ class KvLockTest {
 
         assertEquals(KvCodes.LOCK_BY_SELF, tryLock(owner1, version, 6000, 2000));
         assertEquals(KvCodes.NOT_OWNER, tryLock(owner1, 1, 5000, 1000));
-        assertEquals(KvCodes.NOT_OWNER, renew(owner1, 1, 1000));
+        assertEquals(KvCodes.NOT_OWNER, renew(owner1, 1));
         assertEquals(KvCodes.NOT_OWNER, unlock(owner1, 1).getBizCode());
         initOpContext(owner1, DtKV.BIZ_TYPE_UPDATE_TTL, 1000);
         assertEquals(KvCodes.IS_LOCK_NODE, kv.updateTtl(index++, holder.key).getBizCode());
@@ -129,6 +129,10 @@ class KvLockTest {
         assertEquals(KvCodes.TTL_INDEX_MISMATCH, kv.expire(index++, holder.key, oldTtlIndex).getBizCode());
         assertSame(acquired, holder.latest);
         assertSame(ttl, acquired.ttlInfo);
+        // A request cannot override the duration of the current acquisition.
+        initOpContext(owner1, DtKV.BIZ_TYPE_RENEW_LOCK, 1000);
+        assertEquals(KvCodes.SUCCESS, kv.renewLock(index++, key, version).getBizCode());
+        assertEquals(6000, acquired.ttlInfo.ttlMillis);
         assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 1, 5000, 0));
         assertNull(kv.map.get(subKey(owner2)));
     }
@@ -178,21 +182,16 @@ class KvLockTest {
         assertEquals(6000, r.newOwner.ttlInfo.ttlMillis);
         assertArrayEquals(buildLockValue(2, 6000), r.newOwner.data);
         assertTrue(r.newOwnerServerSideWaitNanos >= 0);
-        assertEquals(KvCodes.SUCCESS, renew(owner2, 2, 8000));
-        assertEquals(8000, waiter.latest.ttlInfo.ttlMillis);
+        long renewalIndex = index;
+        assertEquals(KvCodes.SUCCESS, renew(owner2, 2));
+        assertEquals(renewalIndex, waiter.latest.ttlInfo.raftIndex);
+        assertEquals(6000, waiter.latest.ttlInfo.ttlMillis);
     }
 
     @Test
-    void testUpdateLockLeaseInvalidTtl() {
-        assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
-        assertEquals(KvCodes.INVALID_TTL, renew(owner1, 1, 0));
-        assertEquals(KvCodes.INVALID_TTL, renew(owner1, 1, -1));
-    }
-
-    @Test
-    void testUpdateLockLeaseOnNonLockNode() {
+    void testRenewOnNonLockNode() {
         initOpContext(owner1, DtKV.BIZ_TYPE_PUT, 0);
         kv.put(index++, key, "value".getBytes());
-        assertEquals(KvCodes.NOT_LOCK_NODE, renew(owner1, 1, 5000));
+        assertEquals(KvCodes.NOT_LOCK_NODE, renew(owner1, 1));
     }
 }
