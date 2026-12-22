@@ -134,7 +134,6 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             }
         }
         client.checkStatus();
-        log.info("add or update group {}, serverIds={}", groupId, Arrays.toString(serverIds));
         lock.lock();
         try {
             addOrUpdateGroupInLock(groupId, serverIds);
@@ -157,7 +156,10 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         }
 
         publish(updated);
-        if (old != null) {
+        if (old == null) {
+            log.info("add group {}, serverIds={}", groupId, Arrays.toString(serverIds));
+        } else {
+            log.info("update group {}, serverIds={}", groupId, Arrays.toString(serverIds));
             client.fireGroupChanged(groupId);
         }
         ReadServerLookup readLookup = updated.readLookup;
@@ -179,6 +181,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             if (group == null) {
                 return;
             }
+            log.info("remove group {}", groupId);
             if (group.readLookup != null) {
                 group.readLookup.fail(new NoSuchGroupException(groupId));
                 group.readLookup = null;
@@ -296,6 +299,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
 
         private void probeNext(GroupInfo group, Iterator<Server> candidates) {
             if (!candidates.hasNext()) {
+                log.warn("can't find read server for group {}", groupId);
                 fail(new RaftException("no readable replica for group " + groupId));
                 return;
             }
@@ -309,6 +313,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             lock.lock();
             try {
                 if (finished) {
+                    log.info("ignore late read server response, groupId={}, nodeId={}", groupId, server.node.nodeId);
                     return;
                 }
                 GroupInfo current = currentGroup(group);
@@ -334,6 +339,9 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 if (member != null) {
                     member.readRefreshMillis = System.currentTimeMillis();
                     GroupInfo selected = current.readCache == member ? current : publish(current.withReadServer(member));
+                    if (selected != current) {
+                        log.info("read server selected, groupId={}, nodeId={}", groupId, member.node.nodeId);
+                    }
                     finish(selected, null);
                     return;
                 }
@@ -345,6 +353,8 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 current = markReadServerFailedInLock(current, node);
             }
             if (!sameMembers) {
+                log.info("read server probe completed for old membership, groupId={}, nodeId={}",
+                        groupId, node.nodeId);
                 if (failed != null) {
                     probeMembers(current);
                 }
@@ -416,6 +426,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         if (server != null) {
             server.lastFailureMillis = System.currentTimeMillis();
             if (current.readCache == server) {
+                log.warn("read server failed, groupId={}, nodeId={}", current.groupId, node.nodeId);
                 return publish(current.withReadServer(null));
             }
         }
@@ -575,9 +586,11 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             lock.lock();
             try {
                 GroupInfo current = groups.get(groupId);
-                if (current != null && current.leaderLookup == this) {
-                    step.accept(current);
+                if (current == null || current.leaderLookup != this) {
+                    log.info("ignore stale leader lookup callback, groupId={}", groupId);
+                    return;
                 }
+                step.accept(current);
             } catch (Throwable e) {
                 BugLog.log("find leader for group " + groupId + " failed", e);
                 GroupInfo current = groups.get(groupId);

@@ -96,8 +96,12 @@ public class WatchManager implements ChannelListener, ServerEventListener {
             this.group = group;
         }
 
+        boolean canScheduleSync() {
+            return needSync && !busy && !syncTaskQueued;
+        }
+
         void scheduleSync() {
-            if (needSync && !busy && !syncTaskQueued) {
+            if (canScheduleSync()) {
                 syncTaskQueued = nioClient.runInIoThread(() -> runSync(false));
             }
         }
@@ -283,11 +287,12 @@ public class WatchManager implements ChannelListener, ServerEventListener {
     }
 
     private void reRegisterInLock(GroupWatches gw, Peer peer) {
-        if (gw != null && gw.server != null && gw.server.peer == peer) {
-            log.info("watch server disconnected or stopping, re-register watches, groupId={}, remote={}",
-                    gw.groupId, peer.endPoint);
-            findWatchServerInLock(gw);
+        if (gw == null || gw.server == null || gw.server.peer != peer) {
+            return;
         }
+        log.info("watch server disconnected or stopping, groupId={}, nodeId={}, remote={}",
+                gw.groupId, gw.server.nodeId, peer.endPoint);
+        findWatchServerInLock(gw);
     }
 
     @Override
@@ -313,8 +318,10 @@ public class WatchManager implements ChannelListener, ServerEventListener {
                 return;
             }
             for (GroupWatches gw : watches.values()) {
-                if (gw.server == null && !gw.busy && gw.needSync && groupContainsPeer(gw.groupId, peer)) {
+                if (gw.server == null && gw.canScheduleSync() && groupContainsPeer(gw.groupId, peer)) {
                     // Finish the handshake before selecting a new server.
+                    log.info("candidate watch server connected, schedule sync, groupId={}, remote={}",
+                            gw.groupId, peer.endPoint);
                     gw.scheduleSync();
                 }
             }

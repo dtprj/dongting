@@ -144,6 +144,7 @@ public class RaftClient extends AbstractLifeCircle {
             try {
                 for (RaftNode n : added) {
                     allNodes.put(n.nodeId, n);
+                    log.info("add node, nodeId={}, endpoint={}", n.nodeId, n.hostPort);
                 }
             } finally {
                 lock.unlock();
@@ -222,6 +223,7 @@ public class RaftClient extends AbstractLifeCircle {
                 RaftNode n = allNodes.remove(id);
                 if (n != null) {
                     nioClient.removePeer(n.hostPort);
+                    log.info("remove node, nodeId={}, endpoint={}", n.nodeId, n.hostPort);
                 }
             }
         } finally {
@@ -474,8 +476,8 @@ public class RaftClient extends AbstractLifeCircle {
                 case CmdCodes.NOT_RAFT_LEADER:
                     GroupInfo retryTarget = groupInfoManager.updateLeaderFromExtra(ex.getExtra(), group);
                     if (retryTarget != null && canRetry() && !timeout.isTimeout()) {
-                        log.info("leader changed, update leader from node {} to {}, request will auto retry",
-                                group.leader.nodeId, retryTarget.leader.nodeId);
+                        log.info("leader changed, retry request, groupId={}, oldLeader={}, newLeader={}",
+                                group.groupId, group.leader.nodeId, retryTarget.leader.nodeId);
                         retry(retryTarget, retryTarget.leader.peer.status == PeerStatus.connected);
                         return true;
                     }
