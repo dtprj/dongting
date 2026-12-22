@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -70,30 +71,56 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertEquals(1, client.queryCount);
     }
 
-    @Test
-    public void testClientAddOrUpdateGroupDifferentMembers() throws Exception {
-        client = new TestRaftClient();
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testClientAddOrUpdateGroupDifferentMembers(boolean failLeaderStart) throws Exception {
+        AtomicBoolean failNextProbe = new AtomicBoolean();
+        RaftException failure = new RaftException("mock probe startup failure");
+        client = new TestRaftClient() {
+            @Override
+            public DtTime createProbeTimeout() {
+                if (failNextProbe.getAndSet(false)) {
+                    throw failure;
+                }
+                return super.createProbeTimeout();
+            }
+        };
         client.start();
         setupNodes();
 
-        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
-        CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
-        client.queryResponses.add(pending);
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
-
-        // nodes referenced by the group can not be removed
+        GroupInfoManager manager = client.getGroupInfoManager();
+        CompletableFuture<QueryStatusResp> oldLeader = new CompletableFuture<>();
+        CompletableFuture<QueryStatusResp> oldRead = new CompletableFuture<>();
+        client.queryResponses.add(oldLeader);
+        client.queryResponses.add(oldRead);
+        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
         assertThrows(RaftException.class, () -> client.clientRemoveNode(3));
 
-        CompletableFuture<GroupInfo> oldLookup = client.getGroupInfoManager().fetchReadServer(1);
+        CompletableFuture<GroupInfo> leader = manager.fetchLeader(1);
+        CompletableFuture<GroupInfo> oldLookup = manager.fetchReadServer(1);
+        if (failLeaderStart) {
+            failNextProbe.set(true);
+        } else {
+            client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
+        }
         CompletableFuture<QueryStatusResp> replacement = new CompletableFuture<>();
         client.queryResponses.add(replacement);
+        manager.addOrUpdateGroup(1, new int[]{1, 2});
 
-        // update with different members - remove node 3, add no one (just 1,2)
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2});
-
-        GroupInfo gi = client.getGroupInfoManager().getGroup(1);
+        GroupInfo gi = manager.getGroup(1);
         assertEquals(2, gi.serverCount());
-        CompletableFuture<GroupInfo> newLookup = client.getGroupInfoManager().fetchReadServer(1);
+        assertEquals(client.queryResponses.size(), client.queryCount);
+        oldLeader.complete(createStatusResp(1, 1));
+        oldRead.completeExceptionally(new NetTimeoutBeforeSendException("expired"));
+        if (failLeaderStart) {
+            assertSame(failure, assertThrows(ExecutionException.class,
+                    () -> leader.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+            assertNull(gi.leader);
+        } else {
+            assertSame(gi, leader.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+            assertSame(client.getNode(2), gi.leader);
+        }
+        CompletableFuture<GroupInfo> newLookup = manager.fetchReadServer(1);
         QueryStatusResp ready = createStatusResp(1, 2);
         ready.setReadyForLocalRead(true);
         replacement.complete(ready);
@@ -101,8 +128,9 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertSame(selected, newLookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertTrue(gi.sameMembership(selected));
         assertNotNull(selected.readServer);
-        pending.completeExceptionally(new NetTimeoutBeforeSendException("expired"));
-        assertSame(selected, client.getGroupInfoManager().getGroup(1));
+        assertSame(gi.leader, selected.leader);
+        assertNotSame(selected.leader, selected.readServer);
+        assertSame(selected, manager.getGroup(1));
         // node 1 is still in use, node 3 is no longer referenced by any group
         assertThrows(RaftException.class, () -> client.clientRemoveNode(1));
         client.clientRemoveNode(3);
