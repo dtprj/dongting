@@ -61,7 +61,7 @@ public class DistributedLockImpl implements DistributedLock {
     final ReentrantLock opLock = new ReentrantLock();
 
     // The version and lease duration are fixed for each acquisition.
-    private long lockVersion;
+    long lockVersion;
     private long leaseNanos;
     private int expireTaskId;
 
@@ -119,7 +119,7 @@ public class DistributedLockImpl implements DistributedLock {
             try {
                 r.run();
             } catch (Throwable e) {
-                log.error("lock callback error", e);
+                log.error("lock callback error, groupId={}, key={}", groupId, key, e);
             }
         }
     }
@@ -199,12 +199,19 @@ public class DistributedLockImpl implements DistributedLock {
                 if (tryLockRpc == this) {
                     tryLockRpc = null;
                 }
-                markFinishInLock(null, e);
+                failInLock(e);
             }
         }
 
         private String opTypeStr() {
             return opType == OP_TYPE_TRY_LOCK ? "tryLock" : opType == OP_TYPE_UNLOCK ? "unlock" : "renew";
+        }
+
+        private void failInLock(Throwable ex) {
+            if (currentOp == this && autoRenewal == null) {
+                log.error("{} failed, groupId={}, key={}, lockVersion={}", opTypeStr(), groupId, key, lockVersion, ex);
+            }
+            markFinishInLock(null, ex);
         }
 
         private void markFinishInLock(Boolean result, Throwable ex) {
@@ -241,15 +248,8 @@ public class DistributedLockImpl implements DistributedLock {
                 finishTimeoutInLock();
             } catch (Exception e) {
                 BugLog.log(e);
-                return;
             } finally {
                 opLock.unlock();
-            }
-
-            if (autoRenewal == null) {
-                log.info("tryLock timeout after {} ms, key: {}", tryLockTimeoutMillis, key);
-            } else {
-                log.debug("tryLock timeout after {} ms, key: {}", tryLockTimeoutMillis, key);
             }
         }
 
@@ -257,6 +257,10 @@ public class DistributedLockImpl implements DistributedLock {
             timedOutVersion = lockVersion;
             timedOutOp = this;
             markFinishInLock(Boolean.FALSE, null);
+            if (tryLockTimeoutMillis > 0) {
+                log.info("tryLock timed out, groupId={}, key={}, lockVersion={}, waitTimeoutMillis={}",
+                        groupId, key, timedOutVersion, tryLockTimeoutMillis);
+            }
         }
 
         private void clearTimeout() {
@@ -271,12 +275,20 @@ public class DistributedLockImpl implements DistributedLock {
                 state = queued ? STATE_ACCEPTED : STATE_NOT_LOCKED;
             }
             if (queued) {
-                return; // Still waiting for a possible grant, not canceling the queue entry.
+                log.warn("late tryLock reply, keep queue entry for a possible grant, groupId={}, key={}, lockVersion={}",
+                        groupId, key, timedOutVersion);
+                return;
             }
             long version = timedOutVersion;
             clearTimeout();
             if (acquired) {
+                log.warn("late lock grant, attempt best-effort unlock, groupId={}, key={}, lockVersion={}, "
+                                + "currentVersion={}, waitTimeoutMillis={}, leaseMillis={}",
+                        groupId, key, version, lockVersion, tryLockTimeoutMillis, leaseMillis);
                 sendUnlock(null, version);
+            } else if (ex != null) {
+                log.warn("tryLock failed after timeout, skip unlock, groupId={}, key={}, lockVersion={}",
+                        groupId, key, version, ex);
             }
         }
 
@@ -310,8 +322,7 @@ public class DistributedLockImpl implements DistributedLock {
                     // we check finish flag first, so this should not happen
                     markFinishInLock(null, new DtBugException("lock is closed"));
                 } else if (ex != null) {
-                    log.error("{} rpc error. {}", opTypeStr(), ex.toString());
-                    markFinishInLock(null, ex);
+                    failInLock(ex);
                 } else {
                     int bizCode = p.bizCode;
                     if (currentOp != this) {
@@ -321,31 +332,29 @@ public class DistributedLockImpl implements DistributedLock {
                         if (bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_OTHER
                                 || bizCode == KvCodes.NOT_FOUND || bizCode == KvCodes.NOT_OWNER) {
                             state = STATE_NOT_LOCKED;
-                            if (p.bizCode == KvCodes.SUCCESS) {
-                                if (log.isDebugEnabled()) {
-                                    log.debug("unlock success, key: {}", key);
-                                }
-                            } else {
-                                log.warn("unlock get code {}, key: {}", KvCodes.toStr(p.bizCode), key);
-                            }
+                            logUnlockResult(lockVersion, bizCode);
                             markFinishInLock(null, null);
                         } else {
-                            markFinishInLock(null, new KvException(p.bizCode));
+                            failInLock(new KvException(bizCode));
                         }
                     } else {
                         long now = System.nanoTime();
                         if (state != STATE_LOCKED || leaseEndNanos - now <= 0) {
-                            markFinishInLock(null, new NetException("not held by current client"));
+                            failInLock(new NetException("not held by current client"));
                         } else if (bizCode == KvCodes.SUCCESS) {
                             applyNewLease(now);
+                            if (autoRenewal == null) {
+                                log.info("lock renewed, groupId={}, key={}, leaseMillis={}",
+                                        groupId, key, TimeUnit.NANOSECONDS.toMillis(leaseNanos));
+                            }
                             markFinishInLock(null, null);
                         } else {
-                            markFinishInLock(null, new KvException(bizCode));
+                            failInLock(new KvException(bizCode));
                         }
                     }
                 }
             } catch (Throwable e) {
-                log.error("unexpected error", e);
+                log.error("unexpected {} error, groupId={}, key={}", opTypeStr(), groupId, key, e);
                 if (!finish) {
                     markFinishInLock(null, e);
                 }
@@ -362,7 +371,9 @@ public class DistributedLockImpl implements DistributedLock {
             boolean queued = bizCode == KvCodes.LOCK_BY_OTHER && tryLockTimeoutMillis > 0;
             long now = System.nanoTime();
             boolean waitExpired = tryLockTimeoutMillis > 0 && waitDeadlineNanos - now <= 0;
-            if (waitExpired && ex instanceof NetTimeoutBeforeSendException) {
+            boolean expiredBeforeSend = waitExpired && ex instanceof NetTimeoutBeforeSendException;
+            if (expiredBeforeSend) {
+                log.warn("tryLock timed out before send, skip unlock, groupId={}, key={}", groupId, key);
                 ex = null;
             }
             // Check wait and lease timeouts, including server queue time.
@@ -378,37 +389,51 @@ public class DistributedLockImpl implements DistributedLock {
             }
             if (state == STATE_CLOSED || isUnlocking()) {
                 if (acquired || queued) {
+                    log.warn("tryLock confirmed after cancellation, send unlock, groupId={}, key={}, "
+                            + "lockVersion={}, code={}", groupId, key, lockVersion, KvCodes.toStr(bizCode));
                     sendUnlock(currentOp, lockVersion);
-                } else if (currentOp != null) {
-                    currentOp.markFinishInLock(null, ex);
+                } else {
+                    if (ex != null) {
+                        log.warn("tryLock failed after cancellation, skip unlock, groupId={}, key={}",
+                                groupId, key, ex);
+                    } else if (!expiredBeforeSend) {
+                        log.info("tryLock not accepted, skip unlock, groupId={}, key={}, code={}",
+                                groupId, key, KvCodes.toStr(bizCode));
+                    }
+                    if (currentOp != null) {
+                        currentOp.markFinishInLock(null, ex);
+                    }
                 }
                 return;
             }
             if (queued) {
+                log.info("tryLock queued, groupId={}, key={}, waitTimeoutMillis={}",
+                        groupId, key, tryLockTimeoutMillis);
                 return;
             }
             if (ex != null) {
-                log.error("tryLock rpc error. {}", ex.toString());
-                markFinishInLock(null, ex);
+                failInLock(ex);
             } else if (acquired) {
                 onAcquired(bizCode, serverSideWaitNanos, now);
             } else if (bizCode == KvCodes.LOCK_BY_OTHER) {
+                log.info("tryLock: lock held by another client, groupId={}, key={}", groupId, key);
                 markFinishInLock(Boolean.FALSE, null);
             } else {
-                markFinishInLock(null, new KvException(bizCode));
+                failInLock(new KvException(bizCode));
             }
         }
 
         private void onAcquired(int bizCode, long serverSideWaitNanos, long now) {
             newLeaseEndNanos += serverSideWaitNanos;
-            if (log.isDebugEnabled()) {
-                log.debug("tryLock success, key: {}, code={}", key, KvCodes.toStr(bizCode));
-            }
             state = STATE_LOCKED;
             if (expireTask != null) {
                 BugLog.log("expireTask already exists, key: {}", key);
             }
             applyNewLease(now);
+            log.info("lock acquired, groupId={}, key={}, leaseMillis={}, serverSideWaitMillis={}, "
+                            + "autoRenewal={}, code={}",
+                    groupId, key, leaseMillis, TimeUnit.NANOSECONDS.toMillis(serverSideWaitNanos),
+                    autoRenewal != null, KvCodes.toStr(bizCode));
             markFinishInLock(Boolean.TRUE, null);
         }
     }
@@ -466,6 +491,8 @@ public class DistributedLockImpl implements DistributedLock {
         long now = System.nanoTime();
         long waitLockTimeoutMillis = op.tryLockTimeoutMillis;
         if (waitLockTimeoutMillis > 0 && op.waitDeadlineNanos - now <= 0) {
+            log.warn("tryLock timed out before starting, groupId={}, key={}, waitTimeoutMillis={}",
+                    groupId, key, waitLockTimeoutMillis);
             op.markFinishInLock(Boolean.FALSE, null);
             return;
         }
@@ -544,7 +571,7 @@ public class DistributedLockImpl implements DistributedLock {
             expireTask = null;
             state = STATE_NOT_LOCKED;
             resetLeaseEndNanos();
-            log.warn("lock expired without unlock or renewal, key: {}", key);
+            log.warn("lock lease expired, groupId={}, key={}, autoRenewal={}", groupId, key, autoRenewal != null);
             if (expireListener != null) {
                 fireCallbackTaskInLock(expireListener);
             }
@@ -558,6 +585,9 @@ public class DistributedLockImpl implements DistributedLock {
     }
 
     private void cancelInLock(String reason) {
+        if (tryLockRpc != null) {
+            log.info("defer unlock until tryLock result, groupId={}, key={}, reason={}", groupId, key, reason);
+        }
         if (timedOutOp != null && timedOutOp.timedOutVersion == lockVersion) {
             timedOutOp.clearTimeout();
         }
@@ -601,11 +631,13 @@ public class DistributedLockImpl implements DistributedLock {
 
     private void unlock0(Op op) {
         if (state == STATE_NOT_LOCKED) {
-            log.warn("unlock called on a lock that is not locked, key: {}", key);
             if (!op.force || lockVersion == 0) {
+                log.warn("skip unlock without a local lease, groupId={}, key={}, force={}", groupId, key, op.force);
                 op.markFinishInLock(null, null);
                 return;
             }
+            log.warn("force unlock without a local lease, groupId={}, key={}, lockVersion={}",
+                    groupId, key, lockVersion);
             state = STATE_UNKNOWN;
         }
         revokeLocalLease();
@@ -618,17 +650,34 @@ public class DistributedLockImpl implements DistributedLock {
 
     private void sendUnlock(Op op, long version) {
         if (op == null && lockManager.raftClient.getStatus() != RaftClient.STATUS_RUNNING) {
+            log.warn("client not running, skip best-effort unlock, groupId={}, key={}, lockVersion={}",
+                    groupId, key, version);
             return;
         }
         try {
             KvReq req = new KvReq(groupId, key.getData(), lockVersionBytes(version));
-            sendRpc(new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req), op);
+            sendRpc(new EncodableBodyWritePacket(Commands.DTKV_UNLOCK, req), op != null ? op : (p, ex) -> {
+                if (ex != null) {
+                    log.warn("best-effort unlock failed, groupId={}, key={}, lockVersion={}", groupId, key, version, ex);
+                } else {
+                    logUnlockResult(version, p.bizCode);
+                }
+            });
         } catch (Throwable e) {
             if (op != null) {
-                op.markFinishInLock(null, e);
+                op.failInLock(e);
             } else {
-                log.error("lock release error", e);
+                log.warn("best-effort unlock failed, groupId={}, key={}, lockVersion={}", groupId, key, version, e);
             }
+        }
+    }
+
+    private void logUnlockResult(long version, int bizCode) {
+        if (bizCode == KvCodes.SUCCESS || bizCode == KvCodes.LOCK_BY_OTHER) {
+            log.info("unlock completed, groupId={}, key={}, code={}", groupId, key, KvCodes.toStr(bizCode));
+        } else {
+            log.warn("unlock returned {}, groupId={}, key={}, lockVersion={}",
+                    KvCodes.toStr(bizCode), groupId, key, version);
         }
     }
 
@@ -690,14 +739,19 @@ public class DistributedLockImpl implements DistributedLock {
                 return;
             }
             revokeLocalLease();
-            boolean needSendUnlock = state == STATE_ACCEPTED && !isUnlocking();
+            boolean unlocking = isUnlocking();
+            boolean needSendUnlock = state == STATE_ACCEPTED && !unlocking;
+            if (unlocking && tryLockRpc == null) {
+                log.info("unlock already in flight, skip duplicate on close, groupId={}, key={}", groupId, key);
+            }
             state = STATE_CLOSED;
             cancelInLock("canceled by close");
             if (needSendUnlock) {
+                log.info("best-effort unlock on close, groupId={}, key={}", groupId, key);
                 sendUnlock(null, lockVersion);
             }
         } catch (Exception e) {
-            log.error("lock close error", e);
+            log.error("lock close error, groupId={}, key={}", groupId, key, e);
         } finally {
             opLock.unlock();
         }
@@ -705,7 +759,8 @@ public class DistributedLockImpl implements DistributedLock {
 
     void processLockPush(int bizCode, byte[] value, long serverSideWaitNanos) {
         if (bizCode != KvCodes.SUCCESS || value == null || value.length != 16) {
-            log.warn("ignore invalid lock push, key: {}", key);
+            log.warn("ignore invalid lock push, groupId={}, key={}, code={}, valueLength={}",
+                    groupId, key, KvCodes.toStr(bizCode), value == null ? 0 : value.length);
             return;
         }
         long pushVersion = DtUtil.JDK_OPS.getLong(value, KvReq.OFFSET_LOCK_VERSION);
@@ -718,7 +773,8 @@ public class DistributedLockImpl implements DistributedLock {
             }
             Op op = tryLockRpc != null ? tryLockRpc : currentOp;
             if (op == null || op.opType != Op.OP_TYPE_TRY_LOCK || pushVersion != lockVersion) {
-                log.info("ignore lock push. key: {}, pushVersion: {}, lockVersion: {}", key, pushVersion, lockVersion);
+                log.warn("ignore unmatched lock push, groupId={}, key={}, pushVersion={}, lockVersion={}",
+                        groupId, key, pushVersion, lockVersion);
                 return;
             }
             op.onTryLockResult(bizCode, serverSideWaitNanos, null);

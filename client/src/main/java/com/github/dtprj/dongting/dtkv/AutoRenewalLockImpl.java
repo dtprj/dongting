@@ -56,6 +56,8 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
         lock.opLock.lock();
         try {
             lockManager.kvClient.checkStatus();
+            log.info("start auto-renewal lock, groupId={}, key={}, leaseMillis={}",
+                    lock.groupId, lock.key, leaseMillis);
             startTaskInLock();
         } finally {
             lock.opLock.unlock();
@@ -114,18 +116,21 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
                 return;
             }
             long delay = retryIntervals[Math.min(task.retryIndex, retryIntervals.length - 1)];
-            log.warn("{} failed, retry after {}ms. key={}, groupId={}, retryIndex={}",
-                    task.acquired ? "renew" : "tryLock", delay, lock.key, lock.groupId, task.retryIndex, ex);
+            log.warn("{} failed, retry after {}ms, groupId={}, key={}, lockVersion={}",
+                    task.acquired ? "renew" : "tryLock", delay, lock.groupId, lock.key, lock.lockVersion, ex);
             task.retryIndex++;
             task.scheduleFuture = lockManager.scheduleInIoThread(task, delay, TimeUnit.MILLISECONDS);
             return;
+        }
+        if (task.acquired && task.retryIndex > 0) {
+            log.info("auto-renewal succeeded after retry, groupId={}, key={}", lock.groupId, lock.key);
         }
         task.retryIndex = 0;
         if (lock.getLeaseRestMillis() > MIN_LEASE_MILLIS) {
             task.scheduleFuture = lockManager.scheduleInIoThread(task, leaseMillis / 2, TimeUnit.MILLISECONDS);
             if (!task.acquired) {
                 task.acquired = true;
-                log.info("get lock: {}", lock.key);
+                log.info("auto-renewal lock acquired, groupId={}, key={}", lock.groupId, lock.key);
                 lock.fireCallbackTaskInLock(() -> listener.onAcquired(this));
             }
         }
@@ -141,7 +146,7 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
             task.scheduleFuture.cancel(false);
         }
         if (task.acquired) {
-            log.info("lost lock: {}", lock.key);
+            log.info("auto-renewal lock lost, groupId={}, key={}", lock.groupId, lock.key);
             lock.fireCallbackTaskInLock(() -> listener.onLost(this));
         }
     }
@@ -163,6 +168,7 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
 
     @Override
     protected void doStop(DtTime timeout, boolean force) {
+        log.info("stop auto-renewal lock, groupId={}, key={}", lock.groupId, lock.key);
         lockManager.removeLock(lock);
     }
 }

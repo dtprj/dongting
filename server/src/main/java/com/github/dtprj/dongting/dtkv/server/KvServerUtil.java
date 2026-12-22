@@ -38,6 +38,7 @@ import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * @author huangli
@@ -45,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 public class KvServerUtil {
 
     private static final DtLog log = DtLogs.getLogger(KvServerUtil.class);
+    private static final AtomicLong LAST_LOCK_PUSH_WARN_MILLIS = new AtomicLong();
 
     /**
      * call after RaftServer init, before RaftServer start
@@ -174,8 +176,10 @@ public class KvServerUtil {
 
         DtChannel channel = raftStatus.nioServer.getClients().get(ownerUuid);
         if (channel == null) {
-            log.warn("the owner for key {} is not online, skip notification", lockKey);
-            // Client is not connected, skip notification
+            if (shouldWarnLockPushFailure()) {
+                log.warn("skip lock push to offline owner, groupId={}, lockKey={}, lockVersion={}",
+                        g.getGroupId(), lockKey, KvImpl.readLockVersion(ri.newOwner.data));
+            }
             return;
         }
 
@@ -189,10 +193,16 @@ public class KvServerUtil {
 
         // Send one-way message, don't wait for response
         raftStatus.nioServer.sendOneWay(channel, packet, timeout, (result, ex) -> {
-            if (ex != null) {
-                log.warn("Failed to notify new lock owner: channel={}, error={}", channel.getChannel(),
-                        ex.getMessage());
+            if (ex != null && shouldWarnLockPushFailure()) {
+                log.warn("lock push failed, groupId={}, lockKey={}, lockVersion={}, remote={}",
+                        req.groupId, lockKey, KvImpl.readLockVersion(req.value), channel.getRemoteAddr(), ex);
             }
         });
+    }
+
+    private static boolean shouldWarnLockPushFailure() {
+        long last = LAST_LOCK_PUSH_WARN_MILLIS.get();
+        long now = System.currentTimeMillis();
+        return now - last >= 1000 && LAST_LOCK_PUSH_WARN_MILLIS.compareAndSet(last, now);
     }
 }

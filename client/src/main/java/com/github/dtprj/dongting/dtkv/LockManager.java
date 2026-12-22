@@ -132,17 +132,13 @@ public class LockManager {
         this.managerOpLock.lock();
         try {
             HashMap<ByteArray, DistributedLockImpl> groupLocks = lockMap.get(groupId);
-            if (groupLocks == null) {
-                log.info("group lock map not found: groupId={}, key={}", groupId, key);
-                return;
-            }
-            lock = groupLocks.get(key);
-            if (lock == null) {
-                log.info("lock not found: groupId={}, key={}", groupId, key);
-                return;
-            }
+            lock = groupLocks == null ? null : groupLocks.get(key);
         } finally {
             this.managerOpLock.unlock();
+        }
+        if (lock == null) {
+            log.warn("ignore lock push for unregistered lock, groupId={}, key={}", groupId, key);
+            return;
         }
         lock.processLockPush(bizCode, req.value, req.ttlMillis);
     }
