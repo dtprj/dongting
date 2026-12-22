@@ -165,22 +165,26 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
     @Test
     void testDuplicateLockCreation() {
         byte[] key = "test.lock9".getBytes();
-
         Listener listener = new Listener();
 
+        client1.dropNextRpc = true;
         AutoRenewalLock lock1 = client1.createAutoRenewalLock(groupId, key, tick(5000), listener);
-        lock1.start();
 
-        // Try to create another lock with the same key in the same client
+        // The key is reserved even before start().
         assertThrows(IllegalStateException.class, () -> client1.createAutoRenewalLock(
                 groupId, key, tick(5000), listener));
         assertThrows(IllegalStateException.class, () -> client1.createLock(groupId, key));
 
         lock1.stop(new DtTime(1, TimeUnit.SECONDS));
+        assertTrue(client1.dropNextRpc);
+        client1.dropNextRpc = false;
+        assertEquals(0, listener.acquiredCount.get());
+        assertEquals(0, listener.lostCount.get());
 
         AutoRenewalLock lock2 = client1.createAutoRenewalLock(groupId, key, tick(5000), listener);
         lock2.start();
         lock2.stop(new DtTime(1, TimeUnit.SECONDS));
+        client1.createLock(groupId, key).close();
     }
 
     @Test

@@ -157,6 +157,11 @@ class AutoRenewalLockImpl extends AbstractLifeCircle implements AutoRenewalLock 
     }
 
     @Override
+    protected boolean shouldStopIfNotStarted() {
+        return true;
+    }
+
+    @Override
     protected void doStop(DtTime timeout, boolean force) {
         lockManager.removeLock(lock);
     }

@@ -56,8 +56,8 @@ public interface AutoRenewalLock extends LifeCircle {
     void start();
 
     /**
-     * Stop acquisition and renewal, remove the started lock from the client and attempt to release it
-     * asynchronously. This does not wait for listener delivery.
+     * Remove the lock from the client even if it was never started. If started, stop acquisition
+     * and renewal and attempt to release the lock asynchronously without waiting for listeners.
      */
     @Override
     void stop(DtTime timeout);

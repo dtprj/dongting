@@ -75,8 +75,12 @@ public abstract class AbstractLifeCircle implements LifeCircle {
         Objects.requireNonNull(timeout);
         lock.lock();
         try {
+            boolean force = false;
             switch (status) {
                 case STATUS_NOT_START:
+                    if (shouldStopIfNotStarted()) {
+                        break;
+                    }
                     if (!mayNotStart) {
                         log.error("status is not_start, skip stop: {}", this.getClass());
                     } else {
@@ -87,30 +91,11 @@ public abstract class AbstractLifeCircle implements LifeCircle {
                     return;
                 case STATUS_STARTING:
                     log.error("status is starting, try force stop: {}", this.getClass());
-                    status = STATUS_STOPPING;
-                    try {
-                        doStop(timeout, true);
-                        status = STATUS_STOPPED;
-                    } catch (Throwable e) {
-                        stopEx = e;
-                        throw e;
-                    } finally {
-                        stopCondition.signalAll();
-                    }
-                    return;
+                    force = true;
+                    break;
                 case STATUS_RUNNING:
                 case STATUS_PREPARE_STOP:
-                    status = STATUS_STOPPING;
-                    try {
-                        doStop(timeout, false);
-                        status = STATUS_STOPPED;
-                    } catch (Throwable e) {
-                        stopEx = e;
-                        throw e;
-                    } finally {
-                        stopCondition.signalAll();
-                    }
-                    return;
+                    break;
                 case STATUS_STOPPING:
                     if (stopEx != null) {
                         throw new DtException(stopEx);
@@ -130,9 +115,23 @@ public abstract class AbstractLifeCircle implements LifeCircle {
                 default:
                     throw new IllegalStateException("error state: " + status);
             }
+            status = STATUS_STOPPING;
+            try {
+                doStop(timeout, force);
+                status = STATUS_STOPPED;
+            } catch (Throwable e) {
+                stopEx = e;
+                throw e;
+            } finally {
+                stopCondition.signalAll();
+            }
         } finally {
             lock.unlock();
         }
+    }
+
+    protected boolean shouldStopIfNotStarted() {
+        return false;
     }
 
     protected abstract void doStop(DtTime timeout, boolean force);
