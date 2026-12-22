@@ -352,7 +352,7 @@ public class MemberManager {
         MutableBool started = new MutableBool(false);
         return new SimpleFrame<>("leaderCommit", frame -> {
             if (frame.isGroupShouldStopPlain()) {
-                finalFuture.completeExceptionally(new GroupStopException());
+                finalFuture.completeExceptionally(new GroupStopException(true));
                 return Fiber.frameReturn();
             }
             // also rejects a stale commit if a concurrent abort or commit advanced the index
@@ -526,7 +526,7 @@ public class MemberManager {
             }
             log.error("leader config change {}, not leader, role={}, groupId={}",
                     stageStr, raftStatus.getRole(), groupId);
-            f.completeExceptionally(new NotLeaderException(raftStatus.getCurrentLeaderNode()));
+            f.completeExceptionally(new NotLeaderException(raftStatus.getCurrentLeaderNode(), true));
             return;
         }
         RaftCallback c = new RaftCallback() {
@@ -967,7 +967,7 @@ public class MemberManager {
                 return true;
             }
             if (raftStatus.getRole() != RaftRole.leader) {
-                f.completeExceptionally(new NotLeaderException(raftStatus.getCurrentLeaderNode()));
+                f.completeExceptionally(new NotLeaderException(raftStatus.getCurrentLeaderNode(), true));
                 clearMyCondition();
                 return true;
             }

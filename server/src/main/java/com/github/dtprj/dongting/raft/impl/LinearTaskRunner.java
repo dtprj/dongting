@@ -110,7 +110,7 @@ public class LinearTaskRunner {
             taskChannel.drain(l);
             for (RaftTask rt : l) {
                 rt.reqData.release();
-                rt.callFail(new GroupStopException());
+                rt.callFail(new GroupStopException(true));
             }
         }
 
@@ -140,7 +140,7 @@ public class LinearTaskRunner {
         task.perfTime = perfCallback.takeTime(PerfConsts.RAFT_D_LEADER_RUNNER_FIBER_LATENCY);
         if (!taskChannel.fireOffer(task)) {
             task.reqData.release();
-            task.callFail(new GroupStopException("submit raft task failed"));
+            task.callFail(new GroupStopException(true, "submit raft task failed"));
         }
     }
 
@@ -159,7 +159,7 @@ public class LinearTaskRunner {
         if (raftStatus.getRole() != RaftRole.leader) {
             for (RaftTask t : inputs) {
                 t.reqData.release();
-                t.callFail(new NotLeaderException(raftStatus.getCurrentLeaderNode()));
+                t.callFail(new NotLeaderException(raftStatus.getCurrentLeaderNode(), true));
             }
             return FiberFrame.voidCompletedFrame();
         }

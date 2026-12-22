@@ -31,13 +31,13 @@ import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.GroupInfo.Server;
 import com.github.dtprj.dongting.raft.internal.GroupInfoManagerEx;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -439,16 +439,26 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         }
     }
 
+    // Always update routing, but return a retry target only for a confirmed rejection.
     GroupInfo updateLeaderFromExtra(byte[] extra, GroupInfo lastReqGroupInfo) {
-        int groupId = lastReqGroupInfo.groupId;
         int suggestedId = 0;
-        if (extra != null) {
+        boolean retryable;
+        Map<String, String> fields = RaftExtra.parse(extra);
+        String leaderId = fields.get(RaftExtra.LEADER_ID);
+        if (leaderId != null) {
             try {
-                suggestedId = Integer.parseInt(new String(extra, StandardCharsets.UTF_8));
+                suggestedId = Integer.parseInt(leaderId);
             } catch (NumberFormatException e) {
-                log.error("receive NOT_RAFT_LEADER with invalid new leader, groupId={}", groupId);
+                log.error("receive NOT_RAFT_LEADER with invalid new leader, groupId={}",
+                        lastReqGroupInfo.groupId);
             }
         }
+        retryable = Boolean.parseBoolean(fields.get(RaftExtra.RETRYABLE));
+        GroupInfo updated = updateLeaderFromHint(suggestedId, lastReqGroupInfo);
+        return retryable ? updated : null;
+    }
+
+    private GroupInfo updateLeaderFromHint(int suggestedId, GroupInfo lastReqGroupInfo) {
         lock.lock();
         try {
             GroupInfo current = currentGroup(lastReqGroupInfo);
@@ -465,7 +475,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             }
             if (current.leader != null) {
                 log.warn("receive NOT_RAFT_LEADER without a usable redirect, groupId={}, nodeId={}",
-                        groupId, current.leader.nodeId);
+                        current.groupId, current.leader.nodeId);
                 publish(current.withLeader(null));
             }
             return null;

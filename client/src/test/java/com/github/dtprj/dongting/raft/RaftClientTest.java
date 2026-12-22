@@ -41,6 +41,8 @@ import com.github.dtprj.dongting.test.TestPorts;
 import com.github.dtprj.dongting.test.Tick;
 import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -193,7 +195,8 @@ public class RaftClientTest extends RaftClientTestBase {
         WaitUtil.waitUtil(() -> client.sendCount == 2, Tick.tick(1000));
         assertEquals(2, client.queryCount);
         client.ioExecutor.execute(() -> client.failLastSend(
-                new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader", new byte[]{'3'})));
+                new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader",
+                        "leaderId=3;retryable=true".getBytes(StandardCharsets.UTF_8))));
         WaitUtil.waitUtil(() -> client.sendCount == 3, Tick.tick(1000));
         assertSame(client.getNode(3), client.getGroupInfoManager().getGroup(1).leader);
         ReadPacket<Void> resp = new ReadPacket<>();
@@ -418,24 +421,25 @@ public class RaftClientTest extends RaftClientTestBase {
         assertEquals(0, selected.server(selected.leader).lastFailureMillis);
     }
 
-    @Test
-    public void testSendRequestCanRetryFalse() {
+    @ParameterizedTest
+    @CsvSource({"false, 'leaderId=3;retryable=true', 3",
+            "true, 'leaderId=3;retryable=false', 3",
+            "true, 'leaderId=0;retryable=true', 0"})
+    public void testUpdateLeaderWithoutRetry(boolean canRetry, String extra, int expectedLeaderId) {
         client = new TestRaftClient();
         client.start();
         setupNodes();
         setupGroupWithLeader();
 
-        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(false));
-        assertEquals(1, client.sendCount);
-
-        // Fail with NOT_RAFT_LEADER + extra
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(canRetry));
         NetCodeException nce = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader",
-                "3".getBytes(StandardCharsets.UTF_8));
+                extra.getBytes(StandardCharsets.UTF_8));
         client.failLastSend(nce);
 
-        // Should NOT retry since canRetry() is false
         assertEquals(1, client.sendCount);
         assertSame(nce, failure(result));
+        RaftNode expected = expectedLeaderId == 0 ? null : client.getNode(expectedLeaderId);
+        assertSame(expected, client.getGroupInfoManager().getGroup(1).leader);
     }
 
     @Test
@@ -448,21 +452,44 @@ public class RaftClientTest extends RaftClientTestBase {
         CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
         assertEquals(1, client.sendCount);
 
-        // First NOT_RAFT_LEADER triggers retry with retry=1
         NetCodeException nce1 = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader",
-                "3".getBytes(StandardCharsets.UTF_8));
+                "leaderId=3;retryable=true".getBytes(StandardCharsets.UTF_8));
         client.failLastSend(nce1);
 
         assertEquals(2, client.sendCount);
+        assertSame(client.getNode(3), client.getGroupInfoManager().getGroup(1).leader);
 
-        // Second NOT_RAFT_LEADER - retry=1 so should NOT retry again
         NetCodeException nce2 = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "still not leader",
-                "1".getBytes(StandardCharsets.UTF_8));
+                "leaderId=1;retryable=true".getBytes(StandardCharsets.UTF_8));
         client.failLastSend(nce2);
 
-        // Should NOT retry again
         assertEquals(2, client.sendCount);
         assertSame(nce2, failure(result));
+        assertSame(client.getNode(1), client.getGroupInfoManager().getGroup(1).leader);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, 'retryable=true'", "false, 'retryable=false'"})
+    public void testGroupStopRetryable(boolean retryable, String extra) throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        setupGroupWithLeader();
+
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(true));
+        NetCodeException nce = new NetCodeException(CmdCodes.RAFT_GROUP_STOPPED, "group stopped",
+                extra.getBytes(StandardCharsets.UTF_8));
+        client.failLastSend(nce);
+
+        if (retryable) {
+            WaitUtil.waitUtil(() -> client.sendCount == 2, Tick.tick(1000));
+            ReadPacket<Void> resp = new ReadPacket<>();
+            client.completeLastSend(resp);
+            assertSame(resp, result.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
+        } else {
+            assertEquals(1, client.sendCount);
+            assertSame(nce, failure(result));
+        }
     }
 
     @Test

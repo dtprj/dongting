@@ -256,7 +256,7 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
             } else {
                 it.remove();
                 if (processStop) {
-                    completeWaitReadyFuture(f, new GroupStopException());
+                    completeWaitReadyFuture(f, new GroupStopException(true));
                 } else {
                     completeWaitReadyFuture(f, null);
                 }
@@ -285,7 +285,7 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
                                 + t.getTimeout(TimeUnit.MILLISECONDS) + "ms");
                         completeWaitReadyFuture(f, e);
                     } else if (raftStatus.isShouldStop()) {
-                        completeWaitReadyFuture(f, new GroupStopException());
+                        completeWaitReadyFuture(f, new GroupStopException(true));
                     } else if (raftStatus.isGroupReady()) {
                         completeWaitReadyFuture(f, null);
                     } else {
@@ -294,7 +294,7 @@ public class ApplyManager implements Comparator<Pair<DtTime, CompletableFuture<V
                     return Fiber.frameReturn();
                 }));
         if (!b) {
-            f.completeExceptionally(new GroupStopException());
+            f.completeExceptionally(new GroupStopException(true));
         }
         return f;
     }

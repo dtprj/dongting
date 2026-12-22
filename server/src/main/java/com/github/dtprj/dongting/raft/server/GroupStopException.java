@@ -24,12 +24,27 @@ import com.github.dtprj.dongting.raft.RaftException;
  */
 public class GroupStopException extends RaftException {
     private static final long serialVersionUID = 2904167783350218479L;
+    private final boolean retryable;
 
     public GroupStopException() {
-        super("raft group is stopping");
+        this(false, null);
     }
 
     public GroupStopException(String message) {
-        super("raft group is stopping: " + message);
+        this(false, message);
+    }
+
+    public GroupStopException(boolean retryable) {
+        this(retryable, null);
+    }
+
+    public GroupStopException(boolean retryable, String message) {
+        super(message == null ? "raft group is stopping" : "raft group is stopping: " + message);
+        this.retryable = retryable;
+    }
+
+    /** True only if the request was rejected before append. Otherwise it may still commit. */
+    public boolean isRetryable() {
+        return retryable;
     }
 }

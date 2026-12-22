@@ -28,6 +28,7 @@ import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.ReqContext;
 import com.github.dtprj.dongting.net.ReqProcessor;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.RaftExtra;
 import com.github.dtprj.dongting.raft.RaftTimeoutException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
@@ -152,13 +153,11 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
             code = CmdCodes.FLOW_CONTROL;
         } else if (root instanceof NotLeaderException) {
             code = CmdCodes.NOT_RAFT_LEADER;
-            int leaderId = ((NotLeaderException) root).getCurrentLeaderId();
-            if (leaderId > 0) {
-                extra = String.valueOf(leaderId).getBytes(StandardCharsets.UTF_8);
-            }
-            log.warn("not leader, current leader is {}", leaderId);
+            NotLeaderException nle = (NotLeaderException) root;
+            extra = notLeaderExtra(nle.getCurrentLeaderId(), nle.isRetryable());
         } else if (root instanceof GroupStopException) {
             code = CmdCodes.RAFT_GROUP_STOPPED;
+            extra = groupStopExtra(((GroupStopException) root).isRetryable());
         } else if (root instanceof NetCodeException) {
             NetCodeException nce = (NetCodeException) root;
             code = nce.getCode();
@@ -173,16 +172,29 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
     }
 
     protected EmptyBodyRespPacket createStoppedResp(int groupId) {
-        return new EmptyBodyRespPacket(CmdCodes.RAFT_GROUP_STOPPED, "raft group is stopped: " + groupId);
+        return createGroupStopResp("raft group is stopped: " + groupId, true);
     }
 
-    // leaderId <= 0 means unknown, so no redirect info in extra
-    protected static EmptyBodyRespPacket createNotLeaderResp(int leaderId, String msg) {
-        log.warn("not leader, current leader is {}", leaderId);
-        EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.NOT_RAFT_LEADER, msg);
-        if (leaderId > 0) {
-            p.extra = String.valueOf(leaderId).getBytes(StandardCharsets.UTF_8);
-        }
+    protected static EmptyBodyRespPacket createGroupStopResp(String msg, boolean retryable) {
+        EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.RAFT_GROUP_STOPPED, msg);
+        p.extra = groupStopExtra(retryable);
         return p;
+    }
+
+    protected static EmptyBodyRespPacket createNotLeaderResp(int leaderId, boolean retryable, String msg) {
+        EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.NOT_RAFT_LEADER, msg);
+        p.extra = notLeaderExtra(leaderId, retryable);
+        return p;
+    }
+
+    // key=value pairs separated by ';', new fields can be appended.
+    private static byte[] notLeaderExtra(int leaderId, boolean retryable) {
+        log.warn("not leader, current leader is {}, retryable={}", leaderId, retryable);
+        return (RaftExtra.LEADER_ID + "=" + Math.max(0, leaderId) + ";"
+                + RaftExtra.RETRYABLE + "=" + retryable).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static byte[] groupStopExtra(boolean retryable) {
+        return (RaftExtra.RETRYABLE + "=" + retryable).getBytes(StandardCharsets.UTF_8);
     }
 }

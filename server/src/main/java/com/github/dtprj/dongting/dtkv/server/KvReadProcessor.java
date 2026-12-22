@@ -120,10 +120,10 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
             RaftGroupImpl group = (RaftGroupImpl) reqInfo.raftGroup;
             RaftShareStatus ss = group.raftStatus.getShareStatus();
             if (ss.role != RaftRole.leader) {
-                p = createNotLeaderResp(ss.currentLeaderId, "not raft leader");
+                p = createNotLeaderResp(ss.currentLeaderId, true, "not raft leader");
             } else if (ss.groupReady) {
                 long restMillis = group.leaseRestMillis(ts, ss);
-                p = restMillis <= 0 ? createNotLeaderResp(-1, "lease expired for " + (-restMillis) + "ms")
+                p = restMillis <= 0 ? createNotLeaderResp(-1, true, "lease expired for " + (-restMillis) + "ms")
                         : doLeaseRead(dtKV, reqInfo, req);
             } else {
                 // should call addGroupReadyListener to wait group ready

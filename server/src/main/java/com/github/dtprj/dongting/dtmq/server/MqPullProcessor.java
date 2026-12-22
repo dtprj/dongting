@@ -103,7 +103,8 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
             RaftShareStatus ss = group.raftStatus.getShareStatus();
             boolean leaderOnly = reqInfo.reqFrame.getBody().leaderOnly;
             if (leaderOnly && ss.role != RaftRole.leader) {
-                reqInfo.reqContext.writeRespInBizThreads(createNotLeaderResp(ss.currentLeaderId, "not raft leader"));
+                reqInfo.reqContext.writeRespInBizThreads(
+                        createNotLeaderResp(ss.currentLeaderId, true, "not raft leader"));
                 return false;
             }
             if (!ss.groupReady) {
@@ -127,7 +128,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
                 long restMillis = group.leaseRestMillis(ts, ss);
                 if (restMillis <= 0) {
                     reqInfo.reqContext.writeRespInBizThreads(
-                            createNotLeaderResp(-1, "lease expired for " + (-restMillis) + "ms"));
+                            createNotLeaderResp(-1, true, "lease expired for " + (-restMillis) + "ms"));
                     return false;
                 }
             }
@@ -166,7 +167,7 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     }
 
     static EmptyBodyRespPacket createCancelledResp() {
-        return new EmptyBodyRespPacket(CmdCodes.RAFT_GROUP_STOPPED, "mq pull cancelled");
+        return createGroupStopResp("mq pull cancelled", true);
     }
 
     static void completePull(ReqInfo<MqPullReq> reqInfo, WritePacket resp, Throwable ex) {

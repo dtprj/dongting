@@ -26,18 +26,20 @@ public class NotLeaderException extends RaftException {
 
     // -1 means unknown
     private final int currentLeaderId;
-
-    public NotLeaderException(int currentLeaderId) {
-        this.currentLeaderId = currentLeaderId;
-    }
+    private final boolean retryable;
 
     public NotLeaderException(RaftNode currentLeader) {
-        this.currentLeaderId = currentLeader == null ? -1 : currentLeader.nodeId;
+        this(currentLeader, false, null);
     }
 
-    public NotLeaderException(RaftNode currentLeader, String message) {
+    public NotLeaderException(RaftNode currentLeader, boolean retryable) {
+        this(currentLeader, retryable, null);
+    }
+
+    public NotLeaderException(RaftNode currentLeader, boolean retryable, String message) {
         super(message);
         this.currentLeaderId = currentLeader == null ? -1 : currentLeader.nodeId;
+        this.retryable = retryable;
     }
 
     /**
@@ -45,5 +47,10 @@ public class NotLeaderException extends RaftException {
      */
     public int getCurrentLeaderId() {
         return currentLeaderId;
+    }
+
+    /** True only if the request was rejected before append. Otherwise it may still commit. */
+    public boolean isRetryable() {
+        return retryable;
     }
 }

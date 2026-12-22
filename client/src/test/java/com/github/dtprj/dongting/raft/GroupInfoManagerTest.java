@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -380,7 +381,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertEquals(firstFailMillis, manager.getGroup(1).firstFailMillis);
         assertEquals(2, client.queryCount);
         CompletableFuture<GroupInfo> lookup = manager.fetchLeader(1);
-        manager.updateLeaderFromExtra(new byte[]{'3'}, gi2);
+        manager.updateLeaderFromExtra("leaderId=3;retryable=true".getBytes(StandardCharsets.UTF_8), gi2);
         probe.complete(createStatusResp(1, 1));
         assertSame(client.getNode(1), lookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS).leader);
     }
@@ -468,7 +469,7 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
         CompletableFuture<GroupInfo> fetch = manager.fetchReadServer(1);
-        manager.updateLeaderFromExtra(new byte[]{'3'}, manager.getGroup(1));
+        manager.updateLeaderFromExtra("leaderId=3;retryable=false".getBytes(StandardCharsets.UTF_8), manager.getGroup(1));
         CompletableFuture<GroupInfo> other = findReadServer(manager.getGroup(1), null, null);
         assertTrue(manager.fetchReadServer(1).cancel(false));
         assertEquals(2, client.queryCount);

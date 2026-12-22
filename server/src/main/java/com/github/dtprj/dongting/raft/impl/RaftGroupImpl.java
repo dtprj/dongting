@@ -179,7 +179,7 @@ public final class RaftGroupImpl extends RaftGroup {
                 members, observers, preparedMembers, prepareObservers, f, timeout);
         Fiber fiber = new Fiber("leaderPrepareJointConsensus", groupComponents.fiberGroup, ff).setDaemon(true);
         if (!groupComponents.fiberGroup.fireFiber(fiber)) {
-            f.completeExceptionally(new GroupStopException("fire fiber failed"));
+            f.completeExceptionally(new GroupStopException(true, "fire fiber failed"));
         }
         return f;
     }
@@ -191,7 +191,7 @@ public final class RaftGroupImpl extends RaftGroup {
         FiberFrame<Void> ff = groupComponents.memberManager.leaderAbortJointConsensus(f);
         Fiber fiber = new Fiber("leaderAbortJointConsensus", groupComponents.fiberGroup, ff).setDaemon(true);
         if (!groupComponents.fiberGroup.fireFiber(fiber)) {
-            f.completeExceptionally(new GroupStopException("fire fiber failed"));
+            f.completeExceptionally(new GroupStopException(true, "fire fiber failed"));
         }
         return f;
     }
@@ -204,7 +204,7 @@ public final class RaftGroupImpl extends RaftGroup {
         FiberFrame<Void> ff = groupComponents.memberManager.leaderCommitJointConsensus(f, prepareIndex, timeout);
         Fiber fiber = new Fiber("leaderCommitJointConsensus", groupComponents.fiberGroup, ff).setDaemon(true);
         if (!groupComponents.fiberGroup.fireFiber(fiber)) {
-            f.completeExceptionally(new GroupStopException("fire fiber failed"));
+            f.completeExceptionally(new GroupStopException(true, "fire fiber failed"));
         }
         return f;
     }

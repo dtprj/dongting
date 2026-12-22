@@ -265,7 +265,8 @@ public class RaftClient extends AbstractLifeCircle {
     /**
      * Sync send request to raft leader of the group.
      * If current leader is unknown try to find leader first.
-     * If receive NOT_RAFT_LEADER and with new leader info in extra, redirect the request to new leader.
+     * On NOT_RAFT_LEADER, retry at most once and only if the server confirms rejection before append
+     * and identifies a new leader. Without that confirmation the write may still commit.
      */
     public <T> ReadPacket<T> sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
         RpcFuture<T> f = new RpcFuture<>();
@@ -298,7 +299,8 @@ public class RaftClient extends AbstractLifeCircle {
     /**
      * Async send request to raft leader of the group.
      * If current leader is unknown try to find leader first.
-     * If receive NOT_RAFT_LEADER and with new leader info in extra, redirect the request to new leader.
+     * On NOT_RAFT_LEADER, retry at most once and only if the server confirms rejection before append
+     * and identifies a new leader. Without that confirmation the write may still commit.
      * Callback dispatch follows {@link RaftClientConfig#useBizExecutor}.
      */
     public <T> void sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder,
@@ -470,11 +472,11 @@ public class RaftClient extends AbstractLifeCircle {
         private boolean handleCodeAndRetry(NetCodeException ex) {
             switch (ex.getCode()) {
                 case CmdCodes.NOT_RAFT_LEADER:
-                    GroupInfo updated = groupInfoManager.updateLeaderFromExtra(ex.getExtra(), group);
-                    if (canRetry() && updated != null && updated.leader != null && !timeout.isTimeout()) {
+                    GroupInfo retryTarget = groupInfoManager.updateLeaderFromExtra(ex.getExtra(), group);
+                    if (retryTarget != null && canRetry() && !timeout.isTimeout()) {
                         log.info("leader changed, update leader from node {} to {}, request will auto retry",
-                                group.leader.nodeId, updated.leader.nodeId);
-                        retry(updated, updated.leader.peer.status == PeerStatus.connected);
+                                group.leader.nodeId, retryTarget.leader.nodeId);
+                        retry(retryTarget, retryTarget.leader.peer.status == PeerStatus.connected);
                         return true;
                     }
                     break;
@@ -482,9 +484,15 @@ public class RaftClient extends AbstractLifeCircle {
                 case CmdCodes.STOPPING:
                 case CmdCodes.RAFT_GROUP_NOT_INIT:
                 case CmdCodes.RAFT_GROUP_NOT_FOUND:
-                case CmdCodes.RAFT_GROUP_STOPPED:
                     groupInfoManager.updateFirstLeaderFailTime(group);
                     if (canRetry()) {
+                        retry(group, false);
+                        return true;
+                    }
+                    break;
+                case CmdCodes.RAFT_GROUP_STOPPED:
+                    groupInfoManager.updateFirstLeaderFailTime(group);
+                    if (canRetry() && isRetryableGroupStop(ex.getExtra())) {
                         retry(group, false);
                         return true;
                     }
@@ -507,6 +515,10 @@ public class RaftClient extends AbstractLifeCircle {
 
         private boolean canRetry() {
             return !retried && status == STATUS_RUNNING && request.canRetry();
+        }
+
+        private boolean isRetryableGroupStop(byte[] extra) {
+            return Boolean.parseBoolean(RaftExtra.parse(extra).get(RaftExtra.RETRYABLE));
         }
 
         private void retry(GroupInfo target, boolean direct) {
