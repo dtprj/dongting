@@ -355,6 +355,9 @@ abstract class ServerWatchManager {
             log.error("", e);
             ci.pending = false;
             if (!list.isEmpty()) {
+                for (Pair<ChannelWatch, WatchNotify> p : list) {
+                    p.getLeft().pending = false; // no callback will fire
+                }
                 retryByChannel(ci, list.stream().map(Pair::getLeft).collect(Collectors.toList()));
             }
         } finally {
@@ -408,7 +411,7 @@ abstract class ServerWatchManager {
             }
 
             if (ci.resyncedWhilePending) {
-                // The full sync queued the new subscription. The old reply cannot unsubscribe it.
+                // the full sync re-registered the subscription, ignore the stale reply
                 ci.resyncedWhilePending = false;
                 ci.failCount = 0;
                 needNotifyChannels.add(ci);
