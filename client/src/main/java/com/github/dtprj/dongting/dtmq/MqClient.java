@@ -97,8 +97,8 @@ public class MqClient extends AbstractLifeCircle {
     /**
      * Append a message through the leader and wait for acknowledgement. The queue ID must be positive;
      * the header is optional and the body must be non-empty. The server assigns the timestamp and
-     * sequence number; neither is written back to the supplied message. A failed send can still be
-     * committed, so the client does not retry it automatically.
+     * sequence number; neither is written back to the supplied message. The client retries at most
+     * once, only when the server rejected the request before append. A failed send may still commit.
      */
     public void send(int groupId, DtMsg message) {
         EncodableBodyWritePacket packet = sendPacket(groupId, message);
@@ -129,12 +129,7 @@ public class MqClient extends AbstractLifeCircle {
         if (message.body.length > config.maxBodySize) {
             throw new IllegalArgumentException("message body exceeds maxBodySize: " + config.maxBodySize);
         }
-        return new EncodableBodyWritePacket(Commands.DTMQ_SEND, new MqSendReq(groupId, message)) {
-            @Override
-            public boolean canRetry() {
-                return false;
-            }
-        };
+        return new EncodableBodyWritePacket(Commands.DTMQ_SEND, new MqSendReq(groupId, message));
     }
 
     /**
