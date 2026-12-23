@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 class TestRaftClient extends RaftClient {
     List<CompletableFuture<QueryStatusResp>> queryResponses = new ArrayList<>();
     int queryCount;
+    Peer lastSendPeer;
     RpcCallback<?> lastSendCallback;
     volatile int sendCount;
 
@@ -80,6 +81,7 @@ class TestRaftClient extends RaftClient {
     protected <T> void sendRpcToPeer(Peer peer, WritePacket request,
                                      DecoderCallbackCreator<T> decoder,
                                      DtTime timeout, RpcCallback<T> callback) {
+        lastSendPeer = peer;
         lastSendCallback = callback;
         sendCount++;
     }

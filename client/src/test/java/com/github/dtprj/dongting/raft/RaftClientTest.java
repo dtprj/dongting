@@ -43,6 +43,7 @@ import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -419,6 +420,39 @@ public class RaftClientTest extends RaftClientTestBase {
         GroupInfo selected = client.getGroupInfoManager().getGroup(1);
         assertEquals(0, selected.firstFailMillis);
         assertEquals(0, selected.server(selected.leader).lastFailureMillis);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testLeaderChangedBeforeSend(boolean membershipChange) throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        CompletableFuture<QueryStatusResp> probe = new CompletableFuture<>();
+        client.queryResponses.add(probe);
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 3)));
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
+        CompletableFuture<ReadPacket<Void>> result = send(1, new MockWritePacket(false));
+
+        // Change the route before IO delivers the first lookup result to the request.
+        client.ioExecutor.execute(() -> {
+            probe.complete(createStatusResp(1, 2));
+            if (membershipChange) {
+                manager.addOrUpdateGroup(1, new int[]{1, 3});
+            } else {
+                manager.updateLeaderFromExtra(null, manager.getGroup(1));
+            }
+        });
+        WaitUtil.waitUtil(() -> client.sendCount == 1, Tick.tick(1000));
+        assertSame(client.getNode(3).peer, client.lastSendPeer);
+        assertEquals(2, client.queryCount);
+
+        NetCodeException ex = new NetCodeException(CmdCodes.NOT_RAFT_LEADER, "not leader");
+        client.failLastSend(ex);
+        assertSame(ex, failure(result));
+        assertNull(manager.getGroup(1).leader);
+        assertEquals(1, client.sendCount);
     }
 
     @ParameterizedTest

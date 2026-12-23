@@ -375,36 +375,45 @@ public class RaftClient extends AbstractLifeCircle {
                 ownsPermit = nioClient.acquirePermit(request, timeout);
                 GroupInfo current = groupInfoManager.getGroup(groupId);
                 if (current == null) {
-                    failBeforeSend(new NoSuchGroupException(groupId));
-                } else if (current.canSendToLeader()) {
-                    send(current);
-                } else {
-                    lookupLeader(current);
+                    throw new NoSuchGroupException(groupId);
                 }
+                sendOrLookup(current);
             } catch (Throwable e) {
                 handleSendEx(e);
             }
         }
 
+        private void sendOrLookup(GroupInfo current) {
+            if (current.canSendToLeader()) {
+                send(current);
+            } else {
+                lookupLeader(current);
+            }
+        }
+
         private void lookupLeader(GroupInfo current) {
             afterLookup = true;
-            int groupId = current.groupId;
             CompletableFuture<GroupInfo> leaderFuture = groupInfoManager.updateLeaderInfo(current, false);
-            awaitLookup(leaderFuture, timeout, groupId, true, (target, ex) -> {
-                if (ex != null) {
-                    failBeforeSend(ex);
-                } else if (groupInfoManager.currentGroup(current) == null) {
-                    failBeforeSend(new NoSuchGroupException(groupId));
-                } else if (timeout.isTimeout()) {
-                    failBeforeSend(new RaftTimeoutException("timeout after find leader for group " + groupId));
-                } else {
-                    try {
-                        send(target);
-                    } catch (Throwable e) {
-                        handleSendEx(e);
-                    }
+            awaitLookup(leaderFuture, timeout, current.groupId, true, this::onLeaderFound);
+        }
+
+        private void onLeaderFound(GroupInfo selected, Throwable ex) {
+            if (ex != null) {
+                failBeforeSend(ex);
+                return;
+            }
+            try {
+                GroupInfo current = groupInfoManager.currentGroup(selected);
+                if (current == null) {
+                    throw new NoSuchGroupException(selected.groupId);
                 }
-            });
+                if (timeout.isTimeout()) {
+                    throw new RaftTimeoutException("timeout after find leader for group " + selected.groupId);
+                }
+                sendOrLookup(current);
+            } catch (Throwable e) {
+                handleSendEx(e);
+            }
         }
 
         private void send(GroupInfo target) {
