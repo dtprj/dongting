@@ -410,6 +410,10 @@ public class RaftClient extends AbstractLifeCircle {
                 if (timeout.isTimeout()) {
                     throw new RaftTimeoutException("timeout after find leader for group " + selected.groupId);
                 }
+                if (current.leader != selected.leader && log.isDebugEnabled()) {
+                    log.debug("leader changed before send, groupId={}, selected={}, current={}",
+                            selected.groupId, selected.leader, current.leader);
+                }
                 sendOrLookup(current);
             } catch (Throwable e) {
                 handleSendEx(e);
@@ -485,8 +489,6 @@ public class RaftClient extends AbstractLifeCircle {
                 case CmdCodes.NOT_RAFT_LEADER:
                     GroupInfo retryTarget = groupInfoManager.updateLeaderFromExtra(ex.getExtra(), group);
                     if (retryTarget != null && canRetry() && !timeout.isTimeout()) {
-                        log.info("leader changed, retry request, groupId={}, oldLeader={}, newLeader={}",
-                                group.groupId, group.leader.nodeId, retryTarget.leader.nodeId);
                         retry(retryTarget, retryTarget.leader.peer.status == PeerStatus.connected);
                         return true;
                     }

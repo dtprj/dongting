@@ -165,6 +165,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             // The leader probe may have published a new snapshot inline.
             GroupInfo current = groups.get(groupId);
             if (current != null && current.sameMembership(updated) && current.readLookup == readLookup) {
+                log.info("membership changed, restart shared read server lookup for group {}", groupId);
                 readLookup.probeMembers(current);
             }
         }
@@ -184,10 +185,12 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             }
             log.info("remove group {}", groupId);
             if (group.readLookup != null) {
+                log.info("cancel read server lookup for removed group {}", groupId);
                 group.readLookup.fail(new NoSuchGroupException(groupId));
                 group.readLookup = null;
             }
             if (group.leaderLookup != null) {
+                log.info("cancel leader lookup for removed group {}", groupId);
                 completeLeaderLookup(group, new NoSuchGroupException(groupId));
             }
             client.fireGroupChanged(groupId);
@@ -242,9 +245,11 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             }
             ReadServerLookup lookup = new ReadServerLookup(group.groupId, failed);
             if (failed == null) {
+                log.info("start read server lookup for group {}", group.groupId);
                 current.readLookup = lookup;
             } else {
                 current = markReadServerFailedInLock(current, failed);
+                log.info("start read server lookup for group {} excluding node {}", group.groupId, failed.nodeId);
             }
             lookup.probeMembers(current);
             return lookup.result;
@@ -337,6 +342,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 }
                 GroupInfo current = currentGroup(group);
                 if (current == null) {
+                    log.info("discard read server response for removed group {}, nodeId={}", groupId, server.node.nodeId);
                     fail(new NoSuchGroupException(groupId));
                 } else {
                     handleResponse(current, group, candidates, server, resp, ex);
@@ -358,9 +364,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 if (member != null) {
                     member.readRefreshMillis = System.currentTimeMillis();
                     GroupInfo selected = current.readCache == member ? current : publish(current.withReadServer(member));
-                    if (selected != current) {
-                        log.info("read server selected, groupId={}, nodeId={}", groupId, member.node.nodeId);
-                    }
+                    log.info("read server selected, groupId={}, nodeId={}", groupId, node.nodeId);
                     finish(selected, null);
                     return;
                 }
@@ -372,14 +376,15 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 current = markReadServerFailedInLock(current, node);
             }
             if (!sameMembers) {
-                log.info("read server probe completed for old membership, groupId={}, nodeId={}",
-                        groupId, node.nodeId);
+                log.info("discard read probe for old membership, groupId={}, nodeId={}", groupId, node.nodeId);
                 if (failed != null) {
+                    log.info("restart read server lookup for group {} excluding node {}", groupId, failed.nodeId);
                     probeMembers(current);
                 }
                 return; // Membership updates already restart shared lookups.
             }
             if (clientError) {
+                log.warn("read server lookup failed for group {} on node {}: {}", groupId, node.nodeId, cause.toString());
                 fail(cause);
                 return;
             }
@@ -501,6 +506,8 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             }
             RaftNode leader = suggestedId > 0 ? parseLeader(current, suggestedId) : null;
             if (leader != null && leader != lastReqGroupInfo.leader) {
+                log.info("leader redirected, groupId={}, oldLeader={}, newLeader={}",
+                        current.groupId, current.leader == null ? null : current.leader.nodeId, leader.nodeId);
                 return acceptLeader(current, leader);
             }
             if (current.leader != null) {
@@ -562,6 +569,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
     }
 
     private GroupInfo prepareLeaderLookup(GroupInfo current) {
+        log.info("{} leader lookup for group {}", current.leaderLookup == null ? "start" : "restart", current.groupId);
         // Ignore feedback from requests sent before this lookup, even for the same leader.
         if (current.leader != null) {
             current = current.renewLeaderVersion();
@@ -590,6 +598,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         private final CallbackFuture<GroupInfo> result;
         private final Iterator<Candidate> candidates;
         private Set<RaftNode> stoppedNodes = Collections.emptySet();
+        private boolean loggedStoppedHint;
 
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
@@ -602,7 +611,6 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         // caller holds the RaftClient lock
         private CompletableFuture<GroupInfo> start(GroupInfo current) {
             try {
-                log.info("find leader for group {}", groupId);
                 probeNext(current); // may complete inline
             } catch (Throwable e) {
                 log.error("start leader lookup failed, groupId={}", groupId, e);
@@ -621,15 +629,16 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             }
             Server server = candidates.next().server;
             client.queryRaftServerStatus(server.node, groupId, client.createProbeTimeout(), (packet, ex) ->
-                    runInLock(group -> handleResponse(group, server, packet == null ? null : packet.getBody(), ex)));
+                    runInLock(server.node, group ->
+                            handleResponse(group, server, packet == null ? null : packet.getBody(), ex)));
         }
 
-        private void runInLock(Consumer<GroupInfo> step) {
+        private void runInLock(RaftNode node, Consumer<GroupInfo> step) {
             lock.lock();
             try {
                 GroupInfo current = groups.get(groupId);
                 if (current == null || current.leaderLookup != this) {
-                    log.info("ignore stale leader lookup callback, groupId={}", groupId);
+                    log.info("ignore stale leader lookup callback, groupId={}, nodeId={}", groupId, node.nodeId);
                     return;
                 }
                 step.accept(current);
@@ -653,7 +662,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             if (ex != null) {
                 Throwable cause = DtUtil.rootCause(ex);
                 if (!(cause instanceof NetTimeoutBeforeSendException)) {
-                    if (cancelOnClientError(current, cause)) {
+                    if (cancelOnClientError(current, node, cause)) {
                         return;
                     }
                     server.lastFailureMillis = System.currentTimeMillis();
@@ -661,22 +670,29 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                         markStopped(node);
                     }
                 }
-                log.warn("query leader from {} fail: {}", node, ex.toString());
+                log.warn("query leader from {} for group {} failed: {}", node, groupId, ex.toString());
             } else if (status == null) {
-                log.error("query leader from {} fail, result is null", node);
+                log.error("null leader query result from {} for group {}", node, groupId);
             } else if (status.isStopped()) {
                 server.lastFailureMillis = System.currentTimeMillis();
                 markStopped(node);
-                log.info("group is stopped on node {}, try next", node.nodeId);
+                log.info("group {} is stopped on node {}", groupId, node.nodeId);
             } else if (status.leaderId < 0) {
-                log.error("query leader from {} fail, leader id illegal: {}", node, status.leaderId);
+                log.error("node {} reported invalid leader {} for group {}", node.nodeId, status.leaderId, groupId);
             } else if (status.leaderId == 0) {
-                log.info("node {} has no leader now", node.nodeId);
+                log.info("node {} has no leader for group {}", node.nodeId, groupId);
             } else {
                 RaftNode leader = parseLeader(current, status.leaderId);
-                if (leader != null && !stoppedNodes.contains(leader)) {
-                    connectToLeader(current, leader);
-                    return;
+                if (leader != null) {
+                    if (!stoppedNodes.contains(leader)) {
+                        connectToLeader(current, leader);
+                        return;
+                    }
+                    if (!loggedStoppedHint) {
+                        loggedStoppedHint = true;
+                        log.info("ignore leader hint from node {}: node {} reported group {} unavailable",
+                                node.nodeId, leader.nodeId, groupId);
+                    }
                 }
             }
             probeNext(current);
@@ -694,9 +710,10 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 handleConnect(current, leader, null);
                 return;
             }
-            log.debug("find leader for group {}: {}", groupId, leader);
+            log.info("connecting to leader {} for group {}", leader, groupId);
             try {
-                nioClient.connect(leader.peer).whenComplete((v, ex) -> runInLock(group -> handleConnect(group, leader, ex)));
+                nioClient.connect(leader.peer).whenComplete((v, ex) ->
+                        runInLock(leader, group -> handleConnect(group, leader, ex)));
             } catch (Exception e) {
                 handleConnect(current, leader, e);
             }
@@ -706,18 +723,19 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             if (ex == null) {
                 log.info("group {} connected to leader: {}", groupId, leader);
                 acceptLeader(current, leader);
-            } else if (!cancelOnClientError(current, DtUtil.rootCause(ex))) {
+            } else if (!cancelOnClientError(current, leader, DtUtil.rootCause(ex))) {
                 current.server(leader).lastFailureMillis = System.currentTimeMillis();
-                log.warn("connect to leader {} fail", leader, ex);
+                log.warn("connect to leader {} for group {} failed: {}", leader, groupId, ex.toString());
                 GroupInfo updated = publish(current.withLeader(null));
                 completeLeaderLookup(updated, new RaftException("connect to leader " + leader + " fail", ex));
             }
         }
 
-        private boolean cancelOnClientError(GroupInfo current, Throwable cause) {
+        private boolean cancelOnClientError(GroupInfo current, RaftNode node, Throwable cause) {
             if (!RaftClient.isClientRpcError(cause)) {
                 return false;
             }
+            log.warn("leader lookup failed for group {} on node {}: {}", groupId, node.nodeId, cause.toString());
             completeLeaderLookup(current, cause);
             return true;
         }
