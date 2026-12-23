@@ -649,6 +649,31 @@ public class ServerWatchManagerTest {
         assertNull(manager.activeQueueHead);
     }
 
+    @Test
+    public void testFullSyncBeforeRemoveAllResponse() {
+        manager.sync(kv, dtc1, true, keys("key1"), new long[]{0});
+        manager.dispatch();
+        long knownIndex = pushRequestList.removeFirst().req.notifyList.get(0).raftIndex;
+
+        // Reuse the channel and key before the old push response reaches the executor.
+        put("key1", "value1");
+        manager.sync(kv, dtc1, true, keys("key1"), new long[]{knownIndex});
+        manager.dispatch();
+        assertTrue(pushRequestList.isEmpty());
+        ReadPacket<WatchNotifyRespCallback> r = new ReadPacket<>();
+        r.bizCode = KvCodes.REMOVE_ALL_WATCH;
+        setRpcResult(r);
+        mockClientResponse();
+        assertEquals(1, manager.updateWatchStatus(dtc1));
+
+        rpcResult = null;
+        manager.dispatch();
+        mockClientResponse();
+        assertEquals(1, pushRequestList.size());
+        assertEquals("value1", new String(pushRequestList.removeFirst().req.notifyList.get(0).value));
+        assertEquals(raftIndex - 1, getNotifiedIndex(dtc1, "key1"));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void testSync_removeAllWatchByResp(boolean error) {

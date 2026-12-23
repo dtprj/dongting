@@ -407,6 +407,13 @@ abstract class ServerWatchManager {
                 w.pending = false;
             }
 
+            if (ci.resyncedWhilePending) {
+                // The full sync queued the new subscription. The old reply cannot unsubscribe it.
+                ci.resyncedWhilePending = false;
+                ci.failCount = 0;
+                needNotifyChannels.add(ci);
+                return;
+            }
             if (ex != null) {
                 log.warn("notify failed. remote={}, ex={}", ci.channel.getRemoteAddr(), ex);
                 if (ex instanceof NetCodeException) {
@@ -509,6 +516,7 @@ abstract class ServerWatchManager {
         touch(ci);
 
         if (syncAll) {
+            ci.resyncedWhilePending = ci.pending;
             for (ChannelWatch cw : ci.watches.values()) {
                 cw.needRemoveAfterSyncAll = true;
             }
@@ -530,7 +538,7 @@ abstract class ServerWatchManager {
                     w.notifiedIndex = knownRaftIndex;
                     w.needRemoveAfterSyncAll = false;
                 }
-                if (w.pending) {
+                if (w.pending && !syncAll) {
                     continue;
                 }
                 ci.addNeedNotify(w);
@@ -642,6 +650,7 @@ final class ChannelInfo implements Comparable<ChannelInfo> {
     ChannelInfo next;
 
     boolean pending;
+    boolean resyncedWhilePending;
     long lastNotifyNanos;
     long lastActiveNanos;
 
