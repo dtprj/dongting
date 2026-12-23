@@ -243,6 +243,8 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             ReadServerLookup lookup = new ReadServerLookup(group.groupId, failed);
             if (failed == null) {
                 current.readLookup = lookup;
+            } else {
+                current = markReadServerFailedInLock(current, failed);
             }
             lookup.probeMembers(current);
             return lookup.result;
@@ -306,7 +308,6 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             try {
                 List<Candidate> candidates = orderedCandidates(current, true);
                 if (failed != null) {
-                    current = markReadServerFailedInLock(current, failed);
                     candidates.removeIf(c -> c.server.node == failed || c.failureMillis != 0);
                 }
                 probeNext(current, candidates.iterator());

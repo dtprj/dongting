@@ -598,6 +598,37 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
     }
 
     @Test
+    public void testReadLookupDoesNotRepeatFailureAfterMembershipChange() throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        QueryStatusResp ready = createStatusResp(1, 1);
+        ready.setReadyForLocalRead(true);
+        CompletableFuture<QueryStatusResp> probe2 = new CompletableFuture<>();
+        client.queryResponses.add(CompletableFuture.completedFuture(ready));
+        client.queryResponses.add(probe2);
+        client.queryResponses.add(CompletableFuture.completedFuture(ready));
+
+        GroupInfoManagerImpl manager = client.groupInfoManager;
+        manager.addOrUpdateGroup(1, new int[]{1, 2});
+        RaftNode node1 = client.getNode(1);
+        CompletableFuture<GroupInfo> lookup = findReadServer(manager.getGroup(1), node1, null);
+        assertTrue(manager.getGroup(1).server(node1).lastFailureMillis > 0);
+
+        manager.addOrUpdateGroup(1, new int[]{1});
+        GroupInfo selected = manager.fetchReadServer(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS);
+        assertSame(node1, selected.readServer);
+        // Even after the penalty expires, the original lookup must still exclude node 1.
+        selected.readCache.lastFailureMillis = 1;
+        probe2.complete(ready);
+        assertInstanceOf(RaftException.class, assertThrows(ExecutionException.class,
+                () -> lookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS)).getCause());
+        assertEquals(3, client.queryCount);
+        assertSame(node1, manager.getCachedReadServer(manager.getGroup(1)));
+        assertEquals(1, selected.readCache.lastFailureMillis);
+    }
+
+    @Test
     public void testUpdateFirstLeaderFailTimeDuringFindLeader() throws Exception {
         client = new TestRaftClient();
         client.start();
