@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.raft.impl;
 
+import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.fiber.Fiber;
@@ -118,18 +119,12 @@ public final class RaftGroupImpl extends RaftGroup {
     @Override
     public CompletableFuture<Long> fireSaveSnapshot() {
         checkStatus();
-        CompletableFuture<Long> f = new CompletableFuture<>();
+        CallbackFuture<Long> f = new CallbackFuture<>();
         try {
             groupComponents.fiberGroup.getExecutor().execute(() -> {
                 try {
                     FiberFuture<Long> ff = groupComponents.snapshotManager.saveSnapshot();
-                    ff.registerCallback((idx, ex) -> {
-                        if (ex != null) {
-                            f.completeExceptionally(ex);
-                        } else {
-                            f.complete(idx);
-                        }
-                    });
+                    ff.registerCallback(f);
                 } catch (Exception e) {
                     f.completeExceptionally(e);
                 }
