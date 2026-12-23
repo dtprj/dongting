@@ -414,38 +414,46 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertSame(client.getNode(1), lookup.get(Tick.tick(1000), TimeUnit.MILLISECONDS).leader);
     }
 
-    @Test
-    public void testUpdateLeaderInfoReuseFuture() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testUpdateLeaderInfoReuseFuture(boolean membershipChange) throws Exception {
         client = new TestRaftClient();
         client.start();
         setupNodes();
 
         CompletableFuture<QueryStatusResp> pending = new CompletableFuture<>();
         CompletableFuture<QueryStatusResp> replacement = new CompletableFuture<>();
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 2)));
         client.queryResponses.add(pending);
         client.queryResponses.add(replacement);
 
         GroupInfoManagerImpl manager = client.groupInfoManager;
-        manager.addOrUpdateGroup(1, new int[]{1, 2, 3});
-        GroupInfo gi = manager.getGroup(1);
-        CompletableFuture<GroupInfo> shared = manager.updateLeaderInfo(gi, false);
-        assertFalse(shared.isDone());
+        setupGroupWithLeader();
         CompletableFuture<GroupInfo> forced = manager.fetchLeader(1);
+        GroupInfo gi = manager.getGroup(1);
+        CompletableFuture<GroupInfo> shared = manager.updateLeaderInfo(gi, true);
+        assertFalse(shared.isDone());
         assertTrue(manager.fetchLeader(1).cancel(false));
-        assertEquals(1, client.queryCount);
+        assertEquals(2, client.queryCount);
         assertSame(gi, manager.getGroup(1));
 
-        // Only a membership change restarts the probe, keeping the same waiters.
-        manager.addOrUpdateGroup(1, new int[]{1, 2});
-        assertEquals(2, client.queryCount);
-        pending.complete(createStatusResp(1, 1));
-        assertSame(shared, manager.updateLeaderInfo(manager.getGroup(1), false));
+        if (membershipChange) {
+            manager.addOrUpdateGroup(1, new int[]{1, 2});
+        } else {
+            assertNull(manager.updateLeaderFromExtra(null, gi));
+        }
+        GroupInfo updated = manager.getGroup(1);
+        assertSame(membershipChange ? gi.leader : null, updated.leader);
+        pending.complete(createStatusResp(1, 2));
+        assertSame(updated, manager.getGroup(1));
+        assertEquals(3, client.queryCount);
+        assertSame(shared, manager.updateLeaderInfo(updated, true));
         assertFalse(shared.isDone());
         assertFalse(forced.isDone());
 
-        replacement.complete(createStatusResp(1, 2));
+        replacement.complete(createStatusResp(1, 1));
         GroupInfo current = manager.getGroup(1);
-        assertSame(client.getNode(2), current.leader);
+        assertSame(client.getNode(1), current.leader);
         assertSame(current, shared.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
         assertSame(current, forced.get(Tick.tick(1000), TimeUnit.MILLISECONDS));
     }

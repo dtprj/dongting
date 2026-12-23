@@ -154,16 +154,9 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 nioClient.connect(node.peer);
             }
         }
-        if (updated.leaderLookup != null || !updated.isLeaderHealthy()) {
-            updated = prepareLeaderLookup(updated);
-        }
-
         log.info("{} group {}, serverIds={}", old == null ? "add" : "update", groupId, Arrays.toString(serverIds));
         ReadServerLookup readLookup = updated.readLookup;
-        publish(updated);
-        if (updated.leaderLookup != null) {
-            updated.leaderLookup.start(updated);
-        }
+        publishAndRestartLeaderLookup(updated, !updated.isLeaderHealthy());
         if (readLookup != null) {
             // The leader probe may have published a new snapshot inline.
             GroupInfo current = groups.get(groupId);
@@ -508,7 +501,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             if (current.leader != null) {
                 log.warn("receive NOT_RAFT_LEADER without a usable redirect, groupId={}, nodeId={}",
                         current.groupId, current.leader.nodeId);
-                publish(current.withLeader(null));
+                publishAndRestartLeaderLookup(current.withLeader(null), false);
             }
             return null;
         } finally {
@@ -553,6 +546,16 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         }
     }
 
+    private void publishAndRestartLeaderLookup(GroupInfo updated, boolean probeIfIdle) {
+        if (updated.leaderLookup != null || probeIfIdle) {
+            updated = prepareLeaderLookup(updated);
+        }
+        publish(updated);
+        if (updated.leaderLookup != null) {
+            updated.leaderLookup.start(updated);
+        }
+    }
+
     private GroupInfo prepareLeaderLookup(GroupInfo current) {
         // Ignore feedback from requests sent before this lookup, even for the same leader.
         if (current.leader != null) {
@@ -584,7 +587,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
 
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
-            // A membership change replaces the probe, not the waiters.
+            // A routing change replaces the probe, not the waiters.
             result = group.leaderLookup == null
                     ? new CallbackFuture<>(client.ioExecutor) : group.leaderLookup.result;
             candidates = orderedCandidates(group, false).iterator();
