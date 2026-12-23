@@ -248,6 +248,36 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         assertSame(client.getNode(2), client.getGroupInfoManager().getGroup(1).leader);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {CmdCodes.SUCCESS, CmdCodes.RAFT_GROUP_NOT_FOUND, CmdCodes.RAFT_GROUP_STOPPED,
+            CmdCodes.RAFT_GROUP_ERROR, CmdCodes.STOPPING})
+    public void testFindLeaderIgnoresStoppedNodeForOneLookup(int code) throws Exception {
+        client = new TestRaftClient();
+        client.start();
+        setupNodes();
+        // Force probe order 1, 2, 3 regardless of shuffle.
+        client.getNode(2).peer.connectRetryCount = 1;
+        client.getNode(3).peer.connectRetryCount = 2;
+        if (code == CmdCodes.SUCCESS) {
+            QueryStatusResp stopped = createStatusResp(1, 1);
+            stopped.setShouldStop(true);
+            client.queryResponses.add(CompletableFuture.completedFuture(stopped));
+        } else {
+            client.queryResponses.add(CompletableFuture.failedFuture(new NetCodeException(code, "unavailable")));
+        }
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 1)));
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 3)));
+        setupGroupWithLeader();
+
+        GroupInfoManager manager = client.getGroupInfoManager();
+        assertSame(client.getNode(3), manager.getGroup(1).leader);
+        assertEquals(3, client.queryCount);
+        assertTrue(manager.getGroup(1).server(client.getNode(1)).lastFailureMillis > 0);
+        client.queryResponses.add(CompletableFuture.completedFuture(createStatusResp(1, 1)));
+        assertSame(client.getNode(1), manager.fetchLeader(1).get(Tick.tick(1000), TimeUnit.MILLISECONDS).leader);
+        assertEquals(4, client.queryCount);
+    }
+
     @Test
     public void testLateResponsesAfterGroupRecreated() {
         client = new TestRaftClient();
@@ -622,16 +652,16 @@ public class GroupInfoManagerTest extends RaftClientTestBase {
         client.start();
         setupNodes();
 
-        // First query throws synchronously, second returns valid result
-        client.queryResponses.add(null); // marker to throw
-        // default response returns leaderId=2
-
-        client.getGroupInfoManager().addOrUpdateGroup(1, new int[]{1, 2, 3});
+        // Node 2's query throws, but another node can still recommend it.
+        client.getNode(1).peer.connectRetryCount = 1;
+        client.getNode(3).peer.connectRetryCount = 1;
+        client.queryResponses.add(null);
+        setupGroupWithLeader();
 
         GroupInfo gi = client.getGroupInfoManager().getGroup(1);
-        // Should eventually find leader despite the synchronous exception
-        assertNotNull(gi.leader);
-        assertEquals(2, gi.leader.nodeId);
+        assertEquals(2, client.queryCount);
+        assertSame(client.getNode(2), gi.leader);
+        assertTrue(gi.server(gi.leader).lastFailureMillis > 0);
     }
 
 }

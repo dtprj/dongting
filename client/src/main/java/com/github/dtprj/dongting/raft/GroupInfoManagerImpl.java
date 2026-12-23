@@ -22,6 +22,8 @@ import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
+import com.github.dtprj.dongting.net.CmdCodes;
+import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NetException;
 import com.github.dtprj.dongting.net.NetTimeoutBeforeSendException;
 import com.github.dtprj.dongting.net.NioClient;
@@ -35,10 +37,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -584,6 +588,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         private final int groupId;
         private final CallbackFuture<GroupInfo> result;
         private final Iterator<Candidate> candidates;
+        private Set<RaftNode> stoppedNodes = Collections.emptySet();
 
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
@@ -651,12 +656,16 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                         return;
                     }
                     server.lastFailureMillis = System.currentTimeMillis();
+                    if (isStopResponse(cause)) {
+                        markStopped(node);
+                    }
                 }
                 log.warn("query leader from {} fail: {}", node, ex.toString());
             } else if (status == null) {
                 log.error("query leader from {} fail, result is null", node);
             } else if (status.isStopped()) {
                 server.lastFailureMillis = System.currentTimeMillis();
+                markStopped(node);
                 log.info("group is stopped on node {}, try next", node.nodeId);
             } else if (status.leaderId < 0) {
                 log.error("query leader from {} fail, leader id illegal: {}", node, status.leaderId);
@@ -664,12 +673,19 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
                 log.info("node {} has no leader now", node.nodeId);
             } else {
                 RaftNode leader = parseLeader(current, status.leaderId);
-                if (leader != null) {
+                if (leader != null && !stoppedNodes.contains(leader)) {
                     connectToLeader(current, leader);
                     return;
                 }
             }
             probeNext(current);
+        }
+
+        private void markStopped(RaftNode node) {
+            if (stoppedNodes.isEmpty()) {
+                stoppedNodes = new HashSet<>(4);
+            }
+            stoppedNodes.add(node);
         }
 
         private void connectToLeader(GroupInfo current, RaftNode leader) {
@@ -704,6 +720,15 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
             completeLeaderLookup(current, cause);
             return true;
         }
+    }
+
+    private static boolean isStopResponse(Throwable cause) {
+        if (!(cause instanceof NetCodeException)) {
+            return false;
+        }
+        int code = ((NetCodeException) cause).getCode();
+        return code == CmdCodes.RAFT_GROUP_NOT_FOUND || code == CmdCodes.RAFT_GROUP_STOPPED
+                || code == CmdCodes.RAFT_GROUP_ERROR || code == CmdCodes.STOPPING;
     }
 
     private static RaftNode parseLeader(GroupInfo groupInfo, int leaderId) {
