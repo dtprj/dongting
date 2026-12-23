@@ -99,6 +99,10 @@ public class MqClient extends AbstractLifeCircle {
      * the header is optional and the body must be non-empty. The server assigns the timestamp and
      * sequence number; neither is written back to the supplied message. The client retries at most
      * once, only when the server rejected the request before append. A failed send may still commit.
+     *
+     * <p>Do not modify the header or body arrays during the call. If the wait times out or is interrupted,
+     * encoding may continue after this method throws. In that case, leave the arrays unchanged.
+     * Use {@link #send(int, DtMsg, FutureCallback)} if you need to reuse them even on failure.
      */
     public void send(int groupId, DtMsg message) {
         EncodableBodyWritePacket packet = sendPacket(groupId, message);
@@ -107,7 +111,7 @@ public class MqClient extends AbstractLifeCircle {
 
     /**
      * Asynchronous variant of {@link #send(int, DtMsg)}. Do not modify the header or body arrays
-     * until the callback completes.
+     * until the callback is invoked. They can be reused in the callback, even on failure.
      */
     public void send(int groupId, DtMsg message, FutureCallback<Void> callback) {
         Objects.requireNonNull(callback, "callback");
