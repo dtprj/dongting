@@ -589,13 +589,42 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         LeaderLookup lookup = updated.leaderLookup;
         if (lookup != null) {
             updated.leaderLookup = null;
-            lookup.result.call(updated, ex);
+            client.ioExecutor.execute(() -> lookup.result.finish(ex == null ? updated : null, ex));
+        }
+    }
+
+    // CompletableFuture does not resume independent waiters in registration order.
+    static final class LeaderFuture extends CallbackFuture<GroupInfo> {
+        private List<BiConsumer<GroupInfo, Throwable>> waiters = new ArrayList<>();
+
+        synchronized boolean tryAddWaiter(BiConsumer<GroupInfo, Throwable> callback) {
+            if (waiters == null) {
+                return false;
+            }
+            waiters.add(callback);
+            return true;
+        }
+
+        private void finish(GroupInfo group, Throwable ex) {
+            call(group, ex);
+            List<BiConsumer<GroupInfo, Throwable>> pending;
+            synchronized (this) {
+                pending = waiters;
+                waiters = null;
+            }
+            for (BiConsumer<GroupInfo, Throwable> callback : pending) {
+                try {
+                    callback.accept(group, ex);
+                } catch (Throwable e) {
+                    BugLog.log("leader lookup callback failed", e);
+                }
+            }
         }
     }
 
     final class LeaderLookup {
         private final int groupId;
-        private final CallbackFuture<GroupInfo> result;
+        private final LeaderFuture result;
         private final Iterator<Candidate> candidates;
         private Set<RaftNode> stoppedNodes = Collections.emptySet();
         private boolean loggedStoppedHint;
@@ -603,8 +632,7 @@ final class GroupInfoManagerImpl implements GroupInfoManagerEx {
         LeaderLookup(GroupInfo group) {
             groupId = group.groupId;
             // A routing change replaces the probe, not the waiters.
-            result = group.leaderLookup == null
-                    ? new CallbackFuture<>(client.ioExecutor) : group.leaderLookup.result;
+            result = group.leaderLookup == null ? new LeaderFuture() : group.leaderLookup.result;
             candidates = orderedCandidates(group, false).iterator();
         }
 

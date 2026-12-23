@@ -47,6 +47,7 @@ import com.github.dtprj.dongting.net.RpcBodyFuture;
 import com.github.dtprj.dongting.net.RpcCallback;
 import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.GroupInfoManagerImpl.LeaderFuture;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -619,11 +620,17 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     private void onLookupComplete(CompletableFuture<GroupInfo> lookup, BiConsumer<GroupInfo, Throwable> callback) {
+        if (lookup instanceof LeaderFuture) {
+            LeaderFuture leaderFuture = (LeaderFuture) lookup;
+            if (leaderFuture.tryAddWaiter(callback)) {
+                return;
+            }
+        }
+        // Also used by read lookups and leader lookups completed after the isDone() check.
         lookup.whenComplete((group, ex) -> {
             if (nioClient.isIoThread()) {
                 callback.accept(group, ex);
             } else {
-                // The lookup may have completed between isDone() and whenComplete().
                 ioExecutor.execute(() -> callback.accept(group, ex));
             }
         });
