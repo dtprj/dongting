@@ -53,6 +53,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
+ * Manages key watches and re-registers them after the selected server changes. Failed server
+ * selection retries on reconnect, membership change, or the next heartbeat.
+ *
  * @author huangli
  */
 public class WatchManager implements ChannelListener, ServerEventListener {

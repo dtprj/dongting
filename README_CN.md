@@ -216,10 +216,6 @@ kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(groupId, new int
 一个是**复制端口**，默认9331，用于 raft 节点之间的内部通信，如复制。`AdminRaftClient` 也连接到此端口。
 另一个是**服务端口**，默认9332，用于 `KvClient` 等客户端的连接。
 
-`getRaftClient()` 用于配置节点和路由。`RaftClient` 虽然是 `public`，但不是独立的应用入口，请勿自行组装共享客户端。
-共享只用于同一进程访问 KV 和 MQ 两种 group 时复用连接。**同一个 `RaftClient` 最多关联一个 `KvClient` 和一个 `MqClient`，即使 group 不同也不能关联多个同类客户端。**
-未来的 `DtClient` 会统一管理两者：先构造子客户端以注册处理器，再启动共享的 `RaftClient`，最后启动子客户端；关闭时顺序相反。子客户端不负责启停共享的 `RaftClient`。
-
 ### 同步、异步与回调线程
 
 ```java
@@ -230,12 +226,6 @@ kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
     // 先检查 ex；成功时 node 为 null 表示 key 不存在
 });
 ```
-
-* **背压**：`NioClientConfig.maxOutRequests` 和 `maxOutBytes` 限制在途业务请求的数量和字节数。额度不足时，**异步调用也可能在调用线程等待**。一次请求从查路由到重试结束只占一份额度，排队等待交付的结果不占额度。路由探测、Watch 同步和心跳、锁操作及续租也不占业务额度。
-* **默认交付**：普通异步 RPC 回调、路由查询和管理操作返回的 Future、用户事件通知都由客户端业务线程池交付。客户端和服务端的 `bizThreads` 都必须大于 0。同步 API 不依赖业务线程池。
-* **Watch 和锁**：`getWatchManager().setListener(listener)` 在一个客户端内跨 group 串行通知，同一 key 的待处理更新可能合并。也可不注册监听器，改用 `takeEvent()` 取事件。同一把锁的回调和事件串行交付。慢监听器不会阻止心跳或续租，但收到事件时锁的状态可能已经改变。
-
-以上约定针对上层客户端。底层 `NioClient` 的传输回调和 `ChannelListener` 可能直接在 IO 线程执行，不得阻塞。
 
 有关 `KvClient` 类的详细用法，请参阅 Javadocs。
 

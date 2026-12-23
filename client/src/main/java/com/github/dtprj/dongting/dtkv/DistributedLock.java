@@ -28,6 +28,10 @@ import com.github.dtprj.dongting.net.NetException;
  * <p>
  * Async callbacks and the expire listener run serially on the client biz executor for each lock.
  * Synchronous operations do not wait for these callbacks.
+ * <p>
+ * Same-client operations are protected by a lock version: old unlock, renew or tryLock requests cannot
+ * change a newer lease. A normal wait timeout returns false without canceling; a later confirmed grant
+ * is released best-effort once. An RPC failure leaves the remote state unknown, reclaimed by server TTL.
  *
  * @author huangli
  */

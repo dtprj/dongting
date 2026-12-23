@@ -219,12 +219,6 @@ One is the **replicate port**, default 9331, which is used for internal communic
 The `AdminRaftClient` also connects to this port.
 The other is the **service port**, default 9332, which is used for connections from clients like `KvClient`.
 
-Use `getRaftClient()` to configure nodes and routing. Although public, `RaftClient` is not a standalone application
-client. Do not assemble shared clients yourself. Sharing is only for reusing connections when one process accesses
-both KV and MQ groups. **A `RaftClient` supports at most one `KvClient` and one `MqClient`, even for disjoint groups.**
-The planned `DtClient` will construct both clients to register their processors, start the shared `RaftClient`,
-then start the two clients. Shutdown runs in reverse order. Neither client starts or stops a shared `RaftClient`.
-
 ### Synchronous calls, asynchronous calls and callback threads
 
 ```java
@@ -235,21 +229,6 @@ kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
     // Check ex first. On success, a null node means the key was not found.
 });
 ```
-
-* **Backpressure:** `NioClientConfig.maxOutRequests` and `maxOutBytes` limit the number and size of in-flight
-  business requests. **Even an asynchronous call can wait for capacity on the calling thread.** A request holds
-  one permit across routing and retries and releases it without waiting for callback delivery. Routing probes,
-  watch synchronization and heartbeats, and lock operations including renewal do not consume business permits.
-* **Default delivery:** The client's business thread pool delivers ordinary async RPC callbacks, completes futures
-  returned by routing and admin APIs, and notifies application listeners. Both clients and servers require
-  `bizThreads > 0`. Synchronous APIs do not depend on this pool.
-* **Watches and locks:** `getWatchManager().setListener(listener)` delivers events serially across all groups
-  on the client. Pending changes to the same key may be coalesced. Alternatively, use `takeEvent()` without a
-  listener. Lock callbacks and events are serialized per lock. Slow listeners do not delay heartbeats or renewal,
-  but the lock state may have changed by the time an event arrives.
-
-These rules apply to the high-level clients. Low-level `NioClient` transport callbacks and `ChannelListener`
-methods can run directly on the IO thread and must not block.
 
 For detailed usage of the `KvClient` class, please refer to Javadocs.
 
