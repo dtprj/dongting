@@ -41,10 +41,6 @@ import java.util.concurrent.TimeUnit;
 class IoChannelQueue {
     private static final DtLog log = DtLogs.getLogger(IoChannelQueue.class);
 
-    private static final int ENCODE_NOT_FINISH = 1;
-    private static final int ENCODE_FINISH = 2;
-    private static final int ENCODE_CANCEL = 3;
-
     static final int MAX_BUFFER_SIZE = 256 * 1024;
     private static final int MAX_GATHER_SIZE = 64;
     private final WorkerStatus workerStatus;
@@ -65,7 +61,8 @@ class IoChannelQueue {
     private IndexedQueue<PacketInfoReq> oneWayCallbacks;
     private boolean writing;
 
-    private PacketInfo lastPacketInfo;
+    // -1: not started; 0: prepared, but the header didn't fit in the previous buffer.
+    private int headEncodedBytes = -1;
     private final EncodeContext encodeContext;
 
     private final PerfCallback perfCallback;
@@ -136,19 +133,11 @@ class IoChannelQueue {
         }
         releaseWriteBuffer();
 
-        if (lastPacketInfo != null) {
-            workerStatus.addPacketsToWrite(-1);
-            callFail(lastPacketInfo, true, new NetException("channel closed, cancel request still in IoChannelQueue. 1", ex));
-            lastPacketInfo = null;
-        }
-        PacketInfo pi;
-        NetException e = null;
-        while ((pi = subQueue.pollFirst()) != null) {
-            if (e == null) {
-                e = new NetException("channel closed, cancel request still in IoChannelQueue. 2", ex);
-            }
-            callFail(pi, true, e);
-            workerStatus.addPacketsToWrite(-1);
+        if (subQueue.size() > 0) {
+            NetException e = new NetException("channel closed, cancel request still in IoChannelQueue", ex);
+            do {
+                failHead(e);
+            } while (subQueue.size() > 0);
         }
         cleanOneWayCallbacks(new NetException("channel closed, cancel oneway request still in IoChannelQueue.", ex));
     }
@@ -177,7 +166,7 @@ class IoChannelQueue {
 
     private void finishOneWayCallback(PacketInfoReq pi, Throwable ex) {
         // clean is called
-        // normal packet: after encode finish in encodePacketsToBuffer()
+        // normal packet: in handleEncodeFinish()
         // pre-encoded packet: in cleanPendingPackets(), called in cleanChannelQueue()/processWriteEvent()
         if (ex == null) {
             pi.callSuccess(null);
@@ -201,26 +190,14 @@ class IoChannelQueue {
             }
         }
 
-        IndexedQueue<PacketInfo> subQueue = this.subQueue;
-        if (subQueue.size() == 0 && lastPacketInfo == null) {
-            // no packet to write
+        if (subQueue.size() == 0) {
             return false;
         }
 
-        RefBuffer bufRef = alloc(roundTime);
-        this.writeBuffer = bufRef;
-        ByteBuffer buf = bufRef.getBuffer();
-
-        try {
-            encodePacketsToBuffer(buf, subQueue, roundTime);
-        } catch (RuntimeException | Error e) {
-            encodeContext.reset();
-            // channel will be closed, and cleanChannelQueue will be called
-            writeBufList.clear();
-            gatheringBufferCacheOffset = -1;
-            releaseWriteBuffer();
-            throw e;
-        }
+        writeBuffer = alloc(roundTime);
+        ByteBuffer buf = writeBuffer.getBuffer();
+        // On encode failure the worker closes the channel and drains the queue and buffers.
+        encodePacketsToBuffer(buf, roundTime);
         buf.flip();
 
         if (writeBufList.isEmpty()) {
@@ -243,24 +220,20 @@ class IoChannelQueue {
         // not accurate
         // can't invoke actualSize() here because seq and timeout field is not set yet
         int totalSize = 0;
-        if (lastPacketInfo != null) {
-            WritePacket lastPacket = lastPacketInfo.packet;
-            int rest = lastPacket.calcMaxPacketSize() - lastPacketInfo.encodedBytes;
-            if (rest <= 0) {
-                BugLog.log("rest is {}, packetClass={}", rest, lastPacket.getClass().getName());
-                return RefBuffer.EMPTY;
-            }
-            totalSize += rest;
-            if (totalSize > MAX_BUFFER_SIZE) {
-                return workerStatus.buffers.borrowDirectLocal(MAX_BUFFER_SIZE);
-            }
-        }
         for (int size = subQueue.size(), i = 0; i < size; i++) {
             PacketInfo pi = subQueue.get(i);
-            if (pi.timeout.deadlineNanos - roundTime.nanoTime <= 0) {//keep same with encode method
+            int packetSize;
+            if (i == 0 && headEncodedBytes >= 0) {
+                packetSize = pi.packet.calcMaxPacketSize() - headEncodedBytes;
+                if (packetSize <= 0) {
+                    BugLog.log("rest is {}, packetClass={}", packetSize, pi.packet.getClass().getName());
+                    return RefBuffer.EMPTY;
+                }
+            } else if (pi.timeout.deadlineNanos - roundTime.nanoTime <= 0) {
                 continue;
+            } else {
+                packetSize = pi.packet.calcMaxPacketSize() - pi.packet.getTotalPreEncodedBufferSize();
             }
-            int packetSize = pi.packet.calcMaxPacketSize() - pi.packet.getTotalPreEncodedBufferSize();
             totalSize += packetSize;
             if (totalSize >= MAX_BUFFER_SIZE) {
                 return workerStatus.buffers.borrowDirectLocal(MAX_BUFFER_SIZE);
@@ -274,87 +247,68 @@ class IoChannelQueue {
         return workerStatus.buffers.borrowDirectLocal(totalSize);
     }
 
-    private void encodePacketsToBuffer(ByteBuffer buf, IndexedQueue<PacketInfo> subQueue, Timestamp roundTime) {
+    private void encodePacketsToBuffer(ByteBuffer buf, Timestamp roundTime) {
         int lastSlicePos = 0;
-        writeBufList.clear();
-        PacketInfo pi = this.lastPacketInfo;
-        try {
-            while (pi != null || subQueue.size() > 0) {
-                int encodeResult;
-                int oldPos = buf.position();
-                if (pi == null) {
-                    pi = subQueue.pollFirst();
-                    perfCallback.fireTimeAndRefresh(PerfConsts.RPC_D_CHANNEL_QUEUE, pi.perfTimeOrAddOrder, 1, 0, workerStatus.ts);
-                    encodeResult = encode(buf, pi, roundTime);
-                } else {
-                    encodeResult = doEncode(buf, pi);
+        PacketInfo pi;
+        while ((pi = subQueue.getFirst()) != null) {
+            if (headEncodedBytes < 0) {
+                if (!prepareEncode(pi, roundTime)) {
+                    String msg = "timeout before send: " + pi.timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms";
+                    failHead(new NetTimeoutBeforeSendException(msg));
+                    continue;
                 }
-                pi.encodedBytes += buf.position() - oldPos;
-                if (encodeResult == ENCODE_NOT_FINISH) {
-                    if (pi.packet.hasPreEncodedBuffer()) {
-                        // encode() stopped because next item is a preEncoded buffer
-                        lastSlicePos = sliceBuf(buf, lastSlicePos, writeBufList);
-                        ByteBuffer preBuf = pi.packet.getPreEncodedBuffer();
-                        if (preBuf == null || preBuf.remaining() == 0) {
-                            PacketInfo oldPi = pi;
-                            pi = null;
-                            throw createBugEx(oldPi, "preEncoded buffer is null or empty");
-                        }
-                        writeBufList.add(preBuf);
-
-                        // see WritePacket.encode(), it will check pending field after encode finish
-                        encodeContext.pending += preBuf.remaining();
-
-                        pi.encodedBytes += preBuf.remaining();
-                        // pi stays set, loop continues to re-encode same packet
-                        continue;
-                    }
-                    if (buf.position() == 0) {
-                        PacketInfo oldPi = pi;
-                        pi = null;
-                        throw createBugEx(oldPi, "encode fail when buffer is empty");
-                    }
-                    if (!writeBufList.isEmpty()) {
-                        sliceBuf(buf, lastSlicePos, writeBufList);
-                    }
-                    return;
-                }
-                try {
-                    if (encodeResult == ENCODE_FINISH) {
-                        handleEncodeFinish(pi);
-                        if (pi.packet.hasPreEncodedBuffer()) {
-                            DtBugException ex = new DtBugException("hasPreEncodedBuffer should be false after encode finished");
-                            callFail(pi, true, ex);
-                            BugLog.log(ex);
-                            throw ex;
-                        }
-                        if (pi.packet.getTotalPreEncodedBufferSize() <= 0) {
-                            pi.packet.clean();
-                        } else {
-                            pendingCleanPackets.add(pi.packet);
-                        }
-                        if (!writeBufList.isEmpty()) {
-                            lastSlicePos = sliceBuf(buf, lastSlicePos, writeBufList);
-                        }
-                    } else {
-                        handleEncodeCancel(pi);
-                    }
-                } finally {
-                    encodeContext.reset();
-                    pi = null;
-                }
+                headEncodedBytes = 0;
             }
-        } finally {
-            this.lastPacketInfo = pi;
+
+            WritePacket packet = pi.packet;
+            int oldPos = buf.position();
+            if (packet.encode(encodeContext, buf)) {
+                handleEncodeFinish(pi);
+                if (!writeBufList.isEmpty()) {
+                    lastSlicePos = sliceBuf(buf, lastSlicePos, writeBufList);
+                }
+                continue;
+            }
+
+            headEncodedBytes += buf.position() - oldPos;
+            if (!packet.hasPreEncodedBuffer()) {
+                if (buf.position() == 0) {
+                    throw failHeadOnBug("encode fail when buffer is empty");
+                }
+                if (!writeBufList.isEmpty()) {
+                    sliceBuf(buf, lastSlicePos, writeBufList);
+                }
+                return;
+            }
+
+            lastSlicePos = sliceBuf(buf, lastSlicePos, writeBufList);
+            ByteBuffer preBuf = packet.getPreEncodedBuffer();
+            if (preBuf == null || !preBuf.hasRemaining()) {
+                throw failHeadOnBug("preEncoded buffer is null or empty");
+            }
+            writeBufList.add(preBuf);
+            // WritePacket.encode() checks the total body size on completion.
+            encodeContext.pending += preBuf.remaining();
+            headEncodedBytes += preBuf.remaining();
         }
     }
 
-    private DtBugException createBugEx(PacketInfo pi, String msg) {
-        workerStatus.addPacketsToWrite(-1);
+    private PacketInfo pollHead() {
+        headEncodedBytes = -1;
         encodeContext.reset();
+        return subQueue.pollFirst();
+    }
+
+    private void failHead(Throwable ex) {
+        PacketInfo pi = pollHead();
+        workerStatus.addPacketsToWrite(-1);
+        callFail(pi, true, ex);
+    }
+
+    private DtBugException failHeadOnBug(String msg) {
         DtBugException ex = new DtBugException(msg);
         BugLog.log(ex);
-        callFail(pi, true, ex);
+        failHead(ex);
         return ex;
     }
 
@@ -374,11 +328,13 @@ class IoChannelQueue {
 
     private void handleEncodeFinish(PacketInfo pi) {
         WritePacket f = pi.packet;
+        if (f.hasPreEncodedBuffer()) {
+            throw failHeadOnBug("hasPreEncodedBuffer should be false after encode finished");
+        }
+        boolean preEncoded = f.getTotalPreEncodedBufferSize() > 0;
         if (f.packetType == PacketType.TYPE_REQ) {
             workerStatus.addPendingReq((PacketInfoReq) pi);
-        }
-        packetsInBuffer++;
-        if (f.packetType == PacketType.TYPE_ONE_WAY) {
+        } else if (f.packetType == PacketType.TYPE_ONE_WAY) {
             // TYPE_ONE_WAY is always PacketInfoReq, see NioNet.send0()
             if (oneWayCallback == null) {
                 oneWayCallback = (PacketInfoReq) pi;
@@ -389,15 +345,17 @@ class IoChannelQueue {
                 oneWayCallbacks.addLast((PacketInfoReq) pi);
             }
         }
+        pollHead();
+        packetsInBuffer++;
+        if (preEncoded) {
+            pendingCleanPackets.add(f);
+        } else {
+            f.clean();
+        }
     }
 
-    private void handleEncodeCancel(PacketInfo pi) {
-        workerStatus.addPacketsToWrite(-1);
-        String msg = "timeout before send: " + pi.timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms";
-        callFail(pi, true, new NetTimeoutBeforeSendException(msg));
-    }
-
-    private int encode(ByteBuffer buf, PacketInfo pi, Timestamp roundTime) {
+    private boolean prepareEncode(PacketInfo pi, Timestamp roundTime) {
+        perfCallback.fireTimeAndRefresh(PerfConsts.RPC_D_CHANNEL_QUEUE, pi.perfTimeOrAddOrder, 1, 0, workerStatus.ts);
         WritePacket f = pi.packet;
         // request or one way request
         boolean request = f.packetType != PacketType.TYPE_RESP;
@@ -411,22 +369,17 @@ class IoChannelQueue {
                 log.warn("response timeout before send: {}ms, cmd={}, seq={}, channel={}",
                         t.getTimeout(TimeUnit.MILLISECONDS), f.command, f.seq, pi.dtc.getChannel());
             }
-            return ENCODE_CANCEL;
+            return false;
         }
 
         if (request) {
             if (!f.prepareForSend()) {
-                return ENCODE_CANCEL;
+                return false;
             }
             f.seq = dtc.getAndIncSeq();
             f.timeout = rest;
         }
-        encodeContext.reset();
-        return doEncode(buf, pi);
-    }
-
-    private int doEncode(ByteBuffer buf, PacketInfo pi) {
-        return pi.packet.encode(encodeContext, buf) ? ENCODE_FINISH : ENCODE_NOT_FINISH;
+        return true;
     }
 
     public void processWriteEvent(SocketChannel sc, SelectionKey key, Timestamp roundTime) throws IOException {
@@ -496,7 +449,7 @@ class IoChannelQueue {
             cleanPendingPackets();
             workerStatus.addPacketsToWrite(-packetsInBuffer);
             releaseWriteBuffer();
-            if (lastPacketInfo == null && subQueue.size() == 0) {
+            if (subQueue.size() == 0) {
                 workerStatus.removeFromWriteList(dtc);
             } else if (packetsInBuffer > 0) {
                 // A batch containing only part of a large packet is not progress.
