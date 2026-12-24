@@ -96,6 +96,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
 
     private final long cleanIntervalNanos;
     long maxPacketDecodeNanos = 60 * 1000L * 1000 * 1000; // hard-code is acceptable, no need move to config class
+    long maxWriteProgressNanos = TimeUnit.SECONDS.toNanos(10);
     private long lastCleanNanos;
 
     private final PerfCallback perfCallback;
@@ -201,17 +202,15 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                     iterator.remove();
                 }
             }
-            if (status >= STATUS_PREPARE_STOP) {
-                ioWorkerQueue.dispatchActions();
-                if (workerStatus.packetsToWrite == 0 && workerStatus.pendingReqSize() == 0) {
-                    prepareStopFuture.complete(null);
-                }
+            boolean clean = ts.nanoTime - lastCleanNanos > cleanIntervalNanos || cleanIntervalNanos <= 0;
+            if (clean || writeTimedOut(ts)) {
+                workerStatus.cleanPendingReqByTimeout();
+                cleanWriteTimeoutChannels(ts);
             }
-            if (ts.nanoTime - lastCleanNanos > cleanIntervalNanos || cleanIntervalNanos <= 0) {
+            if (clean) {
                 if (readBuffer != null && ts.nanoTime - readBufferUseTime > cleanIntervalNanos) {
                     releaseReadBuffer();
                 }
-                workerStatus.cleanPendingReqByTimeout();
                 cleanDecodeTimeoutChannels(ts);
                 if (server) {
                     cleanIncomingConnects(ts);
@@ -234,12 +233,35 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                 buffers.clean();
                 lastCleanNanos = ts.nanoTime;
             }
+            // A timeout may have drained the last write before an indefinite select.
+            if (status >= STATUS_PREPARE_STOP) {
+                ioWorkerQueue.dispatchActions();
+                if (workerStatus.packetsToWrite == 0 && workerStatus.pendingReqSize() == 0) {
+                    prepareStopFuture.complete(null);
+                }
+            }
         } catch (Throwable e) {
             log.error("NioWorker loop exception", e);
         } finally {
             executePendingActions();
             workerStatus.flushPermits();
             workEnd(ts, workStartTime);
+        }
+    }
+
+    private boolean writeTimedOut(Timestamp ts) {
+        DtChannelImpl head = workerStatus.writeListHead;
+        return head != null && ts.nanoTime - head.writeStartNanos >= maxWriteProgressNanos;
+    }
+
+    private void cleanWriteTimeoutChannels(Timestamp ts) {
+        while (writeTimedOut(ts)) {
+            DtChannelImpl c = workerStatus.writeListHead;
+            workerStatus.removeFromWriteList(c);
+            String msg = "packet write timeout: " + TimeUnit.NANOSECONDS.toMillis(ts.nanoTime - c.writeStartNanos)
+                    + "ms, channel=" + c.getChannel();
+            log.warn("{}", msg);
+            close(c, new NetTimeoutException(msg));
         }
     }
 
@@ -273,6 +295,13 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                 return selector.selectNow();
             } else {
                 long selectTimeoutMillis = config.selectTimeout;
+                DtChannelImpl head = workerStatus.writeListHead;
+                if (head != null) {
+                    long rest = maxWriteProgressNanos - (ts.nanoTime - head.writeStartNanos);
+                    if (selectTimeoutMillis <= 0 || TimeUnit.MILLISECONDS.toNanos(selectTimeoutMillis) > rest) {
+                        selectTimeoutMillis = Math.max(1, TimeUnit.NANOSECONDS.toMillis(rest));
+                    }
+                }
                 if (selectTimeoutMillis > 0) {
                     return selector.select(selectTimeoutMillis);
                 } else {

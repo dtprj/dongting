@@ -48,6 +48,7 @@ import java.util.HashMap;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -140,6 +141,38 @@ public class NioServerTest {
             simpleTest(CMD_BIZ_PING2, in, out, 4);
         } finally {
             DtUtil.close(s);
+        }
+    }
+
+    @Test
+    public void packetWriteTimeoutTest() throws Exception {
+        setupServer(c -> {
+            c.ioThreads = 1;
+            c.selectTimeout = 0;
+        });
+        NioWorker worker = server.workers[0];
+        worker.maxWriteProgressNanos = TimeUnit.MILLISECONDS.toNanos(tick(30));
+        server.start();
+        try (Socket s = new Socket("127.0.0.1", PORT)) {
+            s.setSoTimeout(tick(2000));
+            s.setReceiveBufferSize(4096);
+            DataInputStream in = new DataInputStream(s.getInputStream());
+            handshake(in, new DataOutputStream(s.getOutputStream()));
+            DtChannel channel = server.getClients().values().iterator().next();
+            channel.getChannel().socket().setSendBufferSize(4096);
+
+            ByteBuffer body = ByteBuffer.allocate(IoChannelQueue.MAX_BUFFER_SIZE * 2);
+            ByteBufferWritePacket packet = new ByteBufferWritePacket(body);
+            packet.command = Commands.CMD_PING;
+            RpcFuture<Void> future = new RpcFuture<>();
+            server.sendOneWay(channel, packet, new DtTime(tick(5), TimeUnit.SECONDS), future);
+            assertTrue(in.read() >= 0); // stop reading after the first byte
+            ExecutionException ex = assertThrows(ExecutionException.class, () -> future.get(tick(2), TimeUnit.SECONDS));
+            assertEquals(NetTimeoutException.class, DtUtil.rootCause(ex).getClass());
+            assertFalse(channel.getChannel().isOpen());
+            assertTrue(packet.cleaned);
+            assertNull(worker.workerStatus.writeListHead);
+            assertEquals(0, worker.workerStatus.packetsToWrite);
         }
     }
 

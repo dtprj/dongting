@@ -107,7 +107,11 @@ class IoChannelQueue {
         subQueue.addLast(packetInfo);
         workerStatus.addPacketsToWrite(1);
 
-        if (subQueue.size() == 1 && !writing) {
+        if (workerStatus.isInWriteList(dtc)) {
+            return;
+        }
+        workerStatus.startWriteTimer(dtc);
+        if (!writing) {
             try {
                 selectionKey.interestOps(SelectionKey.OP_READ | SelectionKey.OP_WRITE);
             } catch (CancelledKeyException e) {
@@ -121,6 +125,7 @@ class IoChannelQueue {
 
     // called when channel is closing
     public void cleanChannelQueue(Throwable ex) {
+        workerStatus.removeFromWriteList(dtc);
         this.writeBufList.clear();
         this.gatheringBufferCacheOffset = -1;
         this.bytesToWrite = 0;
@@ -221,6 +226,7 @@ class IoChannelQueue {
         if (writeBufList.isEmpty()) {
             if (buf.remaining() == 0) {
                 releaseWriteBuffer();
+                workerStatus.removeFromWriteList(dtc);
                 return false;
             }
             bytesToWrite = buf.remaining();
@@ -490,6 +496,12 @@ class IoChannelQueue {
             cleanPendingPackets();
             workerStatus.addPacketsToWrite(-packetsInBuffer);
             releaseWriteBuffer();
+            if (lastPacketInfo == null && subQueue.size() == 0) {
+                workerStatus.removeFromWriteList(dtc);
+            } else if (packetsInBuffer > 0) {
+                // A batch containing only part of a large packet is not progress.
+                workerStatus.startWriteTimer(dtc);
+            }
             packetsInBuffer = 0;
             cleanOneWayCallbacks(null);
         } else {

@@ -74,7 +74,6 @@ class DtChannelImpl implements DtChannel, PbCallback<Object> {
     // linked list of channels with pending parse data (a partial length prefix or a packet
     // under decoding), ordered by packetStartTimeNanos
     DtChannelImpl decodePrev, decodeNext;
-    boolean inDecodeList;
 
     private boolean skipBody;
 
@@ -84,6 +83,9 @@ class DtChannelImpl implements DtChannel, PbCallback<Object> {
     Throwable closeCause;
 
     final IoChannelQueue subQueue;
+    // Channels with outstanding writes, ordered by writeStartNanos.
+    DtChannelImpl writePrev, writeNext;
+    long writeStartNanos;
 
     private boolean running = true;
     boolean closed;

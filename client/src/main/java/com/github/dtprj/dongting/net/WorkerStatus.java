@@ -53,6 +53,9 @@ class WorkerStatus {
     // under decoding), ordered by packetStartTimeNanos
     DtChannelImpl decodeListHead, decodeListTail;
 
+    // Channels with outstanding writes, ordered by writeStartNanos.
+    DtChannelImpl writeListHead, writeListTail;
+
     private long addOrder;
 
     private int toReleaseCount;
@@ -88,11 +91,14 @@ class WorkerStatus {
         }
     }
 
+    private boolean isInDecodeList(DtChannelImpl dtc) {
+        return dtc.decodePrev != null || decodeListHead == dtc;
+    }
+
     void addToDecodeList(DtChannelImpl dtc) {
-        if (dtc.inDecodeList) {
+        if (isInDecodeList(dtc)) {
             return;
         }
-        dtc.inDecodeList = true;
         dtc.decodePrev = decodeListTail;
         dtc.decodeNext = null;
         if (decodeListTail == null) {
@@ -104,10 +110,9 @@ class WorkerStatus {
     }
 
     void removeFromDecodeList(DtChannelImpl dtc) {
-        if (!dtc.inDecodeList) {
+        if (!isInDecodeList(dtc)) {
             return;
         }
-        dtc.inDecodeList = false;
         if (dtc.decodePrev == null) {
             decodeListHead = dtc.decodeNext;
         } else {
@@ -120,6 +125,43 @@ class WorkerStatus {
         }
         dtc.decodePrev = null;
         dtc.decodeNext = null;
+    }
+
+    boolean isInWriteList(DtChannelImpl dtc) {
+        return dtc.writePrev != null || writeListHead == dtc;
+    }
+
+    void startWriteTimer(DtChannelImpl dtc) {
+        dtc.writeStartNanos = ts.nanoTime;
+        if (dtc == writeListTail) {
+            return;
+        }
+        removeFromWriteList(dtc);
+        dtc.writePrev = writeListTail;
+        if (writeListTail == null) {
+            writeListHead = dtc;
+        } else {
+            writeListTail.writeNext = dtc;
+        }
+        writeListTail = dtc;
+    }
+
+    void removeFromWriteList(DtChannelImpl dtc) {
+        if (!isInWriteList(dtc)) {
+            return;
+        }
+        if (dtc.writePrev == null) {
+            writeListHead = dtc.writeNext;
+        } else {
+            dtc.writePrev.writeNext = dtc.writeNext;
+        }
+        if (dtc.writeNext == null) {
+            writeListTail = dtc.writePrev;
+        } else {
+            dtc.writeNext.writePrev = dtc.writePrev;
+        }
+        dtc.writePrev = null;
+        dtc.writeNext = null;
     }
 
     private void removeFromChannelQueue(PacketInfoReq pi) {
