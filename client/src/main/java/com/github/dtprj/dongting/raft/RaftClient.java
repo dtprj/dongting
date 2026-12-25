@@ -74,6 +74,7 @@ import static java.util.Objects.requireNonNull;
  * A shared instance supports at most one client of each type, even for disjoint groups.
  * Construct both clients before starting RaftClient, then start them. Stop them before RaftClient.
  * Neither client starts or stops a shared instance.
+ * Synchronous RPCs wait for the last attempt to finish before reporting a timeout or interruption.
  *
  * @author huangli
  */
@@ -281,8 +282,8 @@ public class RaftClient extends AbstractLifeCircle {
         try {
             return f.get(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
+            DtUtil.waitAndRelease(f);
             DtUtil.restoreInterruptStatus();
-            DtUtil.tryReleaseAfterComplete(f);
             throw new NetException("interrupted", e);
         } catch (ExecutionException e) {
             if (unwrapTimeout && e.getCause() instanceof NetTimeoutException) {
@@ -294,7 +295,7 @@ public class RaftClient extends AbstractLifeCircle {
             }
             throw new NetException(e);
         } catch (TimeoutException e) {
-            DtUtil.tryReleaseAfterComplete(f);
+            DtUtil.waitAndRelease(f);
             throw new NetTimeoutException("timeout: " + timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms", e);
         }
     }

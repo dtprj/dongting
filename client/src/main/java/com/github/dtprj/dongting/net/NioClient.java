@@ -39,7 +39,7 @@ import java.util.function.Function;
 /**
  * Low-level transport. RPC callbacks and future completions can run on the IO thread; do not block it.
  * An RPC timeout can be reported after its deadline: delivery waits for local write completion or
- * abandonment and request cleanup. A synchronous wait can time out or be interrupted earlier.
+ * abandonment and request cleanup. Synchronous requests wait for delivery even on interruption.
  *
  * @author huangli
  */
@@ -150,13 +150,13 @@ public class NioClient extends NioNet implements ChannelListener {
         try {
             return f.get(timeout.getTimeout(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
+            DtUtil.waitAndRelease(f);
             DtUtil.restoreInterruptStatus();
-            DtUtil.tryReleaseAfterComplete(f);
             throw new NetException("interrupted", e);
         } catch (ExecutionException e) {
             throw new NetException("execution exception", e);
         } catch (TimeoutException e) {
-            DtUtil.tryReleaseAfterComplete(f);
+            DtUtil.waitAndRelease(f);
             throw new NetTimeoutException("timeout: " + timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms", e);
         }
     }

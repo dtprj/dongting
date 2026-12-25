@@ -100,9 +100,8 @@ public class MqClient extends AbstractLifeCircle {
      * sequence number; neither is written back to the supplied message. The client retries at most
      * once, only when the server rejected the request before append. A failed send may still commit.
      *
-     * <p>Do not modify the header or body arrays during the call. If the wait times out or is interrupted,
-     * encoding may continue after this method throws. In that case, leave the arrays unchanged.
-     * Use {@link #send(int, DtMsg, FutureCallback)} if you need to reuse them even on failure.
+     * <p>Do not modify the header or body arrays during the call. They can be reused as soon as
+     * this method returns or throws, even on timeout or interruption.
      */
     public void send(int groupId, DtMsg message) {
         EncodableBodyWritePacket packet = sendPacket(groupId, message);

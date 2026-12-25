@@ -47,6 +47,7 @@ import java.util.stream.Collectors;
 
 /**
  * DtKV client. All reads are linearizable lease reads.
+ * For synchronous KV reads and writes, keep input arrays and lists unchanged until the call returns or throws.
  * Async KV calls may wait for outbound capacity. Callback dispatch follows {@link RaftClientConfig#useBizExecutor}.
  *
  * @author huangli

@@ -208,11 +208,15 @@ public class DtUtil {
         }
     }
 
-    public static <T> void tryReleaseAfterComplete(CompletableFuture<T> f) {
-        f.whenComplete((r, ex) -> {
-            if (r instanceof DtCleanable) {
-                ((DtCleanable) r).clean();
+    /** Wait uninterruptibly before the caller reuses its input, preserving the original wait failure. */
+    public static void waitAndRelease(CompletableFuture<?> f) {
+        Object result = f.exceptionally(ex -> null).join();
+        if (result instanceof DtCleanable) {
+            try {
+                ((DtCleanable) result).clean();
+            } catch (Throwable e) {
+                log.error("clean result failed", e);
             }
-        });
+        }
     }
 }
