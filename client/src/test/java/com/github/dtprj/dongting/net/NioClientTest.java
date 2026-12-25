@@ -888,7 +888,9 @@ public class NioClientTest {
                 f.get(tick(5), TimeUnit.SECONDS);
                 fail();
             } catch (ExecutionException e) {
-                assertTrue(e.getMessage().contains("channel closed, cancel request"));
+                assertInstanceOf(MockRuntimeException.class, DtUtil.rootCause(e));
+                assertTrue(wf.cleaned);
+                assertEquals(0, wf.permitBytes);
             }
         }
 

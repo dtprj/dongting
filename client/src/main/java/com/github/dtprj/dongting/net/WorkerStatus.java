@@ -56,7 +56,7 @@ class WorkerStatus {
     // Channels with outstanding writes, ordered by writeStartNanos.
     DtChannelImpl writeListHead, writeListTail;
 
-    private long addOrder;
+    long nextAddOrder;
 
     private int toReleaseCount;
     private long toReleaseBytes;
@@ -228,8 +228,7 @@ class WorkerStatus {
     }
 
     public void addPendingReq(PacketInfoReq pi) {
-        pi.perfTimeOrAddOrder = addOrder;
-        addOrder++;
+        pi.markPending(nextAddOrder++);
         DtChannelImpl dtc = pi.dtc;
 
         PacketInfoReq old = pendingRequests.put(BitUtil.toLong(dtc.channelIndexInWorker, pi.packet.seq), pi);
@@ -285,8 +284,6 @@ class WorkerStatus {
             list.sort(this::compare);
             NetException e = new NetException("NioWorker closed");
             for (PacketInfoReq pi : list) {
-                // callFail may cause sendHeartbeat callback call close(dtc), and clean pendingOutgoingRequests.
-                // so callFail should be idempotent
                 pi.callFail(e);
             }
         } finally {
@@ -311,8 +308,6 @@ class WorkerStatus {
             if (e == null) {
                 e = new NetException("channel closed, cancel pending request in NioWorker", ex);
             }
-            // callFail may cause sendHeartbeat callback call close(dtc), and clean pendingOutgoingRequests.
-            // so callFail should be idempotent
             pi.callFail(e);
         }
     }
@@ -360,8 +355,6 @@ class WorkerStatus {
                 }
                 String msg = "request is timeout: " + timeout + "ms, cmd=" + p.command
                         + ", remote=" + pi.dtc.getRemoteAddr();
-                // callFail may cause sendHeartbeat callback call close(dtc), and clean pendingOutgoingRequests.
-                // so callFail should be idempotent
                 pi.callFail(new NetTimeoutException(msg));
             }
         } finally {

@@ -44,7 +44,10 @@ public abstract class WritePacket extends Packet implements Encodable {
     int permitBytes; // Original charge across retries, zero if no permit is held.
     int maxPacketSize;
 
-    boolean use;
+    static final byte UNUSED = 0;
+    static final byte SUBMITTED = 1;
+    static final byte ENQUEUED = 2;
+    byte sendState;
 
     private static final int MAX_HEADER_SIZE = 4 // length
             + 1 + 1 // uint32 packet_type = 1;
@@ -188,7 +191,7 @@ public abstract class WritePacket extends Packet implements Encodable {
     }
 
     public void prepareRetry() {
-        use = false;
+        sendState = UNUSED;
         cleaned = false;
     }
 

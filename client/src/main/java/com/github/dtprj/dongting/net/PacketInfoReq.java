@@ -24,6 +24,11 @@ import com.github.dtprj.dongting.common.FutureCallback;
  */
 final class PacketInfoReq extends PacketInfo implements Runnable {
 
+    private static final byte NEW = 0;
+    private static final byte PENDING = 1;
+    private static final byte DEFERRED = 2;
+    private static final byte FINISHED = 3;
+
     PacketInfoReq nextInChannel;
     PacketInfoReq prevInChannel;
 
@@ -35,7 +40,7 @@ final class PacketInfoReq extends PacketInfo implements Runnable {
     final Peer peer;
     final RpcCallback<?> callback;
     final DecoderCallbackCreator<?> respDecoderCallback;
-    private boolean finished;
+    private byte state = NEW;
     private ReadPacket<?> callbackResult;
     private Throwable callbackException;
 
@@ -53,32 +58,44 @@ final class PacketInfoReq extends PacketInfo implements Runnable {
         this.respDecoderCallback = respDecoderCallback;
     }
 
+    void markPending(long order) {
+        perfTimeOrAddOrder = order;
+        state = PENDING;
+    }
+
     void callSuccess(ReadPacket<?> resp) {
-        if (finished) {
-            return;
-        }
-        finished = true;
-        if (releasePermit) {
-            owner.releasePermit(packet);
-        }
-        if (packet.packetType == PacketType.TYPE_REQ && resp != null && resp.respCode != CmdCodes.SUCCESS) {
-            resp.clean();
-            callbackException = new NetCodeException(resp.respCode, resp.msg, resp.extra);
-        } else {
-            callbackResult = resp;
-        }
-        dispatchCallback();
+        complete(resp, null);
     }
 
     void callFail(Throwable ex) {
-        if (finished) {
+        complete(null, ex);
+    }
+
+    private void complete(ReadPacket<?> resp, Throwable ex) {
+        // A partially encoded request can also be failed by the send queue on close.
+        if (state >= DEFERRED) {
             return;
         }
-        finished = true;
+        if (resp != null && resp.respCode != CmdCodes.SUCCESS) {
+            callbackException = new NetCodeException(resp.respCode, resp.msg, resp.extra);
+            resp.clean();
+        } else {
+            callbackResult = resp;
+            callbackException = ex;
+        }
+        if (state == PENDING && !dtc.subQueue.isWritten(this)) {
+            state = DEFERRED;
+            dtc.subQueue.deferRpc(this);
+        } else {
+            finishRpc();
+        }
+    }
+
+    void finishRpc() {
+        state = FINISHED;
         if (releasePermit) {
             owner.releasePermit(packet);
         }
-        callbackException = ex;
         dispatchCallback();
     }
 

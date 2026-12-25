@@ -22,10 +22,7 @@ public abstract class RetryableWritePacket extends WritePacket {
 
     @Override
     protected final void doClean() {
-        // WritePacket.clean()/doClean() will be called after it's been written to the channel.
-        // In retryable write packet, it may be called multiple times.
-        // Since doClean() implementation may not be idempotent, we disable it here, user should
-        // perform any cleanup in the callback of RPC.
+        // Clean runs per attempt. Release resources shared across retries in the final RPC callback.
     }
 
     @Override

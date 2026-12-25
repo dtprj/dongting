@@ -18,6 +18,10 @@ package com.github.dtprj.dongting.net;
 import com.github.dtprj.dongting.common.FutureCallback;
 
 /**
+ * NIO delivers the result only after the local write has finished or been abandoned and the
+ * request has been cleaned. The RPC deadline determines timeout, not when the callback runs.
+ * The callback owns a successful response.
+ *
  * @author huangli
  */
 @FunctionalInterface

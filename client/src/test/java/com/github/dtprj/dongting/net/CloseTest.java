@@ -255,7 +255,7 @@ public class CloseTest {
             assertEquals(NetException.class, e.getCause().getClass());
             assertEquals("channel close", e.getCause().getMessage());
         }
-        // callFail releases the permit before it completes the future
+        // The permit is released before completing the future.
         assertEquals(0, client.nioStatus.outPendingRequests);
         assertEquals(0, client.nioStatus.outPendingBytes);
 
@@ -274,20 +274,20 @@ public class CloseTest {
         setup(() -> { }, 1000000);
         CompletableFuture<Boolean> deferred = new CompletableFuture<>();
         DtChannelImpl dtc = client.getPeers().get(0).dtChannel;
+        WritePacket req = new EmptyBodyReqPacket(Commands.CMD_PING);
+        req.packetType = PacketType.TYPE_REQ;
+        DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
+        assertTrue(client.acquirePermit(req, timeout));
         runInIoThread(() -> {
             dtc.peer.shouldAutoReconnect = false;
-            ByteBufferWritePacket req = new ByteBufferWritePacket(null);
-            req.packetType = PacketType.TYPE_REQ;
-            req.command = CMD;
-            req.seq = dtc.getAndIncSeq();
-            PacketInfoReq pi = new PacketInfoReq(client, null, dtc, req, new DtTime(10, TimeUnit.SECONDS),
+            PacketInfoReq pi = new PacketInfoReq(client, null, dtc, req, timeout,
                     (resp, ex) -> {
-                        boolean outsideDecode = !dtc.encodingOrDecoding && !dtc.isClosed();
+                        boolean ready = !dtc.encodingOrDecoding && !dtc.isClosed() && req.permitBytes == 0;
                         client.worker.close(dtc);
                         if (resp != null) {
                             resp.clean();
                         }
-                        deferred.complete(outsideDecode && (decodeFail == (ex != null)));
+                        deferred.complete(ready && (decodeFail == (ex != null)));
                     }, ctx -> new RefBufferDecoderCallback() {
                         @Override
                         public void doDecode(DecodeContext context, ByteBuffer buffer, int bodyLen, int currentPos) {
@@ -296,11 +296,14 @@ public class CloseTest {
                             }
                             super.doDecode(context, buffer, bodyLen, currentPos);
                         }
-                    }, false);
-            dtc.workerStatus.addPendingReq(pi);
+                    }, true);
+            dtc.subQueue.enqueue(pi);
+            assertTrue(dtc.subQueue.prepareWriteBuffer(dtc.workerStatus.ts));
+            assertTrue(req.cleaned);
+            // Inject the response after encoding but before the worker writes the batch.
             ByteBufferWritePacket resp = new ByteBufferWritePacket(ByteBuffer.allocate(1));
             resp.packetType = PacketType.TYPE_RESP;
-            resp.command = CMD;
+            resp.command = req.command;
             resp.seq = req.seq;
             ByteBuffer buf = ByteBuffer.allocate(resp.actualSize());
             assertTrue(resp.encode(new EncodeContext(dtc.workerStatus.buffers), buf));
@@ -308,6 +311,8 @@ public class CloseTest {
             dtc.afterRead(true, buf);
             assertFalse(dtc.encodingOrDecoding);
             assertNull(dtc.getPacket());
+            assertEquals(0, dtc.workerStatus.pendingReqSize());
+            assertTrue(req.permitBytes > 0);
             assertFalse(deferred.isDone());
         });
         assertTrue(deferred.get(10, TimeUnit.SECONDS));
@@ -327,13 +332,15 @@ public class CloseTest {
         Throwable[] thrown = new Throwable[1];
         runInIoThread(() -> {
             dtc.peer.shouldAutoReconnect = false;
-            ByteBufferWritePacket req = new ByteBufferWritePacket(null);
+            WritePacket req = new ByteBufferWritePacket(ByteBuffer.allocate(IoChannelQueue.MAX_BUFFER_SIZE * 2));
             req.packetType = PacketType.TYPE_REQ;
             req.command = CMD;
-            req.seq = dtc.getAndIncSeq();
             PacketInfoReq pi = new PacketInfoReq(client, null, dtc, req, new DtTime(10, TimeUnit.SECONDS),
                     (resp, ex) -> result.complete(ex), ctx -> new RefBufferDecoderCallback(), false);
-            dtc.workerStatus.addPendingReq(pi);
+            dtc.subQueue.enqueue(pi);
+            assertTrue(dtc.subQueue.prepareWriteBuffer(dtc.workerStatus.ts));
+            assertFalse(req.cleaned);
+            assertSame(pi, dtc.pendingReqHead);
 
             // a response packet with an extra varint field appended after the body field
             ByteBufferWritePacket resp = new ByteBufferWritePacket(ByteBuffer.allocate(1));
@@ -358,6 +365,8 @@ public class CloseTest {
             // mimic NioWorker: the parse exception also closes the channel; the deferred
             // request callback must still receive the original parse exception
             client.worker.close(dtc, thrown[0]);
+            assertTrue(req.cleaned);
+            assertEquals(0, dtc.workerStatus.packetsToWrite);
         });
         Throwable ex = result.get(10, TimeUnit.SECONDS);
         assertEquals(PbException.class, ex.getClass());
@@ -418,16 +427,17 @@ public class CloseTest {
                 DtChannelImpl first = client.getPeers().get(0).dtChannel;
                 first.peer.shouldAutoReconnect = false;
                 second.peer.shouldAutoReconnect = false;
-                ByteBufferWritePacket trigger = new ByteBufferWritePacket(null);
+                WritePacket trigger = new EmptyBodyReqPacket(Commands.CMD_PING);
                 trigger.packetType = PacketType.TYPE_REQ;
-                trigger.seq = first.getAndIncSeq();
-                ws.addPendingReq(new PacketInfoReq(client, null, first, trigger, new DtTime(0, TimeUnit.SECONDS),
+                DtTime timeout = new DtTime(ws.ts, 1, TimeUnit.NANOSECONDS);
+                first.subQueue.enqueue(new PacketInfoReq(client, null, first, trigger, timeout,
                         (resp, ex) -> client.worker.close(second), null, false));
-                ByteBufferWritePacket pending = new ByteBufferWritePacket(null);
+                assertDoesNotThrow(() -> first.subQueue.processWriteEvent(first.getChannel(), null, ws.ts));
+                WritePacket pending = new EmptyBodyReqPacket(Commands.CMD_PING);
                 pending.packetType = PacketType.TYPE_REQ;
-                pending.seq = second.getAndIncSeq();
-                ws.addPendingReq(new PacketInfoReq(client, null, second, pending, new DtTime(10, TimeUnit.SECONDS),
+                second.subQueue.enqueue(new PacketInfoReq(client, null, second, pending, new DtTime(10, TimeUnit.SECONDS),
                         pendingResult, null, false));
+                assertTrue(second.subQueue.prepareWriteBuffer(ws.ts));
                 queued.packetType = PacketType.TYPE_REQ;
                 second.subQueue.enqueue(new PacketInfoReq(client, null, second, queued, new DtTime(10, TimeUnit.SECONDS),
                         queuedResult, null, false));

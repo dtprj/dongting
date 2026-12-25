@@ -38,6 +38,8 @@ import java.util.function.Function;
 
 /**
  * Low-level transport. RPC callbacks and future completions can run on the IO thread; do not block it.
+ * An RPC timeout can be reported after its deadline: delivery waits for local write completion or
+ * abandonment and request cleanup. A synchronous wait can time out or be interrupted earlier.
  *
  * @author huangli
  */

@@ -96,7 +96,15 @@ public abstract class NioNet extends AbstractLifeCircle {
                            DecoderCallbackCreator<T> decoder, DtTime timeout,
                            RpcCallback<T> callback) {
         boolean acquired = false;
+        boolean ownsRequest = false;
         try {
+            // A previous send may still be waiting for a connection, before channel enqueue.
+            Objects.requireNonNull(request);
+            if (request.sendState != WritePacket.UNUSED) {
+                throw new NetException("WritePacket has already been used", true);
+            }
+            request.sendState = WritePacket.SUBMITTED;
+            ownsRequest = true;
             int estimateSize = generalCheck(request, timeout, callback);
             request.packetType = decoder != null ? PacketType.TYPE_REQ : PacketType.TYPE_ONE_WAY;
 
@@ -107,13 +115,15 @@ public abstract class NioNet extends AbstractLifeCircle {
             if (e instanceof InterruptedException) {
                 DtUtil.restoreInterruptStatus();
             }
+            if (ownsRequest) {
+                request.clean();
+            }
             Thread current = Thread.currentThread();
             if (current instanceof WorkerThread) {
                 ((WorkerThread) current).worker.deferInIoThread(() -> FutureCallback.callFail(callback, e));
             } else {
                 FutureCallback.callFail(callback, e);
             }
-            request.clean();
             return;
         }
         PacketInfo wd = new PacketInfoReq(this, peer, peer != null ? null : dtc,
@@ -173,7 +183,6 @@ public abstract class NioNet extends AbstractLifeCircle {
     private <T> int generalCheck(WritePacket request, DtTime timeout, RpcCallback<T> callback) {
         Objects.requireNonNull(timeout);
         Objects.requireNonNull(callback);
-        Objects.requireNonNull(request);
         DtUtil.checkPositive(request.command, "request.command");
         checkRunning();
 

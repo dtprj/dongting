@@ -489,7 +489,7 @@ public class RaftClient extends AbstractLifeCircle {
             switch (ex.getCode()) {
                 case CmdCodes.NOT_RAFT_LEADER:
                     GroupInfo retryTarget = groupInfoManager.updateLeaderFromExtra(ex.getExtra(), group);
-                    if (retryTarget != null && canRetry() && !timeout.isTimeout()) {
+                    if (retryTarget != null && canRetry()) {
                         retry(retryTarget, retryTarget.leader.peer.status == PeerStatus.connected);
                         return true;
                     }
@@ -528,7 +528,7 @@ public class RaftClient extends AbstractLifeCircle {
         }
 
         private boolean canRetry() {
-            return !retried && status == STATUS_RUNNING && request.canRetry();
+            return !retried && status == STATUS_RUNNING && request.canRetry() && !timeout.isTimeout();
         }
 
         private boolean isRetryableGroupStop(byte[] extra) {

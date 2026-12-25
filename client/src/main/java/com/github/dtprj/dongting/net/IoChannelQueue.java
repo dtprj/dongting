@@ -61,6 +61,11 @@ class IoChannelQueue {
     private IndexedQueue<PacketInfoReq> oneWayCallbacks;
     private boolean writing;
 
+    // Only complete request frames advance these orders, not intermediate batches of a large request.
+    private long lastEncodedOrder;
+    private long lastWrittenOrder;
+    private IndexedQueue<PacketInfoReq> deferredRpcs;
+
     // -1: not started; 0: prepared, but the header didn't fit in the previous buffer.
     private int headEncodedBytes = -1;
     private final EncodeContext encodeContext;
@@ -70,6 +75,7 @@ class IoChannelQueue {
     public IoChannelQueue(NioConfig config, WorkerStatus workerStatus, DtChannelImpl dtc) {
         this.workerStatus = workerStatus;
         this.dtc = dtc;
+        lastEncodedOrder = lastWrittenOrder = workerStatus.nextAddOrder - 1;
         this.encodeContext = new EncodeContext(workerStatus.buffers);
         this.perfCallback = config.perfCallback;
     }
@@ -79,22 +85,21 @@ class IoChannelQueue {
     }
 
     private void callFail(PacketInfo pi, boolean callClean, Throwable ex) {
-        if (pi instanceof PacketInfoReq) {
-            PacketInfoReq req = (PacketInfoReq) pi;
-            req.callFail(ex);
-        }
         if (callClean) {
             pi.packet.clean();
+        }
+        if (pi instanceof PacketInfoReq) {
+            ((PacketInfoReq) pi).callFail(ex);
         }
     }
 
     public void enqueue(PacketInfo packetInfo) {
         WritePacket wf = packetInfo.packet;
-        if (wf.use) {
+        if (wf.sendState == WritePacket.ENQUEUED) {
             callFail(packetInfo, false, new DtBugException("WritePacket is used"));
             return;
         }
-        wf.use = true;
+        wf.sendState = WritePacket.ENQUEUED;
         if (dtc.closed || dtc.closePending) {
             callFail(packetInfo, true, new NetException("channel closed before enqueue", dtc.closeCause));
             return;
@@ -140,6 +145,34 @@ class IoChannelQueue {
             } while (subQueue.size() > 0);
         }
         cleanOneWayCallbacks(new NetException("channel closed, cancel oneway request still in IoChannelQueue.", ex));
+        finishDeferredRpcs(true);
+    }
+
+    boolean isWritten(PacketInfoReq pi) {
+        return pi.perfTimeOrAddOrder - lastWrittenOrder <= 0;
+    }
+
+    void deferRpc(PacketInfoReq pi) {
+        if (deferredRpcs == null) {
+            deferredRpcs = new IndexedQueue<>(4);
+        }
+        deferredRpcs.addLast(pi);
+    }
+
+    private void finishDeferredRpcs(boolean closing) {
+        IndexedQueue<PacketInfoReq> q = deferredRpcs;
+        if (q == null) {
+            return;
+        }
+        // Results can arrive out of send order.
+        for (int n = q.size(); n > 0; n--) {
+            PacketInfoReq pi = q.pollFirst();
+            if (closing || isWritten(pi)) {
+                pi.finishRpc();
+            } else {
+                q.addLast(pi);
+            }
+        }
     }
 
     private void cleanPendingPackets() {
@@ -333,7 +366,7 @@ class IoChannelQueue {
         }
         boolean preEncoded = f.getTotalPreEncodedBufferSize() > 0;
         if (f.packetType == PacketType.TYPE_REQ) {
-            workerStatus.addPendingReq((PacketInfoReq) pi);
+            lastEncodedOrder = pi.perfTimeOrAddOrder;
         } else if (f.packetType == PacketType.TYPE_ONE_WAY) {
             // TYPE_ONE_WAY is always PacketInfoReq, see NioNet.send0()
             if (oneWayCallback == null) {
@@ -378,6 +411,10 @@ class IoChannelQueue {
             }
             f.seq = dtc.getAndIncSeq();
             f.timeout = rest;
+            if (f.packetType == PacketType.TYPE_REQ) {
+                // The peer may reject a request before reading the entire body.
+                workerStatus.addPendingReq((PacketInfoReq) pi);
+            }
         }
         return true;
     }
@@ -456,6 +493,10 @@ class IoChannelQueue {
                 workerStatus.startWriteTimer(dtc);
             }
             packetsInBuffer = 0;
+            if (lastWrittenOrder != lastEncodedOrder) {
+                lastWrittenOrder = lastEncodedOrder;
+                finishDeferredRpcs(false);
+            }
             cleanOneWayCallbacks(null);
         } else {
             // no data to write
