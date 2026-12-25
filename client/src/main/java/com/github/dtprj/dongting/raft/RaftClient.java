@@ -74,6 +74,7 @@ import static java.util.Objects.requireNonNull;
  * A shared instance supports at most one client of each type, even for disjoint groups.
  * Construct both clients before starting RaftClient, then start them. Stop them before RaftClient.
  * Neither client starts or stops a shared instance.
+ * Never make synchronous RPCs on the IO thread: they can deadlock, and we deliberately omit the thread check.
  * Synchronous RPCs wait for the last attempt to finish before reporting a timeout or interruption.
  *
  * @author huangli
@@ -279,6 +280,7 @@ public class RaftClient extends AbstractLifeCircle {
     }
 
     private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout, boolean unwrapTimeout) {
+        // Wait for RPC completion even past the deadline so no send or retry can still read the caller's input.
         try {
             return f.get(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {

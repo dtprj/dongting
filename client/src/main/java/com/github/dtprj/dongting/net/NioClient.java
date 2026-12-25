@@ -38,6 +38,7 @@ import java.util.function.Function;
 
 /**
  * Low-level transport. RPC callbacks and future completions can run on the IO thread; do not block it.
+ * Never make synchronous RPCs on the IO thread: they can deadlock, and we deliberately omit the thread check.
  * An RPC timeout can be reported after its deadline: delivery waits for local write completion or
  * abandonment and request cleanup. Synchronous requests wait for delivery even on interruption.
  *
@@ -147,6 +148,7 @@ public class NioClient extends NioNet implements ChannelListener {
     }
 
     private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout) {
+        // Wait for RPC completion even past the deadline so the caller can safely reuse the input.
         try {
             return f.get(timeout.getTimeout(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {

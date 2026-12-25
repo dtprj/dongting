@@ -96,6 +96,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
 
     private final long cleanIntervalNanos;
     long maxPacketDecodeNanos = 60 * 1000L * 1000 * 1000; // hard-code is acceptable, no need move to config class
+    // A slow write can time out the whole connection even if bytes keep flowing: only complete packets count.
     long maxWriteProgressNanos = TimeUnit.SECONDS.toNanos(10);
     private long lastCleanNanos;
 
@@ -261,6 +262,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
             String msg = "packet write timeout: " + TimeUnit.NANOSECONDS.toMillis(ts.nanoTime - c.writeStartNanos)
                     + "ms, channel=" + c.getChannel();
             log.warn("{}", msg);
+            // Skipping the rest of a partially written frame would corrupt the stream.
             close(c, new NetTimeoutException(msg));
         }
     }
