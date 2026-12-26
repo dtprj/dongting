@@ -26,6 +26,10 @@ public interface ReqContext {
 
     DtChannel getDtChannel();
 
-    // invoke by other threads
+    /**
+     * Submit at most once, from any thread. Concurrent calls are not supported.
+     * An accepted response belongs to the framework; do not modify or clean it.
+     * @throws IllegalStateException if a duplicate submission is detected; ownership is unchanged
+     */
     void writeRespInBizThreads(WritePacket resp);
 }

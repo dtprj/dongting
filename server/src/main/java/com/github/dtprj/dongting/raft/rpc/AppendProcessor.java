@@ -311,6 +311,9 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
 
     private static final DtLog log = DtLogs.getLogger(AppendProcessor.class);
 
+    // The persistence callback can run before or after append fails.
+    private boolean responded;
+
     public AppendFiberFrame(ReqInfoEx<AppendReq> reqInfo, AppendProcessor processor) {
         super("append", processor, reqInfo);
     }
@@ -322,6 +325,10 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
         gc.raftStatus.logForceFinishCondition.signalAll();
 
         log.error("append error", ex);
+        if (responded) {
+            return Fiber.frameReturn();
+        }
+        responded = true;
         return writeAppendResp(AppendProcessor.APPEND_SERVER_ERROR, ex.toString());
     }
 
@@ -434,18 +441,16 @@ class AppendFiberFrame extends AbstractAppendFrame<AppendReq> {
 
     private void registerRespWriter(RaftStatusImpl raftStatus, long index) {
         int term = raftStatus.currentTerm;
-        // register write response callback
         gc.commitManager.registerRespWriter(lastPersistIndex -> {
-            if (raftStatus.currentTerm == term) {
-                if (lastPersistIndex >= index) {
-                    writeAppendResp0(AppendProcessor.APPEND_SUCCESS, null);
-                    return true;
-                } else {
-                    return false;
-                }
-            } else {
+            if (responded || raftStatus.currentTerm != term) {
                 return true;
             }
+            if (lastPersistIndex < index) {
+                return false;
+            }
+            responded = true;
+            writeAppendResp0(AppendProcessor.APPEND_SUCCESS, null);
+            return true;
         });
     }
 

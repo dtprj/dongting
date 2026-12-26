@@ -796,6 +796,15 @@ public class NioServerTest {
                 return new RefBufferDecoderCallback();
             }
         });
+        AtomicReference<ReqContext> written = new AtomicReference<>();
+        server.register(10005, new NioServer.PingProcessor() {
+            @Override
+            public WritePacket process(ReadPacket<RefBuffer> packet, ReqContext ctx) {
+                ctx.writeRespInBizThreads(super.process(packet, ctx));
+                written.set(ctx);
+                return new EmptyBodyRespPacket(CmdCodes.SYS_ERROR);
+            }
+        }, null);
         server.start();
 
         Socket s = new Socket("127.0.0.1", PORT);
@@ -812,6 +821,10 @@ public class NioServerTest {
 
             assertEquals(CmdCodes.SYS_ERROR, invoke(++seq, 10001, 5000, in, out));
             assertEquals(CmdCodes.SYS_ERROR, invoke(++seq, 10002, 5000, in, out));
+            assertEquals(CmdCodes.SUCCESS, invoke(++seq, 10005, 16, in, out));
+            EmptyBodyRespPacket extra = new EmptyBodyRespPacket(CmdCodes.SYS_ERROR);
+            assertThrows(IllegalStateException.class, () -> written.get().writeRespInBizThreads(extra));
+            assertEquals(0, extra.seq);
 
             assertEquals(CmdCodes.SUCCESS, invoke(++seq, CMD_IO_PING, 5000, in, out));
             assertEquals(CmdCodes.SUCCESS, invoke(++seq, CMD_BIZ_PING1, 5000, in, out));

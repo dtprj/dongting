@@ -29,8 +29,9 @@ public abstract class ReqProcessor<T> {
     boolean useDefaultExecutor;
 
     /**
-     * Takes ownership of the request/body, the caller should not call packet.clean() after calling this method,
-     * and the implementation must clean it or transfer its ownership onward, even on null return or failure.
+     * Takes ownership of the request/body. Clean it or transfer ownership, even on null return or failure.
+     * Return a response for the framework to send, or null for no automatic response.
+     * After writing a response or delegating it to another task, return null and do not throw.
      */
     public abstract WritePacket process(ReadPacket<T> packet, ReqContext reqContext) throws Exception;
 

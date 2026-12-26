@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.net;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 
@@ -50,56 +51,62 @@ class ReqContextImpl extends PacketInfo implements ReqContext, Runnable {
     }
 
     @Override
-    // invoke by other threads
     public void writeRespInBizThreads(WritePacket resp) {
+        if (!trySetResp(resp)) {
+            throw new IllegalStateException("the response has been written");
+        }
+        enqueueResp();
+    }
+
+    private boolean trySetResp(WritePacket resp) {
+        // This context is the queue entry. Never replace its packet after submission.
+        if (packet != null) {
+            return false;
+        }
         resp.seq = req.seq;
         resp.command = req.command;
         resp.packetType = PacketType.TYPE_RESP;
+        packet = resp;
+        return true;
+    }
 
-        this.packet = resp;
-
+    private void enqueueResp() {
         NioWorker worker = dtc.workerStatus.worker;
         if (Thread.currentThread() == worker.thread) {
             dtc.subQueue.enqueue(this);
             worker.markWakeupInIoThread();
+        } else if (dtc.isClosed()) {
+            packet.clean();
         } else {
-            if (dtc.isClosed()) {
-                resp.clean();
-                // not restrict, but we will check again in io thread
-                return;
-            }
-            if (req.responseHasWrite) {
-                // this check is not thread safe
-                throw new IllegalStateException("the response has been written");
-            }
-            req.responseHasWrite = true;
-
             worker.writeReqInBizThreads(this);
         }
     }
 
     @Override
     public void run() {
+        process(null);
+    }
+
+    void process(Timestamp roundTime) {
         WritePacket resp = null;
         @SuppressWarnings("rawtypes") ReadPacket req = this.req;
-        DtChannelImpl dtc = this.dtc;
         try {
-            if (DtChannelImpl.timeout(req, this, null)) {
+            if (DtChannelImpl.timeout(req, this, roundTime)) {
                 req.clean();
                 return;
             }
-            // change res owner to biz code, not clean req by nio framework
             //noinspection unchecked
             resp = processor.process(req, this);
         } catch (NetCodeException e) {
             log.warn("ReqProcessor.process fail, command={}, code={}, msg={}", req.command, e.getCode(), e.getMessage());
-            if (req.packetType == PacketType.TYPE_REQ) {
+            if (packet == null && req.packetType == PacketType.TYPE_REQ) {
                 resp = new EmptyBodyRespPacket(e.getCode(), e);
             }
         } catch (Throwable e) {
             log.warn("ReqProcessor.process fail, command={}", req.command, e);
-            if (req.packetType == PacketType.TYPE_REQ) {
-                resp = new EmptyBodyRespPacket(CmdCodes.SYS_ERROR, e);
+            if (packet == null && req.packetType == PacketType.TYPE_REQ) {
+                resp = roundTime == null ? new EmptyBodyRespPacket(CmdCodes.SYS_ERROR, e)
+                        : new EmptyBodyRespPacket(CmdCodes.SYS_ERROR, e.toString());
             }
         } finally {
             if (reqFlowControl) {
@@ -107,7 +114,16 @@ class ReqContextImpl extends PacketInfo implements ReqContext, Runnable {
             }
         }
         if (resp != null) {
-            writeRespInBizThreads(resp);
+            if (!trySetResp(resp)) {
+                log.error("processor returned a response after writing one, command={}, seq={}", req.command, req.seq);
+                if (resp != packet) {
+                    resp.clean();
+                }
+            } else if (roundTime != null) {
+                dtc.subQueue.enqueue(this);
+            } else {
+                enqueueResp();
+            }
         }
     }
 }

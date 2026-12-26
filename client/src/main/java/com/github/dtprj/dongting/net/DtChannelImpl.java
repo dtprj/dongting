@@ -408,30 +408,7 @@ class DtChannelImpl implements DtChannel, PbCallback<Object> {
                 new DtTime(roundTime, req.timeout, TimeUnit.NANOSECONDS), p, currentReadPacketSize, flowControl);
 
         if (executor == null) {
-            WritePacket resp;
-            try {
-                if (timeout(req, reqContext, roundTime)) {
-                    req.clean();
-                    return;
-                }
-                // change res owner to biz code, not clean req by nio framework
-                resp = p.process(req, reqContext);
-            } catch (NetCodeException e) {
-                log.warn("ReqProcessor.process fail, command={}, code={}, msg={}",
-                        req.command, e.getCode(), e.getMessage());
-                writeErrorInIoThread(req, e.getCode(), e.getMessage(), reqContext.getTimeout());
-                return;
-            } catch (Throwable e) {
-                log.warn("ReqProcessor.process fail", e);
-                writeErrorInIoThread(req, CmdCodes.SYS_ERROR, e.toString(), reqContext.getTimeout());
-                return;
-            }
-            if (resp != null) {
-                resp.command = req.command;
-                resp.packetType = PacketType.TYPE_RESP;
-                resp.seq = req.seq;
-                subQueue.enqueue(new PacketInfo(this, resp, reqContext.getTimeout()));
-            }
+            reqContext.process(roundTime);
         } else {
             try {
                 executor.execute(reqContext);

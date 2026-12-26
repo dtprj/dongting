@@ -22,7 +22,6 @@ import com.github.dtprj.dongting.common.DtCleanable;
  */
 public class ReadPacket<T> extends Packet {
     T body;
-    boolean responseHasWrite;
 
     public ReadPacket() {
     }

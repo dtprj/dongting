@@ -123,7 +123,13 @@ public abstract class RaftSequenceProcessor<T> extends RaftProcessor<T> {
         protected FrameCallResult handle(Throwable ex) {
             if (current != null) {
                 log.error("uncaught exception in {}.", getClass().getSimpleName(), ex);
-                current.reqContext.writeRespInBizThreads(new EmptyBodyRespPacket(CmdCodes.SYS_ERROR, ex));
+                EmptyBodyRespPacket resp = new EmptyBodyRespPacket(CmdCodes.SYS_ERROR, ex);
+                try {
+                    current.reqContext.writeRespInBizThreads(resp);
+                } catch (IllegalStateException e) {
+                    resp.clean();
+                    log.error("failed to send processor error response", e);
+                }
             }
             if (isGroupShouldStopPlain()) {
                 return cleanAndExit(null);
