@@ -51,7 +51,6 @@ class IoChannelQueue {
     private final ArrayList<ByteBuffer> writeBufList = new ArrayList<>();
     private ByteBuffer[] gatheringBufferCache;
     private int gatheringBufferCacheOffset = -1;
-    private int bytesToWrite;
     private int packetsInBuffer;
 
     private final ArrayList<WritePacket> pendingCleanPackets = new ArrayList<>();
@@ -130,7 +129,6 @@ class IoChannelQueue {
         workerStatus.removeFromWriteList(dtc);
         this.writeBufList.clear();
         this.gatheringBufferCacheOffset = -1;
-        this.bytesToWrite = 0;
         cleanPendingPackets();
         if (packetsInBuffer > 0) {
             workerStatus.addPacketsToWrite(-packetsInBuffer);
@@ -215,7 +213,7 @@ class IoChannelQueue {
         }
 
         if (writeBuffer != null) {
-            if (writeBuffer.getBuffer().remaining() > 0) {
+            if (writeBuffer.getBuffer().hasRemaining()) {
                 return true;
             } else {
                 BugLog.log("writeBuffer is not null but remaining is 0");
@@ -233,18 +231,10 @@ class IoChannelQueue {
         encodePacketsToBuffer(buf, roundTime);
         buf.flip();
 
-        if (writeBufList.isEmpty()) {
-            if (buf.remaining() == 0) {
-                releaseWriteBuffer();
-                workerStatus.removeFromWriteList(dtc);
-                return false;
-            }
-            bytesToWrite = buf.remaining();
-        } else {
-            bytesToWrite = 0;
-            for (int size = writeBufList.size(), i = 0; i < size; i++) {
-                bytesToWrite += writeBufList.get(i).remaining();
-            }
+        if (writeBufList.isEmpty() && !buf.hasRemaining()) {
+            releaseWriteBuffer();
+            workerStatus.removeFromWriteList(dtc);
+            return false;
         }
         return true;
     }
@@ -432,7 +422,8 @@ class IoChannelQueue {
         if (prepareWriteBuffer(roundTime)) {
             writing = true;
             long startTime = perfCallback.takeTimeAndRefresh(PerfConsts.RPC_D_WRITE, roundTime);
-            int bytes;
+            long bytes;
+            boolean finished;
             if (!writeBufList.isEmpty()) {
                 int listSize = writeBufList.size();
                 int offset = gatheringBufferCacheOffset;
@@ -450,10 +441,9 @@ class IoChannelQueue {
                 while (offset < listSize) {
                     // split into multiple calls because gathering write may has limit (jdk11 not split internally)
                     int batchSize = Math.min(MAX_GATHER_SIZE, listSize - offset);
-                    int written = (int) sc.write(arr, offset, batchSize);
-                    bytes += written;
+                    bytes += sc.write(arr, offset, batchSize);
                     for (int i = offset, limit = offset + batchSize; i < limit; i++) {
-                        if (arr[i].remaining() > 0) {
+                        if (arr[i].hasRemaining()) {
                             offset = i;
                             break WRITE_LOOP;
                         }
@@ -461,17 +451,15 @@ class IoChannelQueue {
                     offset += batchSize;
                 }
                 gatheringBufferCacheOffset = offset;
+                finished = offset == listSize;
             } else {
-                bytes = sc.write(writeBuffer.getBuffer());
+                ByteBuffer buf = writeBuffer.getBuffer();
+                bytes = sc.write(buf);
+                finished = !buf.hasRemaining();
             }
             perfCallback.fireTimeAndRefresh(PerfConsts.RPC_D_WRITE, startTime, 1, bytes, roundTime);
 
-            bytesToWrite -= bytes;
-            if (bytesToWrite < 0) {
-                BugLog.log("bytesToWrite is negative: {}", bytesToWrite);
-                bytesToWrite = 0;
-            }
-            if (bytesToWrite > 0) {
+            if (!finished) {
                 return;
             }
 
