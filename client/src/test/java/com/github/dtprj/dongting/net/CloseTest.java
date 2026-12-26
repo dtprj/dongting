@@ -444,8 +444,7 @@ public class CloseTest {
                 if (cleanMode == 0) {
                     client.worker.close(first);
                 } else if (cleanMode == 1) {
-                    ws.ts.refresh();
-                    ws.cleanPendingReqByTimeout();
+                    ws.cleanPendingReqByTimeout(WorkerStatus.nextBucketNanos(timeout.deadlineNanos));
                 } else {
                     ws.cleanAllPendingReq();
                 }

@@ -16,11 +16,14 @@
 package com.github.dtprj.dongting.net;
 
 import com.github.dtprj.dongting.buf.RefBuffer;
+import com.github.dtprj.dongting.codec.CodecTestUtil;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
 import com.github.dtprj.dongting.codec.RefBufferDecoderCallback;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.common.TestUtil;
+import com.github.dtprj.dongting.common.Timestamp;
+import com.github.dtprj.dongting.java8.Java8NioStatus;
 import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.test.TestPorts;
 import com.github.dtprj.dongting.test.WaitUtil;
@@ -29,9 +32,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -62,11 +69,10 @@ public class TimeoutTest {
         }
 
         NioClientConfig clientConfig = new NioClientConfig();
-        clientConfig.cleanInterval = 1;
-        clientConfig.selectTimeout = 1;
+        clientConfig.selectTimeout = tick(10_000);
+        clientConfig.cleanInterval = tick(10_000);
         clientConfig.maxOutRequests = 1;
         clientConfig.maxOutBytes = 5000;
-        clientConfig.nearTimeoutThreshold = tick(10);
         clientConfig.hostPorts = Collections.singletonList(new HostPort("127.0.0.1", PORT));
         client = new NioClient(clientConfig);
 
@@ -206,6 +212,46 @@ public class TimeoutTest {
         NioServerClientTest.invoke(client);
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {Long.MAX_VALUE, -1})
+    public void pendingTimeoutOrderTest(long startNanos) throws Exception {
+        Timestamp ts = new Timestamp(startNanos, 0);
+        DecodeContext ctx = CodecTestUtil.createContext();
+        WorkerStatus ws = new WorkerStatus(null, null, ctx.buffers, ts);
+        try (SocketChannel sc = SocketChannel.open()) {
+            sc.bind(new InetSocketAddress(0));
+            DtChannelImpl dtc = new DtChannelImpl(new Java8NioStatus(), ws, new NioClientConfig(), null, sc, 0, ctx);
+            List<Integer> order = new ArrayList<>();
+            addPending(dtc, 1, 60, order);
+            addPending(dtc, 2, 20, order);
+            addPending(dtc, 3, 10, order);
+            addPending(dtc, 4, 75, order);
+            addPending(dtc, 5, 120, order);
+            assertEquals(1, ws.nextTimeoutNanos - ts.nanoTime);
+
+            ts.nanoTime += TimeUnit.MILLISECONDS.toNanos(80);
+            ws.cleanPendingReqByTimeout(ts.nanoTime);
+            assertEquals(2, ws.pendingReqSize()); // seq 4 is past its deadline but its bucket is still open
+            assertNotNull(ws.removePendingReq(0, 5));
+
+            addPending(dtc, 6, -40, order); // deadline in a bucket already cleaned
+            ts.nanoTime = ws.nextTimeoutNanos;
+            ws.cleanPendingReqByTimeout(ts.nanoTime);
+            assertEquals(0, ws.pendingReqSize());
+
+            dtc.subQueue.cleanChannelQueue(null); // release callbacks deferred by the unwritten requests
+            assertEquals(List.of(1, 2, 3, 4, 6), order);
+        }
+    }
+
+    private void addPending(DtChannelImpl dtc, int seq, int millis, List<Integer> order) {
+        WritePacket packet = new EmptyBodyReqPacket(CMD);
+        packet.seq = seq;
+        DtTime timeout = new DtTime(dtc.workerStatus.ts, millis, TimeUnit.MILLISECONDS);
+        dtc.workerStatus.addPendingReq(new PacketInfoReq(null, null, dtc, packet, timeout,
+                (resp, ex) -> order.add(seq), null, false));
+    }
+
     @Test
     public void processTimeoutTest() throws Exception {
         int oldCount = runCount.get();
@@ -213,20 +259,17 @@ public class TimeoutTest {
         CountDownLatch latch2 = new CountDownLatch(1);
         setup(() -> registerDelayPingProcessor(latch1, latch2));
         try {
-            DtTime dtTime = new DtTime(client.getConfig().nearTimeoutThreshold + tick(3), TimeUnit.MILLISECONDS);
+            DtTime dtTime = new DtTime(tick(10), TimeUnit.MILLISECONDS);
             CompletableFuture<?> f = send(dtTime);
-
-            // make sure server receive the request
-            latch1.await();
-
+            assertTrue(latch1.await(tick(1), TimeUnit.SECONDS), "server did not receive request");
             f.get(5, TimeUnit.SECONDS);
             fail();
         } catch (ExecutionException e) {
             assertEquals(NetTimeoutException.class, e.getCause().getClass());
             assertTrue(e.getCause().getMessage().contains("request is timeout: "), e.getCause().getMessage());
+        } finally {
+            latch2.countDown();
         }
-        // make server process finished
-        latch2.countDown();
 
         // need more check server side status
         WaitUtil.waitUtil(() -> runCount.get() == oldCount + 1);
@@ -275,19 +318,19 @@ public class TimeoutTest {
         setup(reg);
 
         try {
-            DtTime dtTime = new DtTime(client.getConfig().nearTimeoutThreshold - 1, TimeUnit.MILLISECONDS);
+            DtTime dtTime = new DtTime(tick(10), TimeUnit.MILLISECONDS);
             CompletableFuture<?> f = send(dtTime);
-            latch1.await();
+            assertTrue(latch1.await(tick(1), TimeUnit.SECONDS), "server did not receive request");
             f.get(5, TimeUnit.SECONDS);
             fail();
         } catch (ExecutionException e) {
             assertEquals(NetTimeoutException.class, e.getCause().getClass());
             assertTrue(e.getCause().getMessage().contains("request is timeout: "), e.getCause().getMessage());
+        } finally {
+            latch2.countDown();
         }
         assertEquals(0, client.nioStatus.outPendingBytes);
         assertEquals(0, client.nioStatus.outPendingRequests);
-
-        latch2.countDown();
 
         //ensure connection status is correct after timeout
         NioServerClientTest.invoke(client);

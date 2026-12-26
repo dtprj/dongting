@@ -140,7 +140,8 @@ public class NioServer extends NioNet implements Runnable {
 
     private void select() {
         try {
-            selector.select();
+            long timeout = config.selectTimeout;
+            selector.select(timeout > 0 ? timeout : 50);
             Iterator<SelectionKey> iterator = selector.selectedKeys().iterator();
             while (iterator.hasNext()) {
                 SelectionKey key = iterator.next();

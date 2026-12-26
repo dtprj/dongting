@@ -32,8 +32,9 @@ final class PacketInfoReq extends PacketInfo implements Runnable {
     PacketInfoReq nextInChannel;
     PacketInfoReq prevInChannel;
 
-    PacketInfoReq nearTimeoutQueueNext;
-    PacketInfoReq nearTimeoutQueuePrev;
+    TimeoutBucket timeoutBucket;
+    PacketInfoReq timeoutNext;
+    PacketInfoReq timeoutPrev;
 
     private final NioNet owner;
     private final boolean releasePermit;

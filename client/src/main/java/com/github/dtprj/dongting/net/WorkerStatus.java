@@ -44,10 +44,10 @@ class WorkerStatus {
 
     private final ArrayList<PacketInfoReq> tempSortList = new ArrayList<>();
 
-    private final long nearTimeoutThresholdNanos;
-    private long lastCleanTimeNanos;
-    private PacketInfoReq nearTimeoutQueueHead;
-    private PacketInfoReq nearTimeoutQueueTail;
+    private static final int BUCKET_SHIFT = 25; // about 33.55ms
+    private final LongObjMap<TimeoutBucket> timeoutBuckets = new LongObjMap<>();
+    private TimeoutBucket lastAddBucket;
+    long nextTimeoutNanos;
 
     // linked list of channels with pending parse data (a partial length prefix or a packet
     // under decoding), ordered by packetStartTimeNanos
@@ -61,14 +61,12 @@ class WorkerStatus {
     private int toReleaseCount;
     private long toReleaseBytes;
 
-    public WorkerStatus(NioWorker worker, IoWorkerQueue ioWorkerQueue, Buffers buffers,
-                        Timestamp ts, long nearTimeoutThresholdMillis) {
+    public WorkerStatus(NioWorker worker, IoWorkerQueue ioWorkerQueue, Buffers buffers, Timestamp ts) {
         this.worker = worker;
         this.ioWorkerQueue = ioWorkerQueue;
         this.buffers = buffers;
         this.ts = ts;
-        this.lastCleanTimeNanos = ts.nanoTime;
-        this.nearTimeoutThresholdNanos = TimeUnit.MILLISECONDS.toNanos(nearTimeoutThresholdMillis);
+        this.nextTimeoutNanos = nextBucketNanos(ts.nanoTime);
     }
 
     public void addPacketsToWrite(int delta) {
@@ -164,7 +162,7 @@ class WorkerStatus {
         dtc.writeNext = null;
     }
 
-    private void removeFromChannelQueue(PacketInfoReq pi) {
+    private void unlinkPendingReq(PacketInfoReq pi) {
         DtChannelImpl dtc = pi.dtc;
         PacketInfoReq prev = pi.prevInChannel;
         PacketInfoReq next = pi.nextInChannel;
@@ -183,48 +181,30 @@ class WorkerStatus {
 
         pi.nextInChannel = null;
         pi.prevInChannel = null;
+
+        TimeoutBucket bucket = pi.timeoutBucket;
+        bucket.remove(pi);
+        if (bucket.head == null && bucket != lastAddBucket) {
+            timeoutBuckets.remove(bucket.index);
+        }
     }
 
-
-    private void addToNearTimeoutQueueIfNeed(PacketInfoReq pi) {
-        if (pi.nearTimeoutQueuePrev != null || pi.nearTimeoutQueueNext != null || nearTimeoutQueueHead == pi) {
-            // already in near timeout queue
-            return;
-        }
-        if (pi.timeout.deadlineNanos - ts.nanoTime < nearTimeoutThresholdNanos) {
-            // add to near timeout queue
-            if (nearTimeoutQueueHead == null) {
-                nearTimeoutQueueHead = pi;
-            } else {
-                nearTimeoutQueueTail.nearTimeoutQueueNext = pi;
-                pi.nearTimeoutQueuePrev = nearTimeoutQueueTail;
+    private void addToTimeoutBucket(PacketInfoReq pi) {
+        long index = (pi.timeout.isTimeout(ts) ? ts.nanoTime : pi.timeout.deadlineNanos) >>> BUCKET_SHIFT;
+        TimeoutBucket bucket = lastAddBucket;
+        if (bucket == null || bucket.index != index) {
+            // Keep the last bucket even when empty, to reuse it for consecutive RPCs.
+            if (bucket != null && bucket.head == null) {
+                timeoutBuckets.remove(bucket.index);
             }
-            nearTimeoutQueueTail = pi;
+            bucket = timeoutBuckets.get(index);
+            if (bucket == null) {
+                bucket = new TimeoutBucket(index);
+                timeoutBuckets.put(index, bucket);
+            }
+            lastAddBucket = bucket;
         }
-    }
-
-    private void removeFromNearTimeoutQueue(PacketInfoReq pi) {
-        PacketInfoReq prev = pi.nearTimeoutQueuePrev;
-        PacketInfoReq next = pi.nearTimeoutQueueNext;
-        if (prev == null && next == null && nearTimeoutQueueHead != pi) {
-            // not in near timeout queue
-            return;
-        }
-
-        if (prev != null) {
-            prev.nearTimeoutQueueNext = next;
-        } else {
-            nearTimeoutQueueHead = next;
-        }
-
-        if (next != null) {
-            next.nearTimeoutQueuePrev = prev;
-        } else {
-            nearTimeoutQueueTail = prev;
-        }
-
-        pi.nearTimeoutQueueNext = null;
-        pi.nearTimeoutQueuePrev = null;
+        bucket.add(pi);
     }
 
     public void addPendingReq(PacketInfoReq pi) {
@@ -236,11 +216,10 @@ class WorkerStatus {
             // seq overflow and reuse, or bug
             String errMsg = "dup seq: old=" + old.packet + ", new=" + pi.packet;
             BugLog.log(errMsg);
-            removeFromChannelQueue(old);
-            removeFromNearTimeoutQueue(old);
+            unlinkPendingReq(old);
             old.callFail(new NetException(errMsg));
         }
-        addToNearTimeoutQueueIfNeed(pi);
+        addToTimeoutBucket(pi);
 
         // add to channel queue
         if (dtc.pendingReqHead == null) {
@@ -255,8 +234,7 @@ class WorkerStatus {
     public PacketInfoReq removePendingReq(int channelIndex, int seq) {
         PacketInfoReq o = pendingRequests.remove(BitUtil.toLong(channelIndex, seq));
         if (o != null) {
-            removeFromChannelQueue(o);
-            removeFromNearTimeoutQueue(o);
+            unlinkPendingReq(o);
         }
         return o;
     }
@@ -273,8 +251,7 @@ class WorkerStatus {
         ArrayList<PacketInfoReq> list = this.tempSortList;
         try {
             pendingRequests.forEach((key, pi) -> {
-                removeFromChannelQueue(pi);
-                removeFromNearTimeoutQueue(pi);
+                unlinkPendingReq(pi);
                 list.add(pi);
                 return false;
             });
@@ -302,9 +279,7 @@ class WorkerStatus {
         NetException e = null;
         while (dtc.pendingReqHead != null) {
             PacketInfoReq pi = dtc.pendingReqHead;
-            pendingRequests.remove(BitUtil.toLong(dtc.channelIndexInWorker, pi.packet.seq));
-            removeFromChannelQueue(pi);
-            removeFromNearTimeoutQueue(pi);
+            removePendingReq(dtc.channelIndexInWorker, pi.packet.seq);
             if (e == null) {
                 e = new NetException("channel closed, cancel pending request in NioWorker", ex);
             }
@@ -312,40 +287,43 @@ class WorkerStatus {
         }
     }
 
-    public void cleanPendingReqByTimeout() {
+    static long nextBucketNanos(long nanos) {
+        return ((nanos >>> BUCKET_SHIFT) + 1) << BUCKET_SHIFT;
+    }
+
+    void cleanPendingReqByTimeout(long now) {
         if (iteratingPendingQueue) {
             throw new IllegalStateException("iteratingPendingQueue");
         }
+        long t = nextTimeoutNanos;
+        nextTimeoutNanos = nextBucketNanos(now);
+        if (pendingRequests.size() == 0) {
+            return;
+        }
         iteratingPendingQueue = true;
-
         ArrayList<PacketInfoReq> list = this.tempSortList;
         try {
-            Timestamp ts = this.ts;
-            LongObjMap<PacketInfoReq> pendingRequests = this.pendingRequests;
-            if (ts.nanoTime - lastCleanTimeNanos > nearTimeoutThresholdNanos) {
-                // this iterate is o(n), so not do it too frequently
-                pendingRequests.forEach((key, pi) -> {
-                    addToNearTimeoutQueueIfNeed(pi);
-                });
-                lastCleanTimeNanos = ts.nanoTime;
-            }
-
-            while (nearTimeoutQueueHead != null) {
-                PacketInfoReq pi = nearTimeoutQueueHead;
-                if (pi.timeout.isTimeout(ts)) {
-                    pendingRequests.remove(BitUtil.toLong(pi.dtc.channelIndexInWorker, pi.packet.seq));
-                    removeFromChannelQueue(pi);
-                    removeFromNearTimeoutQueue(pi);
-                    list.add(pi);
-                } else {
-                    break;
+            int bucketCount = 0;
+            for (; now - t >= 0 && pendingRequests.size() > 0; t += 1L << BUCKET_SHIFT) {
+                // t is the exclusive end of the expired bucket.
+                TimeoutBucket bucket = timeoutBuckets.get((t - 1) >>> BUCKET_SHIFT);
+                if (bucket == null || bucket.head == null) {
+                    continue;
                 }
+                bucketCount++;
+                do {
+                    PacketInfoReq pi = bucket.head;
+                    removePendingReq(pi.dtc.channelIndexInWorker, pi.packet.seq);
+                    list.add(pi);
+                } while (bucket.head != null);
             }
             if (list.isEmpty()) {
                 return;
             }
-
-            list.sort(this::compare);
+            // Each bucket is already in add order.
+            if (bucketCount > 1) {
+                list.sort(this::compare);
+            }
             for (PacketInfoReq pi : list) {
                 WritePacket p = pi.packet;
                 long timeout = pi.timeout.getTimeout(TimeUnit.MILLISECONDS);

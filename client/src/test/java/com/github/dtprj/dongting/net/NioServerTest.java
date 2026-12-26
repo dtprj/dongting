@@ -148,7 +148,8 @@ public class NioServerTest {
     public void packetWriteTimeoutTest() throws Exception {
         setupServer(c -> {
             c.ioThreads = 1;
-            c.selectTimeout = 0;
+            c.selectTimeout = tick(10_000);
+            c.cleanInterval = tick(10_000);
         });
         NioWorker worker = server.workers[0];
         worker.maxWriteProgressNanos = TimeUnit.MILLISECONDS.toNanos(tick(30));
@@ -942,7 +943,7 @@ public class NioServerTest {
     @Test
     public void handshakeTest2() throws Exception {
         setupServer(c -> {
-            c.selectTimeout = 1;
+            c.selectTimeout = 0; // the default timeout must still wake the idle worker
             c.cleanInterval = 0;
         });
         server.start();
@@ -970,7 +971,7 @@ public class NioServerTest {
 
     @Test
     public void handshakeTest3() throws Exception {
-        setupServer(c -> c.selectTimeout = 0);
+        setupServer(null);
         server.start();
         Socket s = new Socket("127.0.0.1", PORT);
         try {

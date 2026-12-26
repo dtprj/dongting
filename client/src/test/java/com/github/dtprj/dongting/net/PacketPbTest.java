@@ -109,8 +109,7 @@ public class PacketPbTest {
         buf.flip();
 
         DecodeContext decodeContext = CodecTestUtil.createContext();
-        WorkerStatus workerStatus = new WorkerStatus(null, null,
-                decodeContext.buffers, new Timestamp(), 1000);
+        WorkerStatus workerStatus = new WorkerStatus(null, null, decodeContext.buffers, new Timestamp());
 
         SocketChannel sc = SocketChannel.open();
         sc.bind(new InetSocketAddress(0));

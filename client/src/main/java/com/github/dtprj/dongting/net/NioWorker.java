@@ -129,8 +129,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         this.thread = new WorkerThread(this, config.decodeContextFactory, workerName, timestamp, buffers);
         config.poolFactory.initPool(buffers, thread, callback);
 
-        workerStatus = new WorkerStatus(this, ioWorkerQueue,
-                buffers, timestamp, config.nearTimeoutThreshold);
+        workerStatus = new WorkerStatus(this, ioWorkerQueue, buffers, timestamp);
     }
 
     @Override
@@ -203,12 +202,11 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                     iterator.remove();
                 }
             }
-            boolean clean = ts.nanoTime - lastCleanNanos > cleanIntervalNanos || cleanIntervalNanos <= 0;
-            if (clean || writeTimedOut(ts)) {
-                workerStatus.cleanPendingReqByTimeout();
+            if (ts.nanoTime - workerStatus.nextTimeoutNanos >= 0) {
+                workerStatus.cleanPendingReqByTimeout(ts.nanoTime);
                 cleanWriteTimeoutChannels(ts);
             }
-            if (clean) {
+            if (ts.nanoTime - lastCleanNanos > cleanIntervalNanos || cleanIntervalNanos <= 0) {
                 if (readBuffer != null && ts.nanoTime - readBufferUseTime > cleanIntervalNanos) {
                     releaseReadBuffer();
                 }
@@ -234,7 +232,7 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
                 buffers.clean();
                 lastCleanNanos = ts.nanoTime;
             }
-            // A timeout may have drained the last write before an indefinite select.
+            // A timeout may have drained the last write.
             if (status >= STATUS_PREPARE_STOP) {
                 ioWorkerQueue.dispatchActions();
                 if (workerStatus.packetsToWrite == 0 && workerStatus.pendingReqSize() == 0) {
@@ -250,14 +248,9 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         }
     }
 
-    private boolean writeTimedOut(Timestamp ts) {
-        DtChannelImpl head = workerStatus.writeListHead;
-        return head != null && ts.nanoTime - head.writeStartNanos >= maxWriteProgressNanos;
-    }
-
     private void cleanWriteTimeoutChannels(Timestamp ts) {
-        while (writeTimedOut(ts)) {
-            DtChannelImpl c = workerStatus.writeListHead;
+        DtChannelImpl c;
+        while ((c = workerStatus.writeListHead) != null && ts.nanoTime - c.writeStartNanos >= maxWriteProgressNanos) {
             workerStatus.removeFromWriteList(c);
             String msg = "packet write timeout: " + TimeUnit.NANOSECONDS.toMillis(ts.nanoTime - c.writeStartNanos)
                     + "ms, channel=" + c.getChannel();
@@ -295,22 +288,19 @@ class NioWorker extends AbstractLifeCircle implements Runnable {
         try {
             if (selNow) {
                 return selector.selectNow();
-            } else {
-                long selectTimeoutMillis = config.selectTimeout;
-                DtChannelImpl head = workerStatus.writeListHead;
-                if (head != null) {
-                    long rest = maxWriteProgressNanos - (ts.nanoTime - head.writeStartNanos);
-                    if (selectTimeoutMillis <= 0 || TimeUnit.MILLISECONDS.toNanos(selectTimeoutMillis) > rest) {
-                        selectTimeoutMillis = Math.max(1, TimeUnit.NANOSECONDS.toMillis(rest));
-                    }
-                }
-                if (selectTimeoutMillis > 0) {
-                    return selector.select(selectTimeoutMillis);
-                } else {
-                    // for unit test find more problem
-                    return selector.select();
-                }
             }
+            long selectTimeoutMillis = config.selectTimeout;
+            if (selectTimeoutMillis <= 0) {
+                selectTimeoutMillis = 50;
+            }
+            if (workerStatus.writeListHead != null || workerStatus.pendingReqSize() > 0) {
+                long rest = workerStatus.nextTimeoutNanos - ts.nanoTime;
+                if (rest <= 0) {
+                    return selector.selectNow();
+                }
+                selectTimeoutMillis = Math.min(selectTimeoutMillis, 1 + TimeUnit.NANOSECONDS.toMillis(rest - 1));
+            }
+            return selector.select(selectTimeoutMillis);
         } catch (Exception e) {
             log.error("select failed: {}", workerName, e);
             LockSupport.parkNanos(100 * 1000 * 1000L);
