@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.dtmq.server;
 
 import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.dtmq.DtMsg;
 import com.github.dtprj.dongting.dtmq.MqClient;
 import com.github.dtprj.dongting.dtmq.MqClientConfig;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
@@ -167,15 +168,29 @@ class MqPullProcessorTest extends ServerTestBase {
             assertEquals(0, client.pull(1, 11, 0, 1, 100, 0).count);
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
+            client.send(1, new DtMsg(22, null, new byte[]{1}));
+            client.send(1, new DtMsg(22, new byte[]{7, -1}, new byte[]{2, 3}));
+            DtMsg onLeader = client.pull(1, 22, 1, 1, 100, 0).records.get(0);
+            assertEquals(1, onLeader.seq);
+            assertArrayEquals(new byte[]{2, 3}, onLeader.body);
+
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
             assertEquals(-1, client.pull(1, 11, 0, 1, 100, 0).maxSeq);
             assertSame(raft.getNode(leader.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
 
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{follower.nodeId});
             CallbackFuture<MqPullResp> result = new CallbackFuture<>();
-            client.pull(1, 11, 0, 1, 100, 0, result);
-            assertEquals(0, result.get(tick(3000), TimeUnit.MILLISECONDS).count);
+            // The selected follower may not have applied the second message yet.
+            client.pull(1, 22, 1, 1, 100, tick(1000), result);
+            MqPullResp replica = result.get(tick(3000), TimeUnit.MILLISECONDS);
             assertSame(raft.getNode(follower.nodeId), raft.getGroupInfoManager().getGroup(1).readServer);
+            assertEquals(1, replica.count);
+            assertEquals(1, replica.maxSeq);
+            DtMsg onFollower = replica.records.get(0);
+            assertEquals(onLeader.seq, onFollower.seq);
+            assertEquals(onLeader.timestamp, onFollower.timestamp);
+            assertArrayEquals(onLeader.header, onFollower.header);
+            assertArrayEquals(onLeader.body, onFollower.body);
 
             raft.getGroupInfoManager().addOrUpdateGroup(1, new int[]{leader.nodeId, follower.nodeId});
             // Neither failure feedback nor the next synchronous pull can depend on the sole biz thread.
