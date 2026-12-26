@@ -37,20 +37,21 @@ public abstract class CopyWritePacket extends WritePacket {
             if (dest.remaining() >= bodySize) {
                 encodeBody(dest);
                 return true;
-            } else {
-                tempRefBuffer = context.buffers.borrowLocal(bodySize);
-                ByteBuffer tempBuf = tempRefBuffer.getBuffer();
-                encodeBody(tempBuf);
-                tempBuf.flip();
-
-                dest.put(tempBuf);
-                return tempBuf.hasRemaining();
             }
-        } else {
+            tempRefBuffer = context.buffers.borrowLocal(bodySize);
             ByteBuffer tempBuf = tempRefBuffer.getBuffer();
-            dest.put(tempBuf);
-            return tempBuf.hasRemaining();
+            encodeBody(tempBuf);
+            tempBuf.flip();
         }
+        ByteBuffer tempBuf = tempRefBuffer.getBuffer();
+        // put(ByteBuffer) is all-or-nothing, so copy at most what fits
+        int limit = tempBuf.limit();
+        if (dest.remaining() < tempBuf.remaining()) {
+            tempBuf.limit(tempBuf.position() + dest.remaining());
+        }
+        dest.put(tempBuf);
+        tempBuf.limit(limit);
+        return !tempBuf.hasRemaining();
     }
 
     protected abstract void encodeBody(ByteBuffer buf);
