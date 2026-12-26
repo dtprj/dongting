@@ -3,10 +3,9 @@
 - Before running compile/package/test commands or writing tests, see `build-and-test` skill for details.
 - If `IntelliJ-IDEA` MCP is available, prioritize using the tools it provides. Usage skill: `idea-mcp`
   - Use the `build_project`/`get_file_problems` tools report issues
-  - The `read_file` tool is better than the built-in read tool
 
 ## Project Overview
-- **Multi-module Maven project**; build with JDK 17+ (client targets Java 8, server Java 11)
+- build with JDK 17+ (client targets Java 8, server Java 11)
 - **High-performance, zero-dependency** raft/kv/mq engine
 - **Fiber-based concurrency** framework (coroutines)
 - **Project name**: Always use "dongting" (English), never Chinese name
@@ -24,7 +23,7 @@
 
 ### Performance
 - Always prioritize performance
-- Use object pools (e.g., `ByteBufferPool`)
+- Use object pools (e.g., `Buffers`)
 - Minimize allocations in hot paths
 - Use direct buffers for I/O
 - Profile with performance constants in `PerfConsts` (the perf ops never throw exception like logger)
@@ -56,18 +55,26 @@ For encapsulation purposes, some classes have a single implementation:
 **Rule**: When you have a parent class instance but need child class methods, cast directly to the child class—this is safe and intentional.
 
 ### Error Handling
-- Use `BugLog` for unexpected errors (safer than assert): `BugLog.log(exception)`
+- Use `BugLog` for unexpected internal errors (safer than assert): `BugLog.log(exception)`
 - Events that are expected to happen must never be logged to BugLog. If a BugLog entry appears, either eliminate the bug or change it to log.error
 - Search logs with `grep BugLog` to find unexpected issues
 - Fiber errors: `Fiber.fatal()` for unrecoverable errors
 
-### Testing
+## Testing
+
+### Testing principle
+- Do not over-test
+- Unit tests should finish quickly; running all unit tests currently takes about 20 seconds, and should stay within 25 seconds as tests are added
+- Unit tests currently include some end-to-end white-box integration tests that cover only the main paths; keep these fast by tuning parameters and shortening wait times
+- Integration tests in `it-test` use default parameters; they should be black-box, cover only the main paths, and normally run with default settings (no shortened wait parameters). Running all of them currently takes about 100 seconds, and should stay within 180 seconds as tests are added
+- Integration test cases off the main path that are worth keeping but need not run every time may be disabled
+- After major code changes, check whether any unit tests can be updated or deleted.
+- Rare timing cases do not need unit test coverage; write a temporary test during development (class name starting with TempTest) and delete it before committing.
+
+### Testing codes
 - Use `Tick.tick(millis)` to scale timeouts based on `-Dtick=N`
 - Use `WaitUtil.waitUtil()` for polling conditions
 - In unit tests, do not sleep longer than `Thread.sleep(tick(5))` unless necessary
-- Do not over-test; unit tests should finish running as quickly as possible. The more tests pile up, the harder they are to maintain and the slower they run.
-- After major code changes, check whether any unit tests can be updated or deleted.
-- Rare timing cases do not need unit test coverage; write a temporary test during development (class name starting with TempTest) and delete it before committing.
 
 ## Coding Conventions
 
