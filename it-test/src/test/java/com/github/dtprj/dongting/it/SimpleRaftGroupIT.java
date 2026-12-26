@@ -15,6 +15,12 @@
  */
 package com.github.dtprj.dongting.it;
 
+import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.dtkv.KvClient;
+import com.github.dtprj.dongting.dtmq.DtMsg;
+import com.github.dtprj.dongting.dtmq.MqClient;
+import com.github.dtprj.dongting.dtmq.MqClientConfig;
+import com.github.dtprj.dongting.dtmq.MqPullResp;
 import com.github.dtprj.dongting.it.support.BootstrapProcessManager;
 import com.github.dtprj.dongting.it.support.BootstrapProcessManager.ProcessInfo;
 import com.github.dtprj.dongting.it.support.ClusterValidator;
@@ -28,14 +34,20 @@ import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.test.TestDir;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import static com.github.dtprj.dongting.test.Tick.tick;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -61,6 +73,52 @@ public class SimpleRaftGroupIT {
 
     private static final long CLIENT_RPC_TIMEOUT = 2000;
     private static final long CLIENT_WATCH_HEARTBEAT_MILLIS = 1000;
+
+    @Test
+    void testDefaultGroups(@TempDir Path dir) throws Exception {
+        int[] nodes = {1};
+        String servers = ItUtil.formatReplicateServers(nodes);
+        ProcessConfig config = new ConfigFileGenerator.ProcessConfigBuilder(1, dir, servers, List.of()).build();
+        Properties props = new Properties();
+        try (FileInputStream in = new FileInputStream(new File(ItUtil.findDistDir(), "conf/servers.properties"))) {
+            props.load(in);
+        }
+        props.setProperty("servers", servers);
+        props.setProperty("group.2.maxPullLimit", "1");
+        ConfigFileGenerator.writeConfigFile(props, config.serversFile);
+
+        BootstrapProcessManager processes = new BootstrapProcessManager();
+        ClusterValidator validator = new ClusterValidator();
+        KvClient kv = new KvClient();
+        MqClient mq = new MqClient(new MqClientConfig(), kv.getRaftClient());
+        try {
+            assertTrue(processes.startNode(config, tick(10)));
+            validator.initialize(nodes, 1);
+            validator.waitForClusterConsistency(1, nodes, tick(10));
+            validator.waitForClusterConsistency(2, nodes, tick(10));
+            kv.start();
+            mq.start();
+            kv.getRaftClient().clientAddNode(ItUtil.formatServiceServers(nodes));
+            kv.getRaftClient().getGroupInfoManager().addOrUpdateGroup(1, nodes);
+            kv.getRaftClient().getGroupInfoManager().addOrUpdateGroup(2, nodes);
+
+            byte[] key = {1};
+            byte[] value = {2, 3};
+            kv.put(1, key, value);
+            assertArrayEquals(value, kv.get(1, key).data);
+            mq.send(2, new DtMsg(1, null, value));
+            mq.send(2, new DtMsg(1, null, key));
+            MqPullResp batch = mq.pull(2, 1, 0, 2, 1024, 0);
+            assertEquals(1, batch.count);
+            assertEquals(1, batch.maxSeq);
+            assertArrayEquals(value, batch.records.get(0).body);
+        } finally {
+            mq.stop(new DtTime(tick(5), TimeUnit.SECONDS));
+            kv.stop(new DtTime(tick(5), TimeUnit.SECONDS));
+            validator.close();
+            processes.stopAllNodes(tick(10));
+        }
+    }
 
     /**
      * Test three-node cluster startup and leader election.

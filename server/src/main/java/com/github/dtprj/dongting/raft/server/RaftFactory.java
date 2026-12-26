@@ -55,5 +55,5 @@ public interface RaftFactory {
 
     void stopDispatcher(Dispatcher dispatcher, DtTime timeout);
 
-    RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers);
+    RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers, String stateMachine);
 }

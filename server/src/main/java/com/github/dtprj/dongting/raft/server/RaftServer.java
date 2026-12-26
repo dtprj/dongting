@@ -676,10 +676,9 @@ public class RaftServer extends AbstractLifeCircle implements ChannelListener {
             } finally {
                 nodeManager.getLock().unlock();
             }
+            g.groupComponents.memberManager.init();
             raftGroups.put(groupConfig.groupId, g);
             runPersistConfigTask();
-
-            g.groupComponents.memberManager.init();
 
             GroupComponents gc = g.groupComponents;
             FiberGroup fg = gc.fiberGroup;

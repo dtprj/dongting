@@ -152,6 +152,7 @@ message AdminAddGroupReq {
   int32 group_id = 1;
   string node_id_of_members = 2;
   string node_id_of_observers = 3;
+  string state_machine = 4;
 }
 
 // return EmptyBodyRespFrame

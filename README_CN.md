@@ -39,7 +39,7 @@ Dongting是一个高性能的分布式引擎，集成了RAFT共识算法、配�
   * 原生支持树状目录，很多操作的复杂度是O(1)，比如在目录上进行watch，非常高效
   * 支持临时目录，在TTL过期后自动删除整个目录，该删除操作为原子操作
   * 不支持事务，但是提供了CAS和非常易用的分布式锁
-* **（开发中）MQ**：使用RAFT日志作为消息队列日志。
+* **消息队列 DtMQ**：使用 Raft 日志存储消息，支持按队列 ID 和序号拉取消息。
 
 # 10倍吞吐
 
@@ -118,7 +118,7 @@ dongting-dist/
 ./start-dongting.sh
 ```
 服务器将启动并监听 9331 端口（用于server内部通信，如raft复制）和 9332 端口（服务端口）。
-默认会启动一个`DtKV`实例，groupId为1。
+默认在同一进程内启动两个 Raft 组：DtKV（group 1）和 DtMQ（group 2）。
 
 运行下面的命令可以（根据data目录下的pid文件找到进程）停止服务器：
 ```sh
@@ -201,7 +201,7 @@ Dongting内置的DtKV支持以下功能：
 
 以下是初始化`DtKV`客户端的简单示例：
 ```java
-// dongting 支持multi-raft，因此需要指定group id，默认group id是1
+// 默认配置中 DtKV 的 group id 为 1
 int groupId = 1;
 KvClient kvClient = new KvClient();
 kvClient.start();
@@ -228,6 +228,24 @@ kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
 ```
 
 有关 `KvClient` 类的详细用法，请参阅 Javadocs。
+
+### 使用 DtMQ 发送和拉取消息
+
+默认单节点配置使用 group 2。队列 ID 必须是正整数，每个队列的消息序号从 0 开始。
+
+```java
+MqClient mq = new MqClient();
+mq.start();
+try {
+    mq.getRaftClient().clientAddNode("1,127.0.0.1:9332");
+    mq.getRaftClient().getGroupInfoManager().addOrUpdateGroup(2, new int[]{1});
+    mq.send(2, new DtMsg(1, null, new byte[]{1, 2, 3}));
+    MqPullResp batch = mq.pull(2, 1, 0, 10, 65536, 0);
+    long nextSeq = batch.fromSeq + batch.count;
+} finally {
+    mq.stop(new DtTime(5, TimeUnit.SECONDS));
+}
+```
 
 ## 客户端完整例子
 
@@ -282,9 +300,17 @@ kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
   servers = 1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003
   ```
 
+- **状态机类型（必填）**：每个组都必须指定 `group.<groupId>.stateMachine`，取值为 `dtkv` 或 `dtmq`。同一组的所有副本必须使用相同类型，已有数据的组不能直接切换类型。`KvServerConfig` 或 `MqServerConfig` 中的参数使用相同的组前缀。
+  ```properties
+  group.1.stateMachine = dtkv
+  group.2.stateMachine = dtmq
+  group.2.logRetentionMinutes = 2880
+  ```
+
 - **Raft group member 配置**：格式为 `group.<groupId>.nodeIdOfMembers = nodeId1,nodeId2,...`。node ID 必须在 `servers` 属性中定义。
   ```properties
   group.1.nodeIdOfMembers = 1,2,3
+  group.2.nodeIdOfMembers = 1,2,3
   ```
 
 - **Raft group observer 配置**：格式为 `group.<groupId>.nodeIdOfObservers = nodeId1,nodeId2,...`。observer 不会参与 leader 选举。
@@ -309,7 +335,7 @@ client.properties文件被benchmark使用，注意里面配置是的servers参�
 2. 修改每个config.properties文件中的nodeId。nodeId从1开始，不同node必须不一样。**注意服务器一旦启动，nodeId就不能再修改了（除非清空data目录系的数据）**。
 3. （可选）同一个机器上做测试的话，要修改每个config.properties文件中的端口。
 4. 修改servers.properties文件中的servers参数，3节点的话可能是`1,192.168.0.1:9331;2,192.168.0.2:9331;3,192.168.0.3:9331`或者`1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003`，根据你的ip和端口配置而定
-5. 修改servers.properties文件中的`group.1.nodeIdOfMembers`参数，3节点的话可能是`1,2,3`
+5. 在 servers.properties 中为每个组配置成员。例如，将 `group.1.nodeIdOfMembers` 和 `group.2.nodeIdOfMembers` 都设为 `1,2,3`。
 
 以上2、3每个node配置不一样，而4、5每个节点配置是一样的。
 

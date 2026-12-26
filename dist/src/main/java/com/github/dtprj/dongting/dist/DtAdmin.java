@@ -178,39 +178,22 @@ public class DtAdmin {
                 throw new RuntimeException("servers property is required");
             }
 
+            Set<Integer> groupIds = DistGroupConfig.parseGroupTypes(props).keySet();
             DistClient client = new DistClient();
             client.start();
             client.clientAddNode(servers);
 
-            // parse and add groups
-            Set<Integer> groupIds = new HashSet<>();
-            for (String key : props.stringPropertyNames()) {
-                if (key.startsWith(Bootstrap.GROUP_PREFIX + ".")) {
-                    String rest = key.substring(Bootstrap.GROUP_PREFIX.length() + 1);
-                    int dotIndex = rest.indexOf('.');
-                    if (dotIndex > 0) {
-                        String idStr = rest.substring(0, dotIndex);
-                        try {
-                            groupIds.add(Integer.parseInt(idStr));
-                        } catch (NumberFormatException e) {
-                            // ignore invalid group id
-                        }
-                    }
-                }
-            }
-
             for (int groupId : groupIds) {
-                String members = props.getProperty(Bootstrap.GROUP_PREFIX + "." + groupId + ".nodeIdOfMembers");
-                String observers = props.getProperty(Bootstrap.GROUP_PREFIX + "." + groupId + ".nodeIdOfObservers");
-                if (members != null && !members.trim().isEmpty()) {
-                    int[] memberIds = parseIntArray(members);
-                    int[] observerIds = observers != null && !observers.trim().isEmpty() ?
-                            parseIntArray(observers) : new int[0];
-                    int[] allIds = new int[memberIds.length + observerIds.length];
-                    System.arraycopy(memberIds, 0, allIds, 0, memberIds.length);
-                    System.arraycopy(observerIds, 0, allIds, memberIds.length, observerIds.length);
-                    client.getGroupInfoManager().addOrUpdateGroup(groupId, allIds);
+                String prefix = Bootstrap.GROUP_PREFIX + "." + groupId;
+                int[] ids = parseIntArray(props.getProperty(prefix + ".nodeIdOfMembers"));
+                String observers = props.getProperty(prefix + ".nodeIdOfObservers");
+                if (observers != null && !observers.isBlank()) {
+                    int[] observerIds = parseIntArray(observers);
+                    int memberCount = ids.length;
+                    ids = Arrays.copyOf(ids, memberCount + observerIds.length);
+                    System.arraycopy(observerIds, 0, ids, memberCount, observerIds.length);
                 }
+                client.getGroupInfoManager().addOrUpdateGroup(groupId, ids);
             }
 
             return client;
@@ -375,10 +358,16 @@ public class DtAdmin {
         int groupId = getRequiredIntParam("group-id");
         String members = getRequiredParam("members");
         String observers = getOptionalParam("observers", "");
+        String stateMachine;
+        try {
+            stateMachine = DistGroupConfig.parseType("--state-machine", getRequiredParam("state-machine")).name();
+        } catch (IllegalArgumentException e) {
+            throw new UsageEx(e.getMessage());
+        }
         DtTime timeout = getTimeoutParamOrDefault(client);
 
         System.out.println("Executing server-add-group with timeout " + timeout.getTimeout(TimeUnit.SECONDS) + " seconds...");
-        client.serverAddGroup(nodeId, groupId, members, observers, timeout).get();
+        client.serverAddGroup(nodeId, groupId, members, observers, stateMachine, timeout).get();
         System.out.println("Add group completed successfully");
         checkLocalConfigFileUpdated();
     }
@@ -701,6 +690,7 @@ public class DtAdmin {
                 System.out.println("Required Options:");
                 System.out.println("  --node-id <id>          Target node ID");
                 System.out.println("  --group-id <id>         Raft group ID");
+                System.out.println("  --state-machine <type>  State machine: dtkv or dtmq");
                 System.out.println("  --members <ids>         Member node IDs, comma-separated");
                 System.out.println();
                 System.out.println("Optional Options:");
@@ -711,8 +701,8 @@ public class DtAdmin {
                 System.out.println("  -s <file>               Path to servers.properties file (optional, use conf/server.properties by default)");
                 System.out.println();
                 System.out.println("Examples:");
-                System.out.println("  dongting-admin.sh add-group --node-id 1 --group-id 1 --members 1,2,3");
-                System.out.println("  dongting-admin.sh add-group --node-id 1 --group-id 1 --members 1,2,3 --observers 4,5");
+                System.out.println("  dongting-admin.sh add-group --node-id 1 --group-id 3 --state-machine dtkv --members 1,2,3");
+                System.out.println("  dongting-admin.sh add-group --node-id 1 --group-id 4 --state-machine dtmq --members 1,2,3 --observers 4,5");
                 break;
             case "remove-group":
                 System.out.println("Usage: dongting-admin.sh remove-group [options]");

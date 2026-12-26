@@ -116,9 +116,14 @@ public class AdminGroupAndNodeProcessor extends ReqProcessor<Object> {
     }
 
     private void addGroup(AdminAddGroupReq req, ReqContext reqContext) {
-        RaftGroupConfig c = factory.createConfig(req.groupId, req.nodeIdOfMembers, req.nodeIdOfObservers);
-        CompletableFuture<Void> f = server.addGroup(c);
-        processResult(f, reqContext);
+        RaftGroupConfig config;
+        try {
+            config = factory.createConfig(req.groupId, req.nodeIdOfMembers, req.nodeIdOfObservers, req.stateMachine);
+        } catch (IllegalArgumentException e) {
+            reqContext.writeRespInBizThreads(new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR, e.getMessage()));
+            return;
+        }
+        processResult(server.addGroup(config), reqContext);
     }
 
     private void removeGroup(Integer groupId, ReqContext reqContext) {

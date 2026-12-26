@@ -62,8 +62,12 @@ public abstract class DemoKvServerBase {
 
             // called when add group at runtime
             @Override
-            public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers) {
-                return raftConfig(nodeId, groupId, members, observers);
+            public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers,
+                                                String stateMachine) {
+                if (!"dtkv".equals(stateMachine)) {
+                    throw new IllegalArgumentException("This demo only supports dtkv");
+                }
+                return raftConfig(nodeId, groupId, nodeIdOfMembers, nodeIdOfObservers);
             }
         };
 

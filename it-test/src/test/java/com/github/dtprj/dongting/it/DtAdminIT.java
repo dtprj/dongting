@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -107,6 +108,7 @@ public class DtAdminIT {
         File dtAdminServersFile = new File(tempDir, "dt-admin-servers.properties");
         Properties props = new Properties();
         props.setProperty("servers", ItUtil.formatReplicateServers(ALL_NODE_IDS));
+        props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".stateMachine", "dtkv");
         props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfMembers", MEMBER_IDS_STR);
         props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfObservers", OBSERVER_IDS_STR);
         ConfigFileGenerator.writeConfigFile(props, dtAdminServersFile);
@@ -297,12 +299,22 @@ public class DtAdminIT {
                     tempDir, "add-group",
                     "--node-id", String.valueOf(i),
                     "--group-id", String.valueOf(NEW_GROUP_ID),
+                    "--state-machine", "dtmq",
                     "--members", membersStr);
             assertEquals(0, result.exitCode);
             assertTrue(result.stdoutLines.stream()
                     .anyMatch(line -> line.contains("Add group completed successfully")));
         }
         validator.waitForClusterConsistency(NEW_GROUP_ID, newGroupNodes, 10);
+        ProcessConfig config = processManager.getProcesses().stream().map(p -> p.config)
+                .filter(c -> c.nodeId == newGroupNodes[0]).findFirst().orElseThrow();
+        DtAdminProcessManager.executeAndVerify(tempDir, "sync-config", "--node-id", String.valueOf(config.nodeId));
+        Properties props = new Properties();
+        try (FileInputStream in = new FileInputStream(config.serversFile)) {
+            props.load(in);
+        }
+        assertEquals("dtkv", props.getProperty("group." + GROUP_ID + ".stateMachine"));
+        assertEquals("dtmq", props.getProperty("group." + NEW_GROUP_ID + ".stateMachine"));
         log.info("=== testAddGroup passed ===");
 
         log.info("=== Running testRemoveGroup ===");
@@ -369,7 +381,7 @@ public class DtAdminIT {
         futures.clear();
         for (int nodeId : nodeIdToRemove) {
             CompletableFuture<Void> f = validator.getAdminClient().serverAddGroup(nodeId, GROUP_ID,
-                    newMembersStr, "", new DtTime(3, TimeUnit.SECONDS));
+                    newMembersStr, "", "dtkv", new DtTime(3, TimeUnit.SECONDS));
             futures.add(f);
         }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).get(3, TimeUnit.SECONDS);

@@ -247,7 +247,8 @@ public class ServerTestBase {
             }
 
             @Override
-            public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers) {
+            public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers,
+                                                String stateMachine) {
                 return config(nodeId, groupId, nodeIdOfMembers, nodeIdOfObservers);
             }
         };

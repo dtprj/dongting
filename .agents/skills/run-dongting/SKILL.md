@@ -14,21 +14,21 @@ After executing `mvn clean package -DskipUTs`, the target directory under the pr
 
 # bin
 
-- start-dongting.sh: Starts the dongting (DtKV) server; after execution, the Java process runs in the background. Entry point is the Bootstrap class.
-- stop-dongting.sh: Stops the dongting (DtKV) server; after execution, the process exits
+- start-dongting.sh: Starts the dongting server; after execution, the Java process runs in the background. Entry point is the Bootstrap class.
+- stop-dongting.sh: Stops the dongting server; after execution, the process exits
 - benchmark.sh: Runs the benchmark; after execution, the process exits. Running without parameters prints usage. Entry point is the DtBenchmark class.
 - dongting-admin.sh: Runs the O&M tool; after execution, the process exits. Running without parameters prints usage. Entry point is the DtAdmin class.
 
-After build completes, if start-dongting.sh is run without any modifications, it will start a single-node cluster by default, listening on port 9331 (replicatePort) and 9332 (servicePort), with nodeId 1, containing a DtKV server with groupId 1.
+By default, start-dongting.sh starts node 1 on ports 9331 (replicatePort) and 9332 (servicePort), with DtKV in group 1 and DtMQ in group 2. Run the KV benchmark against group 1.
 
 All scripts except stop-dongting start a Java process. The JDK can be specified by setting JAVA_HOME environment variable.
 
 # conf
 
-- config.properties: Configuration file for dongting (DtKV) server, specifying nodeId, replicatePort, servicePort, dataDir, etc.
+- config.properties: Configuration file for dongting server, specifying nodeId, replicatePort, servicePort, dataDir, etc.
 - client.properties: Configuration file for benchmark, specifying servers list; benchmark needs to connect to servicePort
-- servers.properties: Configuration file for dongting (DtKV) server, also read by dongting-admin, specifying servers list (replicatePort), and defining groups and their configurations
-- logback-server.xml: Log configuration for dongting (DtKV) server
+- servers.properties: Server list (replicatePort) and group definitions, also read by dongting-admin.
+- logback-server.xml: Log configuration for dongting server
 - logback-admin.xml: Log configuration for dongting-admin
 - logback-benchmark.xml: Log configuration for benchmark
 

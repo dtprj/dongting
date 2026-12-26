@@ -30,19 +30,22 @@ public class AdminAddGroupReq implements PbCallback<AdminAddGroupReq>, SimpleEnc
     public int groupId;
     public String nodeIdOfMembers;
     public String nodeIdOfObservers;
+    public String stateMachine;
 
     @Override
     public void encode(ByteBuffer buf) {
         PbUtil.writeInt32Field(buf, 1, groupId);
         PbUtil.writeAsciiField(buf, 2, nodeIdOfMembers);
         PbUtil.writeAsciiField(buf, 3, nodeIdOfObservers);
+        PbUtil.writeAsciiField(buf, 4, stateMachine);
     }
 
     @Override
     public int actualSize() {
         return PbUtil.sizeOfInt32Field(1, groupId) +
                 PbUtil.sizeOfAscii(2, nodeIdOfMembers) +
-                PbUtil.sizeOfAscii(3, nodeIdOfObservers);
+                PbUtil.sizeOfAscii(3, nodeIdOfObservers) +
+                PbUtil.sizeOfAscii(4, stateMachine);
     }
 
     @Override
@@ -63,6 +66,8 @@ public class AdminAddGroupReq implements PbCallback<AdminAddGroupReq>, SimpleEnc
             nodeIdOfMembers = ParseUtil.parseUTF8(context, buf, fieldLen, currentPos);
         } else if (index == 3) {
             nodeIdOfObservers = ParseUtil.parseUTF8(context, buf, fieldLen, currentPos);
+        } else if (index == 4) {
+            stateMachine = ParseUtil.parseUTF8(context, buf, fieldLen, currentPos);
         }
     }
 }

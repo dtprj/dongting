@@ -144,13 +144,16 @@ public class AdminRaftClient extends RaftClient {
     }
 
     /**
-     * Add and start a new raft group on the specified node, the future completes after the group initialized.
+     * Add and start a new raft group on the specified node. Check group readiness before sending requests.
+     * @param stateMachine state machine name understood by the server factory (dtkv or dtmq for dongting-dist)
      */
-    public CompletableFuture<Void> serverAddGroup(int nodeId, int groupId, String members, String observers, DtTime timeout) {
+    public CompletableFuture<Void> serverAddGroup(int nodeId, int groupId, String members, String observers,
+                                                  String stateMachine, DtTime timeout) {
         AdminAddGroupReq req = new AdminAddGroupReq();
         req.groupId = groupId;
         req.nodeIdOfMembers = members;
         req.nodeIdOfObservers = observers;
+        req.stateMachine = stateMachine;
         SimpleWritePacket p = new SimpleWritePacket(Commands.RAFT_ADMIN_ADD_GROUP, req);
         return sendByNodeId(nodeId, timeout, p);
     }

@@ -47,7 +47,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -113,23 +112,29 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         }
     }
 
+    private static final class GroupInfo {
+        final DistGroupConfig.Type stateMachine;
+        final MembersInfo members;
+
+        GroupInfo(RaftGroupImpl group) {
+            stateMachine = ((DistGroupConfig) group.groupComponents.groupConfig).stateMachine;
+            members = group.groupComponents.raftStatus.membersInfo;
+        }
+    }
+
     private void doSyncConfig() throws Exception {
         boolean locked = lock.tryLock(5000, TimeUnit.MILLISECONDS);
         if (locked) {
             try {
                 List<RaftNode> allNodes;
-                Map<Integer, MembersInfo> groupInfoMap;
+                Map<Integer, GroupInfo> groupInfoMap = new TreeMap<>();
                 NodeManager nm = server.getNodeManager();
                 nm.getLock().lock();
                 try {
                     allNodes = nm.getAllNodes();
-                    groupInfoMap = server.getRaftGroups().values().stream()
-                            .collect(Collectors.toMap(
-                                    RaftGroupImpl::getGroupId,
-                                    rg -> rg.groupComponents.raftStatus.membersInfo,
-                                    (a, b) -> a,
-                                    TreeMap::new
-                            ));
+                    for (RaftGroupImpl group : server.getRaftGroups().values()) {
+                        groupInfoMap.put(group.getGroupId(), new GroupInfo(group));
+                    }
                 } finally {
                     nm.getLock().unlock();
                 }
@@ -143,72 +148,29 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         }
     }
 
-    private void doSyncConfig(List<RaftNode> nodes, Map<Integer, MembersInfo> groupInfoMap) throws IOException {
+    private void doSyncConfig(List<RaftNode> nodes, Map<Integer, GroupInfo> groupInfoMap) throws IOException {
         // read old config to preserve other settings
         Properties oldProps = new Properties();
         try (FileInputStream fis = new FileInputStream(serversFile)) {
             oldProps.load(fis);
         }
 
-        // track processed groups
-        Set<Integer> processedGroupIds = new HashSet<>();
-
-        // generate config content
         StringBuilder sb = new StringBuilder();
         sb.append("servers = ").append(RaftNode.formatServers(nodes)).append("\n");
-        sb.append("\n");
-
-        // iterate over all old properties
-        for (String key : oldProps.stringPropertyNames()) {
-            String value = oldProps.getProperty(key);
-
-            if ("servers".equals(key)) {
-                continue; // already written
-            }
-
-            if (key.startsWith(Bootstrap.GROUP_PREFIX + ".")) {
-                String rest = key.substring(Bootstrap.GROUP_PREFIX.length() + 1);
-                int dotIndex = rest.indexOf('.');
-                if (dotIndex > 0) {
-                    String groupIdStr = rest.substring(0, dotIndex);
-                    try {
-                        int groupId = Integer.parseInt(groupIdStr);
-                        MembersInfo info = groupInfoMap.get(groupId);
-                        if (info == null) {
-                            // deleted group, skip
-                            continue;
-                        }
-                        String suffix = rest.substring(dotIndex + 1);
-                        // check if this is nodeIdOfMembers or nodeIdOfObservers
-                        if ("nodeIdOfMembers".equals(suffix) || "nodeIdOfObservers".equals(suffix)) {
-                            if (processedGroupIds.add(groupId)) {
-                                // write new nodeIdOfMembers and nodeIdOfObservers
-                                writeMembersInfo(sb, groupId, info);
-                            }
-                        } else {
-                            // preserve other group settings
-                            sb.append(key).append(" = ").append(value).append("\n");
-                        }
-                    } catch (NumberFormatException e) {
-                        // invalid group id, preserve as is
-                        sb.append(key).append(" = ").append(value).append("\n");
-                    }
-                } else {
-                    // invalid group key, preserve as is
-                    sb.append(key).append(" = ").append(value).append("\n");
-                }
-            } else {
-                // preserve non-group settings
-                sb.append(key).append(" = ").append(value).append("\n");
-            }
+        for (Map.Entry<Integer, GroupInfo> entry : groupInfoMap.entrySet()) {
+            String prefix = Bootstrap.GROUP_PREFIX + "." + entry.getKey();
+            GroupInfo group = entry.getValue();
+            sb.append('\n');
+            sb.append(prefix).append(".stateMachine = ").append(group.stateMachine).append('\n');
+            sb.append(prefix).append(".nodeIdOfMembers = ")
+                    .append(formatNodeIds(group.members.nodeIdOfMembers)).append('\n');
+            sb.append(prefix).append(".nodeIdOfObservers = ")
+                    .append(formatNodeIds(group.members.nodeIdOfObservers)).append('\n');
         }
 
-        // write newly added groups
-        for (Map.Entry<Integer, MembersInfo> entry : groupInfoMap.entrySet()) {
-            int groupId = entry.getKey();
-            if (processedGroupIds.add(groupId)) {
-                MembersInfo info = entry.getValue();
-                writeMembersInfo(sb, groupId, info);
+        for (String key : oldProps.stringPropertyNames()) {
+            if (keepProperty(key, groupInfoMap)) {
+                sb.append(key).append(" = ").append(oldProps.getProperty(key)).append('\n');
             }
         }
 
@@ -231,13 +193,23 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         StatusFile.forceDir(serversFile);
     }
 
-    private void writeMembersInfo(StringBuilder sb, int groupId, MembersInfo info) {
-        sb.append(Bootstrap.GROUP_PREFIX).append(".").append(groupId).append(".nodeIdOfMembers = ");
-        sb.append(formatNodeIds(info.nodeIdOfMembers));
-        sb.append("\n");
-        sb.append(Bootstrap.GROUP_PREFIX).append(".").append(groupId).append(".nodeIdOfObservers = ");
-        sb.append(formatNodeIds(info.nodeIdOfObservers));
-        sb.append("\n");
+    private boolean keepProperty(String key, Map<Integer, GroupInfo> groupInfoMap) {
+        if (!key.startsWith(Bootstrap.GROUP_PREFIX + ".")) {
+            return !"servers".equals(key);
+        }
+        int start = Bootstrap.GROUP_PREFIX.length() + 1;
+        int end = key.indexOf('.', start);
+        if (end <= start) {
+            return true;
+        }
+        try {
+            int groupId = Integer.parseInt(key, start, end, 10);
+            String suffix = key.substring(end + 1);
+            return groupInfoMap.containsKey(groupId) && !"stateMachine".equals(suffix)
+                    && !"nodeIdOfMembers".equals(suffix) && !"nodeIdOfObservers".equals(suffix);
+        } catch (NumberFormatException e) {
+            return true;
+        }
     }
 
     private String formatNodeIds(Set<Integer> nodeIds) {

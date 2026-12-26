@@ -34,11 +34,11 @@ public class AddGroup103Demo implements GroupId {
 
         DtTime timeout = new DtTime(5, TimeUnit.SECONDS);
         CompletableFuture<Void> f1 = adminClient.serverAddGroup(
-                1, GROUP_ID_103, "1,2,3", "", timeout);
+                1, GROUP_ID_103, "1,2,3", "", "dtkv", timeout);
         CompletableFuture<Void> f2 = adminClient.serverAddGroup(
-                2, GROUP_ID_103, "1,2,3", "", timeout);
+                2, GROUP_ID_103, "1,2,3", "", "dtkv", timeout);
         CompletableFuture<Void> f3 = adminClient.serverAddGroup(
-                3, GROUP_ID_103, "1,2,3", "", timeout);
+                3, GROUP_ID_103, "1,2,3", "", "dtkv", timeout);
         f1.get();
         f2.get();
         f3.get();

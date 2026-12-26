@@ -93,7 +93,8 @@ public abstract class DefaultRaftFactory implements RaftFactory {
     }
 
     @Override
-    public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers) {
+    public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers,
+                                        String stateMachine) {
         throw new UnsupportedOperationException();
     }
 }

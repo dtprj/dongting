@@ -40,7 +40,7 @@ Features are as follows:
   * Natively supports tree-like directories, the complexity of many operations is O(1), such as watching directories, very efficient.
   * Supports temporary directories, which will be automatically deleted as a whole after TTL expires. The deletion operation is atomic.
   * Does not support transactions, but provides CAS and very easy-to-use distributed locks.
-* **(Developing) MQ (message queues)**: Use RAFT log as message queue log.
+* **Message queue DtMQ**: Stores messages in the Raft log and supports pulling them by queue ID and sequence number.
 
 # 10X Throughput
 Dongting is developed using performance-oriented programming.
@@ -119,7 +119,7 @@ In the bin directory, run the following command to start the server:
 ```
 The server will start and listen on port 9331(servers internal communication, e.g., raft replication)
 and 9332(service port).
-By default, a DtKV instance with groupId 1 will be started.
+The default configuration starts two Raft groups in the same process: DtKV (group 1) and DtMQ (group 2).
 
 Run the following command to stop the server:
 ```sh
@@ -203,7 +203,7 @@ Each standalone client starts and stops its own `RaftClient`.
 
 The following is a simple example of initializing the `DtKV` client:
 ```java
-// dongting supports multi-raft, so we need to specify the group id, default group id is 1
+// The default configuration runs DtKV in group 1.
 int groupId = 1;
 KvClient kvClient = new KvClient();
 kvClient.start();
@@ -231,6 +231,24 @@ kvClient.get(groupId, "key1".getBytes(), (node, ex) -> {
 ```
 
 For detailed usage of the `KvClient` class, please refer to Javadocs.
+
+### Send and pull messages with DtMQ
+
+On the default single-node server, use group 2. Queue IDs are positive, and sequence numbers start at 0 in each queue.
+
+```java
+MqClient mq = new MqClient();
+mq.start();
+try {
+    mq.getRaftClient().clientAddNode("1,127.0.0.1:9332");
+    mq.getRaftClient().getGroupInfoManager().addOrUpdateGroup(2, new int[]{1});
+    mq.send(2, new DtMsg(1, null, new byte[]{1, 2, 3}));
+    MqPullResp batch = mq.pull(2, 1, 0, 10, 65536, 0);
+    long nextSeq = batch.fromSeq + batch.count;
+} finally {
+    mq.stop(new DtTime(5, TimeUnit.SECONDS));
+}
+```
 
 ## Client examples
 
@@ -285,9 +303,17 @@ This file configures cluster topology and Raft group:
   servers = 1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003
   ```
 
+- **State machine (required)**: Set `group.<groupId>.stateMachine` to `dtkv` or `dtmq` on every node hosting the group. Use the same type on all replicas. Do not change the type of a group with existing data. Settings from `KvServerConfig` or `MqServerConfig` use the same group prefix.
+  ```properties
+  group.1.stateMachine = dtkv
+  group.2.stateMachine = dtmq
+  group.2.logRetentionMinutes = 2880
+  ```
+
 - **Raft group member configuration**: Format is `group.<groupId>.nodeIdOfMembers = nodeId1,nodeId2,...`. Node IDs must be defined in the `servers` property.
   ```properties
   group.1.nodeIdOfMembers = 1,2,3
+  group.2.nodeIdOfMembers = 1,2,3
   ```
 
 - **Raft group observer configuration**: Format is `group.<groupId>.nodeIdOfObservers = nodeId1,nodeId2,...`. Observers will not participate in leader election.
@@ -312,7 +338,7 @@ If you need to start a multi-node cluster, taking a 3-node cluster as an example
 2. Modify the nodeId in each config.properties file. Node ID starts from 1, and different nodes must be different. **Note that once the server is started, the nodeId cannot be modified (unless you clear the data in the data directory)**.
 3. (Optional) If testing on the same machine, modify the ports in each config.properties file.
 4. Modify the servers parameter in the servers.properties file. For 3 nodes, it might be `1,192.168.0.1:9331;2,192.168.0.2:9331;3,192.168.0.3:9331` or `1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003`, depending on your IP and port configuration.
-5. Modify the `group.1.nodeIdOfMembers` parameter in the servers.properties file. For 3 nodes, it might be `1,2,3`.
+5. Set `nodeIdOfMembers` for each group in servers.properties. For example, set both `group.1.nodeIdOfMembers` and `group.2.nodeIdOfMembers` to `1,2,3`.
 
 The above 2 and 3 are different for each node, while 4 and 5 are the same for all nodes.
 

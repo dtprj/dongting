@@ -56,8 +56,8 @@ public class MultiRaftTest extends ServerTestBase {
             adminClient.clientAddNode(servers);
 
             DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
-            CompletableFuture<Void> f1 = adminClient.serverAddGroup(1, groupId2, members, "", timeout);
-            CompletableFuture<Void> f2 = adminClient.serverAddGroup(2, groupId2, members, "", timeout);
+            CompletableFuture<Void> f1 = adminClient.serverAddGroup(1, groupId2, members, "", "dtkv", timeout);
+            CompletableFuture<Void> f2 = adminClient.serverAddGroup(2, groupId2, members, "", "dtkv", timeout);
             f1.get(5, TimeUnit.SECONDS);
             f2.get(5, TimeUnit.SECONDS);
 

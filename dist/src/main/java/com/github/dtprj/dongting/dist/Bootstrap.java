@@ -17,9 +17,8 @@ package com.github.dtprj.dongting.dist;
 
 import com.github.dtprj.dongting.buf.DefaultPoolFactory;
 import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.dtkv.server.DtKV;
-import com.github.dtprj.dongting.dtkv.server.KvServerConfig;
 import com.github.dtprj.dongting.dtkv.server.KvServerUtil;
+import com.github.dtprj.dongting.dtmq.server.MqServerUtil;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.NioServerConfig;
@@ -36,8 +35,8 @@ import com.github.dtprj.dongting.raft.sm.StateMachine;
 import java.io.File;
 import java.io.FileInputStream;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
@@ -122,21 +121,20 @@ public class Bootstrap {
                 serverConfig.servicePort = DEFAULT_SERVICE_PORT;
             }
 
-            boolean logDataDir = false;
-            this.groupConfigs = new ArrayList<>();
-            for (int groupId : parseGroupIds(serversProps)) {
-                String nodeIdOfMembers = serversProps.getProperty(GROUP_PREFIX + "." + groupId + ".nodeIdOfMembers");
-                String nodeIdOfObservers = serversProps.getProperty(GROUP_PREFIX + "." + groupId + ".nodeIdOfObservers");
-                RaftGroupConfig groupConfig = RaftGroupConfig.newInstance(groupId, nodeIdOfMembers, nodeIdOfObservers);
-                PropsUtil.setFieldsFromProps(groupConfig, configProps, "");
-                PropsUtil.setFieldsFromProps(groupConfig, serversProps, GROUP_PREFIX + "." + groupId);
-                groupConfigs.add(groupConfig);
-                if (!logDataDir) {
+            Map<Integer, DistGroupConfig.Type> groups = DistGroupConfig.parseGroupTypes(serversProps);
+            this.groupConfigs = new ArrayList<>(groups.size());
+            for (Map.Entry<Integer, DistGroupConfig.Type> entry : groups.entrySet()) {
+                int groupId = entry.getKey();
+                String prefix = GROUP_PREFIX + "." + groupId;
+                DistGroupConfig groupConfig = new DistGroupConfig(groupId,
+                        serversProps.getProperty(prefix + ".nodeIdOfMembers"),
+                        serversProps.getProperty(prefix + ".nodeIdOfObservers"),
+                        entry.getValue(), configProps, serversProps);
+                if (groupConfigs.isEmpty()) {
                     System.out.println("DATA_DIR=" + groupConfig.dataDir);
-                    logDataDir = true;
                 }
-                groupConfig.dataDir = groupConfig.dataDir + "/" + groupId;
-                String s = ensureDir(groupConfig.dataDir);
+                groupConfigs.add(groupConfig);
+                String s = prepareDataDir(groupConfig);
                 if (s != null) {
                     System.err.println(s);
                     updateExitCode(ERR_BAD_DATA_DIR);
@@ -149,6 +147,10 @@ public class Bootstrap {
                 return;
             }
 
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            updateExitCode(ERR_BAD_CONFIG);
+            return;
         } catch (Throwable e) {
             System.err.println("Failed to start server: " + e);
             //noinspection CallToPrintStackTrace
@@ -162,7 +164,7 @@ public class Bootstrap {
 
     private void startRaftServer() {
         try {
-            this.raftServer = new RaftServer(serverConfig, groupConfigs, createRaftFactory()){
+            this.raftServer = new RaftServer(serverConfig, groupConfigs, createRaftFactory()) {
                 @Override
                 protected void customReplicateNioServer(NioServerConfig c) {
                     Bootstrap.this.customReplicateNioServer(c);
@@ -176,6 +178,7 @@ public class Bootstrap {
             DefaultKvPerf kvPerf = new DefaultKvPerf();
             kvPerf.start(); // no shutdown is ok, the lifecycle of DefaultKvPerf is the same as the server process
             KvServerUtil.initKvServer(raftServer, kvPerf);
+            MqServerUtil.initMqServer(raftServer);
             SyncConfigProcessor p = new SyncConfigProcessor(raftServer, serversFile);
             raftServer.getNioServer().register(Commands.RAFT_ADMIN_SYNC_CONFIG, p,
                     raftServer.getSharedIoExecutor());
@@ -201,19 +204,15 @@ public class Bootstrap {
         return new DefaultRaftFactory(DefaultPoolFactory.INSTANCE) {
             @Override
             public StateMachine createStateMachine(RaftGroupConfigEx groupConfig) {
-                KvServerConfig kvConfig = new KvServerConfig();
-                PropsUtil.setFieldsFromProps(kvConfig, serversProps, GROUP_PREFIX + "." + groupConfig.groupId);
-                return new DtKV(groupConfig, kvConfig);
+                return ((DistGroupConfig) groupConfig).createStateMachine(serversProps);
             }
 
-            // this method called when add group at runtime
             @Override
-            public RaftGroupConfig createConfig(int groupId, String nodeIdOfMembers, String nodeIdOfObservers) {
-                RaftGroupConfig groupConfig = RaftGroupConfig.newInstance(groupId, nodeIdOfMembers, nodeIdOfObservers);
-                PropsUtil.setFieldsFromProps(groupConfig, configProps, "");
-                PropsUtil.setFieldsFromProps(groupConfig, serversProps, GROUP_PREFIX + "." + groupId);
-                groupConfig.dataDir = groupConfig.dataDir + "/" + groupId;
-                String s = ensureDir(groupConfig.dataDir);
+            public RaftGroupConfig createConfig(int groupId, String members, String observers, String stateMachine) {
+                String key = GROUP_PREFIX + "." + groupId + ".stateMachine";
+                DistGroupConfig groupConfig = new DistGroupConfig(groupId, members, observers,
+                        DistGroupConfig.parseType(key, stateMachine), configProps, serversProps);
+                String s = prepareDataDir(groupConfig);
                 if (s != null) {
                     throw new RaftException(s);
                 }
@@ -248,7 +247,9 @@ public class Bootstrap {
         }
     }
 
-    private String ensureDir(String dir) {
+    private String prepareDataDir(RaftGroupConfig groupConfig) {
+        groupConfig.dataDir += "/" + groupConfig.groupId;
+        String dir = groupConfig.dataDir;
         try {
             File dirFile = new File(dir);
             if (!dirFile.exists()) {
@@ -273,36 +274,6 @@ public class Bootstrap {
         } catch (Exception e) {
             return "Error: dir" + dir + " check fail : " + e;
         }
-    }
-
-    private int[] parseGroupIds(Properties props) {
-        HashSet<Integer> groupIds = new HashSet<>();
-        for (String key : props.stringPropertyNames()) {
-            if (key.startsWith(GROUP_PREFIX + ".")) {
-                String rest = key.substring(GROUP_PREFIX.length() + 1);
-                int dotIndex = rest.indexOf('.');
-                if (dotIndex <= 0) {
-                    updateExitCode(ERR_BAD_CONFIG);
-                    throw new IllegalArgumentException("Invalid group config key: " + key);
-                }
-                String idStr = rest.substring(0, dotIndex);
-                try {
-                    groupIds.add(Integer.parseInt(idStr));
-                } catch (NumberFormatException e) {
-                    updateExitCode(ERR_BAD_CONFIG);
-                    throw new IllegalArgumentException("Invalid group id in key: " + key
-                            + ", group id must be a number", e);
-                }
-            }
-        }
-        for (int groupId : groupIds) {
-            String nodeIdOfMembers = props.getProperty(GROUP_PREFIX + "." + groupId + ".nodeIdOfMembers");
-            if (nodeIdOfMembers == null || nodeIdOfMembers.isEmpty()) {
-                updateExitCode(ERR_BAD_CONFIG);
-                throw new IllegalArgumentException("Missing nodeIdOfMembers for group " + groupId);
-            }
-        }
-        return groupIds.stream().sorted().mapToInt(Integer::intValue).toArray();
     }
 
     public void shutdown(DtTime timeout) {

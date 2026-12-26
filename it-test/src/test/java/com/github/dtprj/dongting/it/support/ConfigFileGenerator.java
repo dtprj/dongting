@@ -165,6 +165,7 @@ public class ConfigFileGenerator {
             serversProps.setProperty("servers", serversStr);
             RaftGroupConfigEx protoType = new RaftGroupConfigEx(1, "", "");
             for (GroupDefinition group : groups) {
+                serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".stateMachine", "dtkv");
                 serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".nodeIdOfMembers", group.nodeIdOfMembers);
                 serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".nodeIdOfObservers", group.nodeIdOfObservers);
                 if (fullSize) {
