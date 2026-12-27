@@ -39,10 +39,7 @@ class WorkerStatus {
     int retryConnect;
     int packetsToWrite;
 
-    private boolean iteratingPendingQueue;
     private final LongObjMap<PacketInfoReq> pendingRequests = new LongObjMap<>();
-
-    private final ArrayList<PacketInfoReq> tempSortList = new ArrayList<>();
 
     private static final int BUCKET_SHIFT = 25; // about 33.55ms
     private final LongObjMap<TimeoutBucket> timeoutBuckets = new LongObjMap<>();
@@ -244,28 +241,20 @@ class WorkerStatus {
     }
 
     public void cleanAllPendingReq() {
-        if (iteratingPendingQueue) {
-            throw new IllegalStateException("iteratingPendingQueue");
+        int size = pendingRequests.size();
+        if (size == 0) {
+            return;
         }
-        iteratingPendingQueue = true;
-        ArrayList<PacketInfoReq> list = this.tempSortList;
-        try {
-            pendingRequests.forEach((key, pi) -> {
-                unlinkPendingReq(pi);
-                list.add(pi);
-                return false;
-            });
-            if (list.isEmpty()) {
-                return;
-            }
-            list.sort(this::compare);
-            NetException e = new NetException("NioWorker closed");
-            for (PacketInfoReq pi : list) {
-                pi.callFail(e);
-            }
-        } finally {
-            iteratingPendingQueue = false;
-            list.clear();
+        ArrayList<PacketInfoReq> list = new ArrayList<>(size);
+        pendingRequests.forEach((key, pi) -> {
+            unlinkPendingReq(pi);
+            list.add(pi);
+            return false;
+        });
+        list.sort(this::compare);
+        NetException e = new NetException("NioWorker closed");
+        for (PacketInfoReq pi : list) {
+            pi.callFail(e);
         }
     }
 
@@ -292,40 +281,15 @@ class WorkerStatus {
     }
 
     void cleanPendingReqByTimeout(long now) {
-        if (iteratingPendingQueue) {
-            throw new IllegalStateException("iteratingPendingQueue");
-        }
         long t = nextTimeoutNanos;
         nextTimeoutNanos = nextBucketNanos(now);
-        if (pendingRequests.size() == 0) {
-            return;
-        }
-        iteratingPendingQueue = true;
-        ArrayList<PacketInfoReq> list = this.tempSortList;
-        try {
-            int bucketCount = 0;
-            for (; now - t >= 0 && pendingRequests.size() > 0; t += 1L << BUCKET_SHIFT) {
-                // t is the exclusive end of the expired bucket.
-                TimeoutBucket bucket = timeoutBuckets.get((t - 1) >>> BUCKET_SHIFT);
-                if (bucket == null || bucket.head == null) {
-                    continue;
-                }
-                bucketCount++;
-                do {
-                    PacketInfoReq pi = bucket.head;
-                    removePendingReq(pi.dtc.channelIndexInWorker, pi.packet.seq);
-                    list.add(pi);
-                } while (bucket.head != null);
-            }
-            if (list.isEmpty()) {
-                return;
-            }
-            // Each bucket is already in add order.
-            if (bucketCount > 1) {
-                list.sort(this::compare);
-            }
-            for (PacketInfoReq pi : list) {
+        for (; now - t >= 0 && pendingRequests.size() > 0; t += 1L << BUCKET_SHIFT) {
+            // t is the exclusive end of the expired bucket.
+            TimeoutBucket bucket = timeoutBuckets.get((t - 1) >>> BUCKET_SHIFT);
+            while (bucket != null && bucket.head != null) {
+                PacketInfoReq pi = bucket.head;
                 WritePacket p = pi.packet;
+                removePendingReq(pi.dtc.channelIndexInWorker, p.seq);
                 long timeout = pi.timeout.getTimeout(TimeUnit.MILLISECONDS);
                 if (log.isDebugEnabled()) {
                     log.debug("drop timeout request: {}ms, cmd={}, seq={}, {}", timeout, p.command,
@@ -335,9 +299,6 @@ class WorkerStatus {
                         + ", remote=" + pi.dtc.getRemoteAddr();
                 pi.callFail(new NetTimeoutException(msg));
             }
-        } finally {
-            iteratingPendingQueue = false;
-            list.clear();
         }
     }
 

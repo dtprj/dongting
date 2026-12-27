@@ -224,23 +224,25 @@ public class TimeoutTest {
             List<Integer> order = new ArrayList<>();
             addPending(dtc, 1, 60, order);
             addPending(dtc, 2, 20, order);
-            addPending(dtc, 3, 10, order);
+            addPending(dtc, 3, 20, order);
             addPending(dtc, 4, 75, order);
             addPending(dtc, 5, 120, order);
             assertEquals(1, ws.nextTimeoutNanos - ts.nanoTime);
 
-            ts.nanoTime += TimeUnit.MILLISECONDS.toNanos(80);
+            ts.nanoTime += TimeUnit.MILLISECONDS.toNanos(20);
+            addPending(dtc, 6, 20, order); // same timeout as 2 and 3, but in the next bucket
+            ts.nanoTime += TimeUnit.MILLISECONDS.toNanos(60);
             ws.cleanPendingReqByTimeout(ts.nanoTime);
             assertEquals(2, ws.pendingReqSize()); // seq 4 is past its deadline but its bucket is still open
             assertNotNull(ws.removePendingReq(0, 5));
 
-            addPending(dtc, 6, -40, order); // deadline in a bucket already cleaned
+            addPending(dtc, 7, -40, order); // deadline in a bucket already cleaned
             ts.nanoTime = ws.nextTimeoutNanos;
             ws.cleanPendingReqByTimeout(ts.nanoTime);
             assertEquals(0, ws.pendingReqSize());
 
             dtc.subQueue.cleanChannelQueue(null); // release callbacks deferred by the unwritten requests
-            assertEquals(List.of(1, 2, 3, 4, 6), order);
+            assertEquals(List.of(2, 3, 1, 6, 4, 7), order);
         }
     }
 
