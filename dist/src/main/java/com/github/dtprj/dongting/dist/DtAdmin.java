@@ -42,6 +42,7 @@ public class DtAdmin {
     private static final int ERR_COMMAND_SYS_ERROR = 105;
 
     private String serversFile;
+    private Properties serversProps;
     private long serversFileLastModified;
     private String subCommand;
     private final Map<String, String> params = new HashMap<>();
@@ -58,14 +59,14 @@ public class DtAdmin {
     private void run(String[] args) {
         try {
             parseArgs(args);
-            Properties props = loadProperties(serversFile);
+            this.serversProps = loadProperties(serversFile);
             this.serversFileLastModified = new File(serversFile).lastModified();
             // check if user requested help for this subcommand
             if ("true".equals(params.get("help"))) {
                 printSubcommandUsage(subCommand);
                 return;
             }
-            DistClient client = initClient(props);
+            DistClient client = initClient();
             try {
                 executeCommand(client);
             } finally {
@@ -171,36 +172,34 @@ public class DtAdmin {
         }
     }
 
-    private DistClient initClient(Properties props) {
+    private DistClient initClient() {
         try {
-            String servers = props.getProperty("servers");
+            String servers = serversProps.getProperty("servers");
             if (servers == null || servers.trim().isEmpty()) {
                 throw new RuntimeException("servers property is required");
             }
 
-            Set<Integer> groupIds = DistGroupConfig.parseGroupTypes(props).keySet();
             DistClient client = new DistClient();
             client.start();
             client.clientAddNode(servers);
-
-            for (int groupId : groupIds) {
-                String prefix = Bootstrap.GROUP_PREFIX + "." + groupId;
-                int[] ids = parseIntArray(props.getProperty(prefix + ".nodeIdOfMembers"));
-                String observers = props.getProperty(prefix + ".nodeIdOfObservers");
-                if (observers != null && !observers.isBlank()) {
-                    int[] observerIds = parseIntArray(observers);
-                    int memberCount = ids.length;
-                    ids = Arrays.copyOf(ids, memberCount + observerIds.length);
-                    System.arraycopy(observerIds, 0, ids, memberCount, observerIds.length);
-                }
-                client.getGroupInfoManager().addOrUpdateGroup(groupId, ids);
-            }
-
             return client;
         } catch (Exception e) {
             updateExitCode(ERR_CLIENT_INIT_FAIL);
             throw new RuntimeException("Failed to initialize DistClient", e);
         }
+    }
+
+    private int initGroup(DistClient client) {
+        int groupId = getRequiredIntParam("group-id");
+        String prefix = Bootstrap.GROUP_PREFIX + "." + groupId;
+        String members = serversProps.getProperty(prefix + ".nodeIdOfMembers");
+        if (members == null || members.isBlank()) {
+            throw new UsageEx("Missing " + prefix + ".nodeIdOfMembers in " + serversFile);
+        }
+        String observers = serversProps.getProperty(prefix + ".nodeIdOfObservers");
+        String ids = observers == null || observers.isBlank() ? members : members + "," + observers;
+        client.getGroupInfoManager().addOrUpdateGroup(groupId, parseIntArray(ids));
+        return groupId;
     }
 
     private void executeCommand(DistClient client) throws Exception {
@@ -263,7 +262,7 @@ public class DtAdmin {
     }
 
     private void executePrepareConfigChange(DistClient client) throws Exception {
-        int groupId = getRequiredIntParam("group-id");
+        int groupId = initGroup(client);
         Set<Integer> oldMembers = getRequiredIntSetParam("old-members");
         Set<Integer> oldObservers = getOptionalIntSetParam("old-observers");
         Set<Integer> newMembers = getRequiredIntSetParam("new-members");
@@ -277,7 +276,7 @@ public class DtAdmin {
     }
 
     private void executeCommitChange(DistClient client) throws Exception {
-        int groupId = getRequiredIntParam("group-id");
+        int groupId = initGroup(client);
         long prepareIndex = getRequiredLongParam("prepare-index");
         DtTime timeout = getTimeoutParam(15);
 
@@ -307,7 +306,7 @@ public class DtAdmin {
     }
 
     private void executeAbortChange(DistClient client) throws Exception {
-        int groupId = getRequiredIntParam("group-id");
+        int groupId = initGroup(client);
         DtTime timeout = getTimeoutParam(15);
 
         System.out.println("Executing abort-change with timeout " + timeout.getTimeout(TimeUnit.SECONDS) + " seconds...");

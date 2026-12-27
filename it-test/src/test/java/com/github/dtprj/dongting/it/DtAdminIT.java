@@ -108,9 +108,10 @@ public class DtAdminIT {
         File dtAdminServersFile = new File(tempDir, "dt-admin-servers.properties");
         Properties props = new Properties();
         props.setProperty("servers", ItUtil.formatReplicateServers(ALL_NODE_IDS));
-        props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".stateMachine", "dtkv");
+        // Admin needs only the target group's membership, not state machine types or unrelated groups.
         props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfMembers", MEMBER_IDS_STR);
         props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfObservers", OBSERVER_IDS_STR);
+        props.setProperty("group.7.nodeIdOfMembers", "invalid");
         ConfigFileGenerator.writeConfigFile(props, dtAdminServersFile);
 
         validator = new ClusterValidator();
