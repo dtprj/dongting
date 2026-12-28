@@ -38,24 +38,24 @@ public class WatchDemoClient extends DemoClientBase implements GroupId {
         kvClient.getWatchManager().setListener(WatchDemoClient::onUpdate);
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(WATCH, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(DTKV_WATCH, new int[]{1});
 
         // init data key1, and dir1(without sub keys)
-        kvClient.put(WATCH, "key1".getBytes(), "key1_v1".getBytes());
-        kvClient.mkdir(WATCH, "dir1".getBytes());
+        kvClient.put(DTKV_WATCH, "key1".getBytes(), "key1_v1".getBytes());
+        kvClient.mkdir(DTKV_WATCH, "dir1".getBytes());
 
-        kvClient.getWatchManager().addWatch(WATCH, "key1".getBytes(), "dir1".getBytes());
+        kvClient.getWatchManager().addWatch(DTKV_WATCH, "key1".getBytes(), "dir1".getBytes());
 
-        kvClient.put(WATCH, "key1".getBytes(), "key1_v2".getBytes());
-        kvClient.put(WATCH, "dir1.key2".getBytes(), "key2_v1".getBytes());
-        kvClient.put(WATCH, "dir1.key3".getBytes(), "key3_v1".getBytes());
+        kvClient.put(DTKV_WATCH, "key1".getBytes(), "key1_v2".getBytes());
+        kvClient.put(DTKV_WATCH, "dir1.key2".getBytes(), "key2_v1".getBytes());
+        kvClient.put(DTKV_WATCH, "dir1.key3".getBytes(), "key3_v1".getBytes());
 
         // if there is no sleep, events for dir1 may be squashed into single STATE_NOT_EXISTS event
         Thread.sleep(500);
 
-        kvClient.remove(WATCH, "dir1.key2".getBytes());
-        kvClient.remove(WATCH, "dir1.key3".getBytes());
-        kvClient.remove(WATCH, "dir1".getBytes());
+        kvClient.remove(DTKV_WATCH, "dir1.key2".getBytes());
+        kvClient.remove(DTKV_WATCH, "dir1.key3".getBytes());
+        kvClient.remove(DTKV_WATCH, "dir1".getBytes());
 
         // wait for events before exit
         Thread.sleep(3000);
@@ -80,8 +80,8 @@ public class WatchDemoClient extends DemoClientBase implements GroupId {
                 // in this case event.value is null
                 System.out.println("get STATE_DIRECTORY_EXISTS event: dir=" + key + ", raftLogIndex=" + event.raftIndex);
                 // we should check the sub keys by ourselves
-                KvNode n2 = kvClient.get(WATCH, "dir1.key2".getBytes());
-                KvNode n3 = kvClient.get(WATCH, "dir1.key3".getBytes());
+                KvNode n2 = kvClient.get(DTKV_WATCH, "dir1.key2".getBytes());
+                KvNode n3 = kvClient.get(DTKV_WATCH, "dir1.key3".getBytes());
                 System.out.println("dir1.key2=" + new String(n2.data) + ", dir1.key3=" + new String(n3.data));
                 break;
         }

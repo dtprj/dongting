@@ -28,6 +28,6 @@ public class TtlDemoServer extends DemoKvServerBase implements GroupId {
         String servers = "1,127.0.0.1:4001"; // serverId,ip:replicatePort
         String members = "1";
         String observers = "";
-        startServer(nodeId, servers, members, observers, new int[]{TTL});
+        startServer(nodeId, servers, members, observers, new int[]{DTKV_TTL});
     }
 }

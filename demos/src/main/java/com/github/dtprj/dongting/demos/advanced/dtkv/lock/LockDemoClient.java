@@ -33,9 +33,9 @@ public class LockDemoClient extends DemoClientBase implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(LOCK, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(DTKV_LOCK, new int[]{1});
 
-        DistributedLock lock = kvClient.createLock(LOCK, "lock1".getBytes());
+        DistributedLock lock = kvClient.createLock(DTKV_LOCK, "lock1".getBytes());
         long t = System.currentTimeMillis();
         boolean lockSuccess = lock.tryLock(30000, 5000);
         System.out.println("--------------------------------------------");

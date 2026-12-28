@@ -24,10 +24,10 @@ public interface GroupId {
     int CLUSTER = 1;
     int CONFIG_CHANGE = 2;
     int EMBEDDED = 3;
-    int LOCK = 4;
-    int STANDALONE = 5;
-    int TTL = 6;
-    int WATCH = 7;
+    int STANDALONE = 4;
+    int DTKV_LOCK = 5;
+    int DTKV_TTL = 6;
+    int DTKV_WATCH = 7;
     int MULTI_RAFT_1 = 101;
     int MULTI_RAFT_2 = 102;
     int MULTI_RAFT_3 = 103;

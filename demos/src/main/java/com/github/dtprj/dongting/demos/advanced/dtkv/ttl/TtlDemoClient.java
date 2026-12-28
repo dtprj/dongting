@@ -33,21 +33,21 @@ public class TtlDemoClient extends DemoClientBase implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(TTL, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(DTKV_TTL, new int[]{1});
 
         System.out.println("--------------------------------------------");
 
         System.out.println("put tempKey1 with value tempValue1");
         long ttlMillis = 3000;
-        kvClient.putTemp(TTL, "tempKey1".getBytes(), "tempValue1".getBytes(), ttlMillis);
+        kvClient.putTemp(DTKV_TTL, "tempKey1".getBytes(), "tempValue1".getBytes(), ttlMillis);
 
-        KvNode node = kvClient.get(TTL, "tempKey1".getBytes());
+        KvNode node = kvClient.get(DTKV_TTL, "tempKey1".getBytes());
         System.out.println("get tempKey1, value=" + new String(node.data));
 
         System.out.println("sleep 5000 millis");
         Thread.sleep(5000);
 
-        node = kvClient.get(TTL, "tempKey1".getBytes());
+        node = kvClient.get(DTKV_TTL, "tempKey1".getBytes());
         System.out.println("get tempKey1, value=" + (node == null ? "null" : new String(node.data)));
 
         System.out.println("--------------------------------------------");
