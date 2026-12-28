@@ -87,11 +87,7 @@ public class TimeoutTest {
     }
 
     private CompletableFuture<?> send(DtTime timeout) {
-        return send(timeout, 1);
-    }
-
-    private CompletableFuture<?> send(DtTime timeout, int bytes) {
-        ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(bytes));
+        ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(1));
         wf.command = CMD;
         RpcFuture<RefBuffer> f = new RpcFuture<>();
         client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(), timeout, f);
@@ -177,18 +173,32 @@ public class TimeoutTest {
     @Test
     public void acquireTimeoutTest2() throws Exception {
         setup(() -> registerDelayPingProcessor(null, null));
-        try {
-            CompletableFuture<?> f2 = send(new DtTime(1, TimeUnit.NANOSECONDS), 6000);
-            f2.get(5, TimeUnit.SECONDS);
-            fail();
-        } catch (ExecutionException e) {
-            assertEquals(NetTimeoutException.class, e.getCause().getClass());
-            assertTrue(e.getCause().getMessage().contains("too many pending bytes"));
-        }
+        ByteBufferWritePacket wf = new ByteBufferWritePacket(ByteBuffer.allocate(6000));
+        wf.command = CMD;
+        NetTimeoutException ex = assertThrows(NetTimeoutException.class, () ->
+                client.sendRequest(wf, ctx -> new RefBufferDecoderCallback(), new DtTime(1, TimeUnit.NANOSECONDS)));
+        assertInstanceOf(NetTimeoutException.class, ex.getCause());
+        assertTrue(ex.isLocal());
+        assertTrue(ex.getMessage().contains("too many pending bytes"));
         assertEquals(0, client.nioStatus.outPendingBytes);
         assertEquals(0, client.nioStatus.outPendingRequests);
         //ensure connection status is correct after timeout
         NioServerClientTest.invoke(client);
+    }
+
+    @Test
+    public void sharedTimeoutTest() {
+        NetTimeoutBeforeSendException original = new NetTimeoutBeforeSendException("wait connect timeout");
+        CompletableFuture<?> f = CompletableFuture.failedFuture(original);
+        DtTime deadline = new DtTime();
+        NetTimeoutException first = assertThrows(NetTimeoutBeforeSendException.class,
+                () -> RpcFuture.waitForRpc(f, deadline));
+        NetTimeoutException second = assertThrows(NetTimeoutBeforeSendException.class,
+                () -> RpcFuture.waitForRpc(f, deadline));
+        assertNotSame(first, second);
+        assertSame(original, first.getCause());
+        assertSame(original, second.getCause());
+        assertEquals(0, original.getSuppressed().length);
     }
 
     @Test

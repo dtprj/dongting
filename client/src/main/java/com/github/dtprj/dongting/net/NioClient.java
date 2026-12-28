@@ -144,23 +144,7 @@ public class NioClient extends NioNet implements ChannelListener {
         Objects.requireNonNull(decoder);
         RpcFuture<T> f = new RpcFuture<>();
         send(worker, peer, request, decoder, timeout, f);
-        return waitFuture(f, timeout);
-    }
-
-    private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout) {
-        // Wait for RPC completion even past the deadline so the caller can safely reuse the input.
-        try {
-            return f.get(timeout.getTimeout(TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            DtUtil.waitAndRelease(f);
-            DtUtil.restoreInterruptStatus();
-            throw new NetException("interrupted", e);
-        } catch (ExecutionException e) {
-            throw new NetException("execution exception", e);
-        } catch (TimeoutException e) {
-            DtUtil.waitAndRelease(f);
-            throw new NetTimeoutException("timeout: " + timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms", e);
-        }
+        return RpcFuture.waitForRpc(f, timeout);
     }
 
     public <T> void sendRequest(WritePacket request, DecoderCallbackCreator<T> decoder,

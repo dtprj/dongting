@@ -32,4 +32,11 @@ public class NetTimeoutException extends NetException {
     public NetTimeoutException(String message, Throwable cause) {
         super(message, cause);
     }
+
+    // Capture the caller's stack without modifying a timeout shared by multiple requests.
+    NetTimeoutException copyForCaller() {
+        NetTimeoutException copy = new NetTimeoutException(getMessage(), isLocal());
+        copy.initCause(this);
+        return copy;
+    }
 }

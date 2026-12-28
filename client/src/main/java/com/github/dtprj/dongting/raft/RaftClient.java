@@ -55,7 +55,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -276,30 +275,7 @@ public class RaftClient extends AbstractLifeCircle {
     public <T> ReadPacket<T> sendRequest(Integer groupId, WritePacket request, DecoderCallbackCreator<T> decoder, DtTime timeout) {
         RpcFuture<T> f = new RpcFuture<>();
         sendRequest(groupId, request, decoder, timeout, f, false);
-        return waitFuture(f, timeout, false);
-    }
-
-    private <T> T waitFuture(CompletableFuture<T> f, DtTime timeout, boolean unwrapTimeout) {
-        // Wait for RPC completion even past the deadline so no send or retry can still read the caller's input.
-        try {
-            return f.get(timeout.rest(TimeUnit.NANOSECONDS), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-            DtUtil.waitAndRelease(f);
-            DtUtil.restoreInterruptStatus();
-            throw new NetException("interrupted", e);
-        } catch (ExecutionException e) {
-            if (unwrapTimeout && e.getCause() instanceof NetTimeoutException) {
-                throw (NetTimeoutException) e.getCause();
-            }
-            Throwable cause = DtUtil.rootCause(e);
-            if (cause instanceof InterruptedException) {
-                DtUtil.restoreInterruptStatus();
-            }
-            throw new NetException(e);
-        } catch (TimeoutException e) {
-            DtUtil.waitAndRelease(f);
-            throw new NetTimeoutException("timeout: " + timeout.getTimeout(TimeUnit.MILLISECONDS) + "ms", e);
-        }
+        return RpcFuture.waitForRpc(f, timeout);
     }
 
     /**
@@ -326,7 +302,7 @@ public class RaftClient extends AbstractLifeCircle {
         checkStatus();
         CallbackFuture<T> f = new CallbackFuture<>();
         new ReadRequest<>(this, command, body, decoder, timeout, f, false).start(groupId);
-        return waitFuture(f, timeout, true);
+        return RpcFuture.waitForRpc(f, timeout);
     }
 
     /** Async replica read; data may be stale. Callback dispatch follows {@link RaftClientConfig#useBizExecutor}. */

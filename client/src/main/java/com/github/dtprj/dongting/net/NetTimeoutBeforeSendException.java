@@ -22,4 +22,11 @@ public class NetTimeoutBeforeSendException extends NetTimeoutException {
     public NetTimeoutBeforeSendException(String message) {
         super(message, true);
     }
+
+    @Override
+    NetTimeoutBeforeSendException copyForCaller() {
+        NetTimeoutBeforeSendException copy = new NetTimeoutBeforeSendException(getMessage());
+        copy.initCause(this);
+        return copy;
+    }
 }
