@@ -92,7 +92,7 @@ public class RaftClusterIT {
             cluster.forceStopNode(oldLeaderId);
             int[] onlineNodes = IntStream.of(ALL_NODE_IDS).filter(n -> n != oldLeaderId).toArray();
             long killNanos = System.nanoTime();
-            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, oldLeaderId, oldTerm, tick(30));
+            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, oldLeaderId, oldTerm);
             log.info("New leader {} elected, {} ms after force kill", newLeaderId, elapsedMillis(killNanos));
 
             log.info("Step 3: original client reads A after failover");

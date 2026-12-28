@@ -22,6 +22,7 @@ import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.admin.AdminRaftClient;
+import com.github.dtprj.dongting.raft.server.RaftServerConfig;
 import com.github.dtprj.dongting.test.Tick;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,6 +50,9 @@ public class ClusterValidator implements AutoCloseable {
 
     private static final long QUERY_RETRY_INTERVAL_MS = 100;
     private static final long SINGLE_QUERY_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(Tick.tick(2));
+    // A split vote needs a second election timeout, plus jitter and time for replicas to agree.
+    private static final long FAILOVER_TIMEOUT_SECONDS = Tick.tick(
+            TimeUnit.MILLISECONDS.toSeconds(2 * new RaftServerConfig().electTimeout) + 5);
     private static final int LOG_TAIL_BYTES = 2048;
 
     private final AdminRaftClient adminClient;
@@ -115,10 +119,9 @@ public class ClusterValidator implements AutoCloseable {
         return leaderId(statuses);
     }
 
-    public int waitForNewLeader(int groupId, int[] nodeIds, int oldLeaderId, int oldTerm,
-                                long timeoutSeconds) throws Exception {
+    public int waitForNewLeader(int groupId, int[] nodeIds, int oldLeaderId, int oldTerm) throws Exception {
         Map<Integer, QueryStatusResp> statuses = waitForCondition("new leader", groupId, nodeIds,
-                timeoutSeconds, deadlineNanos(timeoutSeconds), poll -> {
+                FAILOVER_TIMEOUT_SECONDS, deadlineNanos(FAILOVER_TIMEOUT_SECONDS), poll -> {
                     String problem = leaderProblem(poll);
                     if (problem != null) {
                         return problem;

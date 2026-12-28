@@ -130,7 +130,7 @@ public class DtMqIT {
             int oldTerm = leaderStatus(validator, oldLeaderId).term;
             cluster.forceStopNode(oldLeaderId);
             int[] onlineNodes = IntStream.of(ALL_NODE_IDS).filter(n -> n != oldLeaderId).toArray();
-            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, oldLeaderId, oldTerm, tick(30));
+            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, oldLeaderId, oldTerm);
             log.info("New MQ leader: {}", newLeaderId);
 
             log.info("Step 6: original client reads A after leader change");
