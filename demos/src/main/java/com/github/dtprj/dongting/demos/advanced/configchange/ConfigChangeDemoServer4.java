@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.demos.advanced.configchange;
 
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoKvServerBase;
 
 /**
@@ -26,6 +27,6 @@ public class ConfigChangeDemoServer4 extends DemoKvServerBase implements GroupId
         String servers = "1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003;4,127.0.0.1:4004"; // serverId,ip:replicatePort
         String members = "2,3,4";
         String observers = "";
-        startServer(nodeId, servers, members, observers, new int[]{GROUP_ID});
+        startServer(nodeId, servers, members, observers, new int[]{CONFIG_CHANGE});
     }
 }

@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.demos.advanced.lock;
 
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
 
 /**

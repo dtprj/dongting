@@ -13,13 +13,22 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package com.github.dtprj.dongting.demos.advanced.cluster;
+package com.github.dtprj.dongting.demos.advanced;
 
 /**
  * @author huangli
  */
-interface GroupId {
-    // the group id is used to auto generate storage dir name in target dir (see DemoKvServer),
+public interface GroupId {
+    // the group id is used to auto generate storage dir name in target dir (see DemoKvServerBase),
     // use different group id to ensure different demos will use different storage dir.
-    int GROUP_ID = 1;
+    int CLUSTER = 1;
+    int CONFIG_CHANGE = 2;
+    int EMBEDDED = 3;
+    int LOCK = 4;
+    int STANDALONE = 5;
+    int TTL = 6;
+    int WATCH = 7;
+    int MULTI_RAFT_1 = 101;
+    int MULTI_RAFT_2 = 102;
+    int MULTI_RAFT_3 = 103;
 }

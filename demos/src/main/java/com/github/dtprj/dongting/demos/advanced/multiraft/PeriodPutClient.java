@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.demos.advanced.multiraft;
 
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -33,14 +34,14 @@ public class PeriodPutClient implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID_101, new int[]{1, 2, 3});
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID_102, new int[]{1, 2, 3});
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID_103, new int[]{1, 2, 3});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(MULTI_RAFT_1, new int[]{1, 2, 3});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(MULTI_RAFT_2, new int[]{1, 2, 3});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(MULTI_RAFT_3, new int[]{1, 2, 3});
 
         while (true) {
-            send(kvClient, GROUP_ID_101);
-            send(kvClient, GROUP_ID_102);
-            send(kvClient, GROUP_ID_103);
+            send(kvClient, MULTI_RAFT_1);
+            send(kvClient, MULTI_RAFT_2);
+            send(kvClient, MULTI_RAFT_3);
             Thread.sleep(1000);
         }
     }

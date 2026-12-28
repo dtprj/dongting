@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.embedded;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
 import com.github.dtprj.dongting.demos.advanced.base.DemoKvServerBase;
 import com.github.dtprj.dongting.dtkv.KvClient;
@@ -34,9 +35,9 @@ public class EmbeddedDemo implements GroupId {
         String replicateServer = "1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003"; // serverId,ip:replicatePort
         String members = "1,2,3";
         String observers = "";
-        RaftServer s1 = DemoKvServerBase.startServer(1, replicateServer, members, observers, new int[]{GROUP_ID});
-        RaftServer s2 = DemoKvServerBase.startServer(2, replicateServer, members, observers, new int[]{GROUP_ID});
-        RaftServer s3 = DemoKvServerBase.startServer(3, replicateServer, members, observers, new int[]{GROUP_ID});
+        RaftServer s1 = DemoKvServerBase.startServer(1, replicateServer, members, observers, new int[]{EMBEDDED});
+        RaftServer s2 = DemoKvServerBase.startServer(2, replicateServer, members, observers, new int[]{EMBEDDED});
+        RaftServer s3 = DemoKvServerBase.startServer(3, replicateServer, members, observers, new int[]{EMBEDDED});
 
         // wait raft election finish and servers ready
         s1.getAllGroupReadyFuture().get(60, TimeUnit.SECONDS);
@@ -48,7 +49,7 @@ public class EmbeddedDemo implements GroupId {
         System.out.println("-------------------------------------------");
 
         String rpcServers = "1,127.0.0.1:5001;2,127.0.0.1:5002;3,127.0.0.1:5003"; // serverId,ip:servicePort
-        KvClient client = DemoClientBase.putAndGetFixCount(GROUP_ID, rpcServers, LOOP_COUNT);
+        KvClient client = DemoClientBase.putAndGetFixCount(EMBEDDED, rpcServers, LOOP_COUNT);
 
 
         // System.exit(0);

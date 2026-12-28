@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.lock;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
@@ -32,9 +33,9 @@ public class LockDemoClient extends DemoClientBase implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(LOCK, new int[]{1});
 
-        DistributedLock lock = kvClient.createLock(GROUP_ID, "lock1".getBytes());
+        DistributedLock lock = kvClient.createLock(LOCK, "lock1".getBytes());
         long t = System.currentTimeMillis();
         boolean lockSuccess = lock.tryLock(30000, 5000);
         System.out.println("--------------------------------------------");

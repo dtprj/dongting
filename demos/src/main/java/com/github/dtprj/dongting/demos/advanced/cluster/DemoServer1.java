@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.demos.advanced.cluster;
 
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoKvServerBase;
 
 /**
@@ -27,6 +28,6 @@ public class DemoServer1 extends DemoKvServerBase implements GroupId {
         String servers = "1,127.0.0.1:4001;2,127.0.0.1:4002;3,127.0.0.1:4003"; // serverId,ip:replicatePort
         String members = "1,2,3";
         String observers = "";
-        startServer(nodeId, servers, members, observers, new int[]{GROUP_ID});
+        startServer(nodeId, servers, members, observers, new int[]{CLUSTER});
     }
 }

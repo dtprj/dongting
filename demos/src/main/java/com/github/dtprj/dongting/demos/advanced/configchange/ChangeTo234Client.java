@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.configchange;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.admin.AdminRaftClient;
@@ -37,19 +38,19 @@ public class ChangeTo234Client implements GroupId {
         AdminRaftClient adminClient = new AdminRaftClient();
         adminClient.start();
         adminClient.clientAddNode(servers);
-        adminClient.getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3, 4});
-        RaftNode leader = adminClient.getGroupInfoManager().fetchLeader(GROUP_ID).get().leader;
+        adminClient.getGroupInfoManager().addOrUpdateGroup(CONFIG_CHANGE, new int[]{1, 2, 3, 4});
+        RaftNode leader = adminClient.getGroupInfoManager().fetchLeader(CONFIG_CHANGE).get().leader;
 
         DtTime timeout = new DtTime(10, TimeUnit.SECONDS);
         QueryStatusResp status = adminClient.queryRaftServerStatus(
-                leader.nodeId, GROUP_ID).get();
+                leader.nodeId, CONFIG_CHANGE).get();
         if (status.members.contains(4)) {
             System.out.println("current member is [2,3,4], try run ChangeTo123Client.");
             System.exit(1);
         }
 
         if (leader.nodeId == 1) {
-            CompletableFuture<Void> f = adminClient.transferLeader(GROUP_ID, leader.nodeId, 2, timeout);
+            CompletableFuture<Void> f = adminClient.transferLeader(CONFIG_CHANGE, leader.nodeId, 2, timeout);
             f.get();
             System.out.println("transfer leader to node 2 success");
         }
@@ -58,12 +59,12 @@ public class ChangeTo234Client implements GroupId {
         // Therefore, the best practice is to make two changes. First, add it to the raft group as observers,
         // and then promote it to members through another change.
         // For simplicity here, the new node are directly added as member to the raft group.
-        CompletableFuture<Long> prepareFuture = adminClient.prepareChange(GROUP_ID, Set.of(1, 2, 3), Set.of(),
+        CompletableFuture<Long> prepareFuture = adminClient.prepareChange(CONFIG_CHANGE, Set.of(1, 2, 3), Set.of(),
                 Set.of(2, 3, 4), Set.of(), timeout);
         long prepareIndex = prepareFuture.get();
         System.out.println("prepare config change success");
 
-        adminClient.commitChange(GROUP_ID, prepareIndex, timeout).get();
+        adminClient.commitChange(CONFIG_CHANGE, prepareIndex, timeout).get();
         System.out.println("commit change success");
 
         System.exit(0);

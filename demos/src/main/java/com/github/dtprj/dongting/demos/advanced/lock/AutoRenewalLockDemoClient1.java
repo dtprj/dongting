@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.lock;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
 import com.github.dtprj.dongting.dtkv.AutoRenewalLock;
 import com.github.dtprj.dongting.dtkv.AutoRenewalLockListener;
@@ -45,9 +46,9 @@ public class AutoRenewalLockDemoClient1 extends DemoClientBase implements GroupI
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(LOCK, new int[]{1});
 
-        AutoRenewalLock lock = kvClient.createAutoRenewalLock(GROUP_ID, "autoRenewalLock1".getBytes(),
+        AutoRenewalLock lock = kvClient.createAutoRenewalLock(LOCK, "autoRenewalLock1".getBytes(),
                 30000, listener);
         lock.start();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.cluster;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.admin.AdminRaftClient;
 
@@ -33,13 +34,13 @@ public class ChangeLeader implements GroupId {
         AdminRaftClient adminClient = new AdminRaftClient();
         adminClient.start();
         adminClient.clientAddNode(servers);
-        adminClient.getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
-        RaftNode leader = adminClient.getGroupInfoManager().fetchLeader(GROUP_ID).get().leader;
+        adminClient.getGroupInfoManager().addOrUpdateGroup(CLUSTER, new int[]{1, 2, 3});
+        RaftNode leader = adminClient.getGroupInfoManager().fetchLeader(CLUSTER).get().leader;
 
         System.out.println("current leader is node " + leader.nodeId);
         int newLeaderNodeId = leader.nodeId == 1 ? 2 : 1;
         DtTime timeout = new DtTime(5, TimeUnit.SECONDS);
-        CompletableFuture<Void> f = adminClient.transferLeader(GROUP_ID, leader.nodeId, newLeaderNodeId, timeout);
+        CompletableFuture<Void> f = adminClient.transferLeader(CLUSTER, leader.nodeId, newLeaderNodeId, timeout);
         f.get();
         System.out.println("transfer leader success");
     }

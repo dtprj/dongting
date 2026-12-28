@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.multiraft;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.raft.admin.AdminRaftClient;
 
 import java.util.concurrent.CompletableFuture;
@@ -33,9 +34,9 @@ public class RemoveGroup103Demo implements GroupId {
         adminClient.clientAddNode(servers);
 
         DtTime timeout = new DtTime(5, TimeUnit.SECONDS);
-        CompletableFuture<Void> f1 = adminClient.serverRemoveGroup(1, GROUP_ID_103, timeout);
-        CompletableFuture<Void> f2 = adminClient.serverRemoveGroup(2, GROUP_ID_103, timeout);
-        CompletableFuture<Void> f3 = adminClient.serverRemoveGroup(3, GROUP_ID_103, timeout);
+        CompletableFuture<Void> f1 = adminClient.serverRemoveGroup(1, MULTI_RAFT_3, timeout);
+        CompletableFuture<Void> f2 = adminClient.serverRemoveGroup(2, MULTI_RAFT_3, timeout);
+        CompletableFuture<Void> f3 = adminClient.serverRemoveGroup(3, MULTI_RAFT_3, timeout);
         f1.get();
         f2.get();
         f3.get();

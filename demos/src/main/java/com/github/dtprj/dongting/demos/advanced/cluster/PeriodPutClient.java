@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.demos.advanced.cluster;
 
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -31,15 +32,15 @@ public class PeriodPutClient implements GroupId {
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, new int[]{1, 2, 3});
-        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(GROUP_ID).get();
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(CLUSTER, new int[]{1, 2, 3});
+        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(CLUSTER).get();
 
         long count = 1;
         while (true) {
             try {
                 String key = "key" + ((count++) % 10_000);
                 long t = System.currentTimeMillis();
-                kvClient.put(GROUP_ID, key.getBytes(), "value".getBytes());
+                kvClient.put(CLUSTER, key.getBytes(), "value".getBytes());
                 log.info("put key " + key + " cost " + (System.currentTimeMillis() - t) + "ms");
             } catch (Exception e) {
                 log.error("put key fail: {}", e.toString());

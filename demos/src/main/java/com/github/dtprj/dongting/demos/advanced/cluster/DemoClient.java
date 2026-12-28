@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.demos.advanced.cluster;
 
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
 import com.github.dtprj.dongting.dtkv.KvClient;
 
@@ -30,7 +31,7 @@ public class DemoClient extends DemoClientBase implements GroupId {
 
     public static void main(String[] args) throws Exception {
         String servers = "1,127.0.0.1:5001;2,127.0.0.1:5002;3,127.0.0.1:5003"; // serverId,ip:servicePort
-        KvClient client = putAndGetFixCount(GROUP_ID, servers, LOOP_COUNT);
+        KvClient client = putAndGetFixCount(CLUSTER, servers, LOOP_COUNT);
 
         // System.exit(0);
         client.stop(new DtTime(3, TimeUnit.SECONDS));
