@@ -13,38 +13,46 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package com.github.dtprj.dongting.demos.advanced.lock;
+package com.github.dtprj.dongting.demos.advanced.dtkv.ttl;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
-import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
+import com.github.dtprj.dongting.dtkv.KvNode;
 
 import java.util.concurrent.TimeUnit;
 
 /**
  * @author huangli
  */
-public class LockDemoClient extends DemoClientBase implements GroupId {
+public class TtlDemoClient extends DemoClientBase implements GroupId {
 
     public static void main(String[] args) throws Exception {
         String servers = "1,127.0.0.1:5001"; // serverId,ip:servicePort
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(LOCK, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(TTL, new int[]{1});
 
-        DistributedLock lock = kvClient.createLock(LOCK, "lock1".getBytes());
-        long t = System.currentTimeMillis();
-        boolean lockSuccess = lock.tryLock(30000, 5000);
         System.out.println("--------------------------------------------");
-        System.out.println("tryLock " + (lockSuccess ? "success" : "fail")
-                + " in " + (System.currentTimeMillis() - t) + "ms");
+
+        System.out.println("put tempKey1 with value tempValue1");
+        long ttlMillis = 3000;
+        kvClient.putTemp(TTL, "tempKey1".getBytes(), "tempValue1".getBytes(), ttlMillis);
+
+        KvNode node = kvClient.get(TTL, "tempKey1".getBytes());
+        System.out.println("get tempKey1, value=" + new String(node.data));
+
+        System.out.println("sleep 5000 millis");
+        Thread.sleep(5000);
+
+        node = kvClient.get(TTL, "tempKey1".getBytes());
+        System.out.println("get tempKey1, value=" + (node == null ? "null" : new String(node.data)));
+
         System.out.println("--------------------------------------------");
-        if (lockSuccess) {
-            lock.unlock();
-        }
+
+        // System.exit(0);
         kvClient.stop(new DtTime(3, TimeUnit.SECONDS));
     }
 }

@@ -13,13 +13,12 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package com.github.dtprj.dongting.demos.advanced.lock;
+package com.github.dtprj.dongting.demos.advanced.dtkv.lock;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
-import com.github.dtprj.dongting.dtkv.AutoRenewalLock;
-import com.github.dtprj.dongting.dtkv.AutoRenewalLockListener;
+import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
 
 import java.util.concurrent.TimeUnit;
@@ -27,19 +26,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * @author huangli
  */
-public class AutoRenewalLockDemoClient1 extends DemoClientBase implements GroupId {
-
-    static final AutoRenewalLockListener listener = new AutoRenewalLockListener() {
-        @Override
-        public void onAcquired(AutoRenewalLock lock) {
-            System.out.println("lock acquired");
-        }
-
-        @Override
-        public void onLost(AutoRenewalLock lock) {
-            System.out.println("lock lost");
-        }
-    };
+public class LockDemoClient extends DemoClientBase implements GroupId {
 
     public static void main(String[] args) throws Exception {
         String servers = "1,127.0.0.1:5001"; // serverId,ip:servicePort
@@ -48,12 +35,16 @@ public class AutoRenewalLockDemoClient1 extends DemoClientBase implements GroupI
         kvClient.getRaftClient().clientAddNode(servers);
         kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(LOCK, new int[]{1});
 
-        AutoRenewalLock lock = kvClient.createAutoRenewalLock(LOCK, "autoRenewalLock1".getBytes(),
-                30000, listener);
-        lock.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            lock.stop(new DtTime(1, TimeUnit.SECONDS));
-            kvClient.stop(new DtTime(3, TimeUnit.SECONDS));
-        }));
+        DistributedLock lock = kvClient.createLock(LOCK, "lock1".getBytes());
+        long t = System.currentTimeMillis();
+        boolean lockSuccess = lock.tryLock(30000, 5000);
+        System.out.println("--------------------------------------------");
+        System.out.println("tryLock " + (lockSuccess ? "success" : "fail")
+                + " in " + (System.currentTimeMillis() - t) + "ms");
+        System.out.println("--------------------------------------------");
+        if (lockSuccess) {
+            lock.unlock();
+        }
+        kvClient.stop(new DtTime(3, TimeUnit.SECONDS));
     }
 }

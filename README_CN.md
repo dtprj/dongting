@@ -496,11 +496,11 @@ dongting-server模块需要以一个配置来启动，并且可以在运行时�
 运行 `AddGroup103Demo` 在运行时添加 raft 组 103，之后 `PeriodPutClient` 将每秒输出三个成功的操作。
 执行 `RemoveGroup103Demo` 将删除 raft 组 103。
 
-[watch](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/watch) 目录包含使用客户端监控指定 key 变化的示例，同时演示如何监控目录，客户端将收到其子节点任何变化的通知。
+[watch](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/watch) 目录包含使用客户端监控指定 key 变化的示例，同时演示如何监控目录，客户端将收到其子节点任何变化的通知。
 
-[ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/ttl) 目录包含使用客户端设置带 TTL 的 key 的示例，TTL 过期后，key 将被自动删除。
+[ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/ttl) 目录包含使用客户端设置带 TTL 的 key 的示例，TTL 过期后，key 将被自动删除。
 
-[lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/lock) 目录包含分布式锁示例：手动锁（`tryLock`、`renew`、`unlock`）和自动续租锁（可用于 Leader 选举）。
+[lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/lock) 目录包含分布式锁示例：手动锁（`tryLock`、`renew`、`unlock`）和自动续租锁（可用于 Leader 选举）。
 
 ## 使用 JLink 裁剪 JRE
 

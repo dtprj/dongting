@@ -13,46 +13,47 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package com.github.dtprj.dongting.demos.advanced.ttl;
+package com.github.dtprj.dongting.demos.advanced.dtkv.lock;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoClientBase;
+import com.github.dtprj.dongting.dtkv.AutoRenewalLock;
+import com.github.dtprj.dongting.dtkv.AutoRenewalLockListener;
 import com.github.dtprj.dongting.dtkv.KvClient;
-import com.github.dtprj.dongting.dtkv.KvNode;
 
 import java.util.concurrent.TimeUnit;
 
 /**
  * @author huangli
  */
-public class TtlDemoClient extends DemoClientBase implements GroupId {
+public class AutoRenewalLockDemoClient1 extends DemoClientBase implements GroupId {
+
+    static final AutoRenewalLockListener listener = new AutoRenewalLockListener() {
+        @Override
+        public void onAcquired(AutoRenewalLock lock) {
+            System.out.println("lock acquired");
+        }
+
+        @Override
+        public void onLost(AutoRenewalLock lock) {
+            System.out.println("lock lost");
+        }
+    };
 
     public static void main(String[] args) throws Exception {
         String servers = "1,127.0.0.1:5001"; // serverId,ip:servicePort
         KvClient kvClient = new KvClient();
         kvClient.start();
         kvClient.getRaftClient().clientAddNode(servers);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(TTL, new int[]{1});
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(LOCK, new int[]{1});
 
-        System.out.println("--------------------------------------------");
-
-        System.out.println("put tempKey1 with value tempValue1");
-        long ttlMillis = 3000;
-        kvClient.putTemp(TTL, "tempKey1".getBytes(), "tempValue1".getBytes(), ttlMillis);
-
-        KvNode node = kvClient.get(TTL, "tempKey1".getBytes());
-        System.out.println("get tempKey1, value=" + new String(node.data));
-
-        System.out.println("sleep 5000 millis");
-        Thread.sleep(5000);
-
-        node = kvClient.get(TTL, "tempKey1".getBytes());
-        System.out.println("get tempKey1, value=" + (node == null ? "null" : new String(node.data)));
-
-        System.out.println("--------------------------------------------");
-
-        // System.exit(0);
-        kvClient.stop(new DtTime(3, TimeUnit.SECONDS));
+        AutoRenewalLock lock = kvClient.createAutoRenewalLock(LOCK, "autoRenewalLock1".getBytes(),
+                30000, listener);
+        lock.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            lock.stop(new DtTime(1, TimeUnit.SECONDS));
+            kvClient.stop(new DtTime(3, TimeUnit.SECONDS));
+        }));
     }
 }

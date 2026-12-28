@@ -13,7 +13,7 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package com.github.dtprj.dongting.demos.advanced.ttl;
+package com.github.dtprj.dongting.demos.advanced.dtkv.lock;
 
 import com.github.dtprj.dongting.demos.advanced.GroupId;
 import com.github.dtprj.dongting.demos.advanced.base.DemoKvServerBase;
@@ -21,13 +21,13 @@ import com.github.dtprj.dongting.demos.advanced.base.DemoKvServerBase;
 /**
  * @author huangli
  */
-public class TtlDemoServer extends DemoKvServerBase implements GroupId {
+public class LockDemoServer extends DemoKvServerBase implements GroupId {
     // in this simple demo just start 1 raft group with 1 node
     public static void main(String[] args) {
         int nodeId = 1;
         String servers = "1,127.0.0.1:4001"; // serverId,ip:replicatePort
         String members = "1";
         String observers = "";
-        startServer(nodeId, servers, members, observers, new int[]{TTL});
+        startServer(nodeId, servers, members, observers, new int[]{LOCK});
     }
 }

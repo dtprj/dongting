@@ -510,14 +510,14 @@ Run ```AddGroup103Demo``` to add raft group 103 at runtime, after which ```Perio
 three successful operations per second.
 Executing ```RemoveGroup103Demo``` will remove raft group 103.
 
-The [watch](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/watch) directory an example of
+The [watch](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/watch) directory an example of
 using a client to monitor changes to a specified key, while also demonstrating how to monitor 
 a directory, where the client receives notifications for any changes to its child nodes.
 
-The [ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/ttl) directory contains an example of using a client to 
+The [ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/ttl) directory contains an example of using a client to
 set a key with a TTL, after the TTL expires, the key will be deleted automatically.
 
-The [lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/lock) directory shows manual distributed locking
+The [lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/lock) directory shows manual distributed locking
 (`tryLock`, `renew`, `unlock`) and automatic lease renewal for leader election.
 
 ## Trim JRE with JLink
