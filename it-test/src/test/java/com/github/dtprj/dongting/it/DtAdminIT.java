@@ -17,6 +17,11 @@ package com.github.dtprj.dongting.it;
 
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.dist.Bootstrap;
+import com.github.dtprj.dongting.dtkv.KvClient;
+import com.github.dtprj.dongting.dtmq.DtMsg;
+import com.github.dtprj.dongting.dtmq.MqClient;
+import com.github.dtprj.dongting.dtmq.MqClientConfig;
+import com.github.dtprj.dongting.dtmq.MqPullResp;
 import com.github.dtprj.dongting.it.support.ClusterValidator;
 import com.github.dtprj.dongting.it.support.ConfigFileGenerator;
 import com.github.dtprj.dongting.it.support.ConfigFileGenerator.GroupDefinition;
@@ -51,7 +56,9 @@ import java.util.stream.IntStream;
 
 import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTKV;
 import static com.github.dtprj.dongting.test.Tick.tick;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -311,6 +318,32 @@ public class DtAdminIT {
                     .anyMatch(line -> line.contains("Add group completed successfully")));
         }
         validator.waitForClusterConsistency(NEW_GROUP_ID, newGroupNodes, tick(10));
+
+        KvClient kvClient = new KvClient();
+        cluster.addClient(kvClient);
+        MqClient mqClient = new MqClient(new MqClientConfig(), kvClient.getRaftClient());
+        cluster.addClient(mqClient);
+        kvClient.start();
+        mqClient.start();
+        kvClient.getRaftClient().clientAddNode(ItUtil.formatServiceServers(ALL_NODE_IDS));
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, ALL_NODE_IDS);
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(NEW_GROUP_ID, newGroupNodes);
+        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(NEW_GROUP_ID)
+                .get(tick(10), TimeUnit.SECONDS);
+
+        byte[] mqHeader = {1, 2};
+        byte[] mqBody = {3, 4, 5};
+        mqClient.send(NEW_GROUP_ID, new DtMsg(1, mqHeader, mqBody));
+        MqPullResp mqResp = mqClient.pull(NEW_GROUP_ID, 1, 0, 10, 1024, tick(5000));
+        assertEquals(1, mqResp.count);
+        assertEquals(0, mqResp.fromSeq);
+        assertEquals(0, mqResp.maxSeq);
+        assertFalse(mqResp.truncated);
+        assertEquals(1, mqResp.records.get(0).queueId);
+        assertEquals(0, mqResp.records.get(0).seq);
+        assertArrayEquals(mqHeader, mqResp.records.get(0).header);
+        assertArrayEquals(mqBody, mqResp.records.get(0).body);
+
         ProcessConfig config = cluster.getConfig(newGroupNodes[0]);
         DtAdminProcessManager.executeAndVerify(tempDir, "sync-config", "--node-id", String.valueOf(config.nodeId));
         Properties props = new Properties();
@@ -342,6 +375,16 @@ public class DtAdminIT {
                 }
             }, tick(5000));
         }
+
+        validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(10));
+        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(GROUP_ID)
+                .get(tick(10), TimeUnit.SECONDS);
+        byte[] kvKey = {9, 8, 7};
+        byte[] kvValue = {6, 5, 4};
+        kvClient.put(GROUP_ID, kvKey, kvValue);
+        assertArrayEquals(kvValue, kvClient.get(GROUP_ID, kvKey).data);
+        mqClient.stop(new DtTime(tick(5), TimeUnit.SECONDS));
+        kvClient.stop(new DtTime(tick(5), TimeUnit.SECONDS));
 
         log.info("=== testRemoveGroup passed ===");
     }

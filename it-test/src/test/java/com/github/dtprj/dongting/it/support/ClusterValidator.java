@@ -100,6 +100,21 @@ public class ClusterValidator implements AutoCloseable {
         return leaderId(statuses);
     }
 
+    public int waitForLeader(int groupId, int[] nodeIds, int expectedLeaderId,
+                             long timeoutSeconds) throws Exception {
+        Map<Integer, QueryStatusResp> statuses = waitForCondition("leader " + expectedLeaderId, groupId, nodeIds,
+                timeoutSeconds, deadlineNanos(timeoutSeconds), poll -> {
+                    String problem = leaderProblem(poll);
+                    if (problem != null) {
+                        return problem;
+                    }
+                    QueryStatusResp sample = poll.statuses.values().iterator().next();
+                    return sample.leaderId == expectedLeaderId ? null
+                            : "leaderId=" + sample.leaderId + ", expected " + expectedLeaderId;
+                });
+        return leaderId(statuses);
+    }
+
     public int waitForNewLeader(int groupId, int[] nodeIds, int oldLeaderId, int oldTerm,
                                 long timeoutSeconds) throws Exception {
         Map<Integer, QueryStatusResp> statuses = waitForCondition("new leader", groupId, nodeIds,
