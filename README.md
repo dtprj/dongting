@@ -252,6 +252,10 @@ try {
 
 ## Client examples
 
+Start the default single-node server before running these examples.
+
+**DtKV (group 1)**
+
 - [SimpleDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/SimpleDemo.java) - Basic put/get/list operations
 - [BatchDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/BatchDemo.java) - Batch read/write/delete
 - [CasDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/CasDemo.java) - CAS atomic operations
@@ -261,6 +265,11 @@ try {
 - [WatchDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/WatchDemo.java) - Key/directory change monitoring
 - [DistributedLockDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/DistributedLockDemo.java) - Distributed lock
 - [AutoRenewalLockDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/AutoRenewalLockDemo.java) - Auto-renewal distributed lock
+
+**DtMQ (group 2)**
+
+- [SendAndPullDemo](demos/src/main/java/com/github/dtprj/dongting/demos/mqclient/SendAndPullDemo.java) - Send messages with headers and pull them in batches by sequence number
+- [AsyncDemo](demos/src/main/java/com/github/dtprj/dongting/demos/mqclient/AsyncDemo.java) - Start a long poll, then send a message asynchronously
 
 ## Server configuration
 
@@ -519,6 +528,10 @@ set a key with a TTL, after the TTL expires, the key will be deleted automatical
 
 The [lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/lock) directory shows manual distributed locking
 (`tryLock`, `renew`, `unlock`) and automatic lease renewal for leader election.
+
+The [dtmq](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtmq) example stores messages in DtMQ and the consumer offset in DtKV.
+Start `MqDemoServer`, then run `MqDemoProducer` and `MqDemoConsumer` in order. Run the consumer again to see it resume
+at the saved sequence number without rereading the previous batch.
 
 ## Trim JRE with JLink
 

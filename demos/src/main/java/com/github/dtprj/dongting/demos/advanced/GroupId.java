@@ -28,6 +28,8 @@ public interface GroupId {
     int DTKV_LOCK = 5;
     int DTKV_TTL = 6;
     int DTKV_WATCH = 7;
+    int DTMQ_MESSAGES = 8;
+    int DTKV_OFFSETS = 9;
     int MULTI_RAFT_1 = 101;
     int MULTI_RAFT_2 = 102;
     int MULTI_RAFT_3 = 103;

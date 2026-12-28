@@ -249,6 +249,10 @@ try {
 
 ## 客户端完整例子
 
+运行以下示例前，请先按默认配置启动单节点服务器。
+
+**DtKV（group 1）**
+
 - [SimpleDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/SimpleDemo.java) - 基本 put/get/list 操作
 - [BatchDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/BatchDemo.java) - 批量读写删
 - [CasDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/CasDemo.java) - CAS原子操作
@@ -258,6 +262,11 @@ try {
 - [WatchDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/WatchDemo.java) - key/目录变化监听
 - [DistributedLockDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/DistributedLockDemo.java) - 分布式锁
 - [AutoRenewalLockDemo](demos/src/main/java/com/github/dtprj/dongting/demos/kvclient/AutoRenewalLockDemo.java) - 自动续约分布式锁
+
+**DtMQ（group 2）**
+
+- [SendAndPullDemo](demos/src/main/java/com/github/dtprj/dongting/demos/mqclient/SendAndPullDemo.java) - 发送带消息头的消息，按序号分批拉取
+- [AsyncDemo](demos/src/main/java/com/github/dtprj/dongting/demos/mqclient/AsyncDemo.java) - 先发起长轮询，再异步发送消息
 
 ## server配置
 
@@ -501,6 +510,9 @@ dongting-server模块需要以一个配置来启动，并且可以在运行时�
 [ttl](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/ttl) 目录包含使用客户端设置带 TTL 的 key 的示例，TTL 过期后，key 将被自动删除。
 
 [lock](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtkv/lock) 目录包含分布式锁示例：手动锁（`tryLock`、`renew`、`unlock`）和自动续租锁（可用于 Leader 选举）。
+
+[dtmq](demos/src/main/java/com/github/dtprj/dongting/demos/advanced/dtmq) 示例用 DtMQ 存储消息，用 DtKV 保存消费进度。
+启动 `MqDemoServer` 后，依次运行 `MqDemoProducer` 和 `MqDemoConsumer`。再次运行消费者时，它会从保存的序号继续拉取，不会重读上一批消息。
 
 ## 使用 JLink 裁剪 JRE
 
