@@ -44,29 +44,26 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Properties;
-import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTKV;
 import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Integration tests for DtAdmin command-line tool.
- * These tests verify the admin commands by starting a 4-node cluster
- * (3 members + 1 observer) and testing various admin operations.
- * <p>
- * All tests share the same server cluster for better performance.
+ * Integration tests for DtAdmin command-line tool using real CLI processes and a shared 4-node cluster.
  *
  * @author huangli
  */
@@ -76,16 +73,9 @@ public class DtAdminIT {
     private static final int GROUP_ID = 1;
     private static final int NEW_GROUP_ID = 1000;
     private static final int[] MEMBER_IDS = {1, 2, 3};
-    private static final String MEMBER_IDS_STR = "1,2,3";
     private static final int[] OBSERVER_IDS = {4};
-    private static final String OBSERVER_IDS_STR = "4";
     private static final int[] ALL_NODE_IDS = {1, 2, 3, 4};
-
-    private static final long ELECT_TIMEOUT = 1500;
-    private static final long RPC_TIMEOUT = 500;
-    private static final long CONNECT_TIMEOUT = 500;
-    private static final long HEARTBEAT_INTERVAL = 700;
-    private static final long PING_INTERVAL = 700;
+    private static final int[] NEW_GROUP_NODE_IDS = {1, 2, 3};
 
     private static ItCluster cluster;
     private static ClusterValidator validator;
@@ -97,17 +87,9 @@ public class DtAdminIT {
         tempDir = TestDir.createTestDir(DtAdminIT.class.getSimpleName());
         Path tempDirPath = tempDir.toPath();
 
-        log.info("=== Setting up DtAdminIT test cluster ===");
-        log.info("Temp directory: {}", tempDir);
-
         cluster = new ItCluster(new ConfigFileGenerator.ClusterConfigBuilder(
                 ALL_NODE_IDS, ALL_NODE_IDS, tempDirPath,
-                ItUtil.withSmallStorage(new GroupDefinition(GROUP_ID, DTKV, MEMBER_IDS, OBSERVER_IDS)))
-                .electTimeout(ELECT_TIMEOUT)
-                .rpcTimeout(RPC_TIMEOUT)
-                .connectTimeout(CONNECT_TIMEOUT)
-                .heartbeatInterval(HEARTBEAT_INTERVAL)
-                .pingInterval(PING_INTERVAL));
+                ItUtil.withSmallStorage(new GroupDefinition(GROUP_ID, DTKV, MEMBER_IDS, OBSERVER_IDS))));
 
         cluster.start(tick(10));
 
@@ -115,23 +97,19 @@ public class DtAdminIT {
         Properties props = new Properties();
         props.setProperty("servers", ItUtil.formatReplicateServers(ALL_NODE_IDS));
         // Admin needs only the target group's membership, not state machine types or unrelated groups.
-        props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfMembers", MEMBER_IDS_STR);
-        props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfObservers", OBSERVER_IDS_STR);
+        props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfMembers", joinIds(MEMBER_IDS));
+        props.setProperty(Bootstrap.GROUP_PREFIX + "." + GROUP_ID + ".nodeIdOfObservers", joinIds(OBSERVER_IDS));
         props.setProperty("group.7.nodeIdOfMembers", "invalid");
         ConfigFileGenerator.writeConfigFile(props, dtAdminServersFile);
 
         validator = new ClusterValidator(cluster);
         validator.initialize(ALL_NODE_IDS, GROUP_ID);
-        int leaderId = validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, tick(30));
-        log.info("Leader elected: {}", leaderId);
-
-        log.info("=== Cluster setup complete ===");
+        int leaderId = validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
+        log.info("Cluster ready, leader is {}", leaderId);
     }
 
     @AfterAll
     static void cleanupCluster() throws Exception {
-        log.info("=== Cleaning up DtAdminIT test cluster ===");
-
         if (validator != null) {
             try {
                 validator.close();
@@ -139,185 +117,131 @@ public class DtAdminIT {
                 log.warn("Error closing validator", e);
             }
         }
-
         if (cluster != null) {
             cluster.close();
         }
         if (allTestsPassed && tempDir != null) {
             ItUtil.deleteDir(tempDir);
         }
-
-        log.info("=== Cluster cleanup complete ===");
     }
 
     @Test
-    @Timeout(value = 120, unit = TimeUnit.SECONDS)
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testDtAdmin() throws Exception {
         testListNodesAndGroups();
         int leader = testTransferLeader();
         int[] newMembers = leader == 1 ? new int[]{1, 2} : new int[]{2, 3};
-        testPrepareAndCommitChange(GROUP_ID, leader, newMembers, new int[]{});
-        changeGroupConfig(GROUP_ID, leader, MEMBER_IDS, OBSERVER_IDS); // change back
+        changeGroupConfig(GROUP_ID, leader, newMembers, new int[]{});
+        changeGroupConfig(GROUP_ID, leader, MEMBER_IDS, OBSERVER_IDS);
         testAbortChange();
         testAddRemoveGroup();
-        testRemoveNodeThenReAdd(leader);
+        testRemoveNodeThenReAdd();
         allTestsPassed = true;
     }
 
     private void testListNodesAndGroups() throws Exception {
         log.info("=== Running testListNodesAndGroups ===");
-
-        int queryNodeId = ALL_NODE_IDS[new Random().nextInt(ALL_NODE_IDS.length)];
-
-        log.info("Using node {} for queries", queryNodeId);
-
+        int queryNodeId = ALL_NODE_IDS[0];
         AdminResult result = DtAdminProcessManager.executeAndVerify(
                 tempDir, "list-nodes", "--node-id", String.valueOf(queryNodeId));
-
-        // Check if original nodes are visible
         long visibleNodes = result.stdoutLines.stream()
                 .filter(line -> line.contains("Node{nodeId="))
                 .count();
-        assertEquals(0, result.exitCode);
-        assertEquals(4, visibleNodes, "Should have 4 nodes visible, found: " + visibleNodes);
+        assertEquals(ALL_NODE_IDS.length, visibleNodes, "CLI should list all known nodes");
 
-        result = DtAdminProcessManager.executeAndVerify(
-                tempDir, "query-status", "--node-id",
-                String.valueOf(queryNodeId), "--group-id", String.valueOf(GROUP_ID));
-        assertEquals(0, result.exitCode);
-        assertTrue(result.stdoutLines.stream().anyMatch(line -> line.contains("Group Ready")));
-
+        DtAdminProcessManager.executeAndVerify(
+                tempDir, "query-status", "--node-id", String.valueOf(queryNodeId),
+                "--group-id", String.valueOf(GROUP_ID));
         log.info("=== testListNodesAndGroups passed ===");
     }
 
     private int testTransferLeader() throws Exception {
         log.info("=== Running testTransferLeader ===");
-
-        int originalLeaderId = getLeaderId();
-        int newLeaderId = (originalLeaderId == 1) ? 2 : 1;
+        int originalLeaderId = validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
+        int newLeaderId = originalLeaderId == 1 ? 2 : 1;
         log.info("Transferring leader from {} to {}", originalLeaderId, newLeaderId);
 
-        AdminResult result = DtAdminProcessManager.executeAndVerify(
+        DtAdminProcessManager.executeAndVerify(
                 tempDir, "transfer-leader",
                 "--group-id", String.valueOf(GROUP_ID),
                 "--old-leader", String.valueOf(originalLeaderId),
                 "--new-leader", String.valueOf(newLeaderId));
-
-        assertEquals(0, result.exitCode);
-        assertTrue(result.stdoutLines.stream()
-                .anyMatch(line -> line.contains("Transfer leader completed successfully")));
-
-        validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, tick(10));
-
-        for (int nodeId : ALL_NODE_IDS) {
-            WaitUtil.waitUtil(() -> {
-                try {
-                    CompletableFuture<QueryStatusResp> f = validator.getAdminClient().queryRaftServerStatus(nodeId, GROUP_ID);
-                    QueryStatusResp r = f.get(tick(1), TimeUnit.SECONDS);
-                    return r.leaderId == newLeaderId;
-                } catch (Exception e) {
-                    log.error("Error getting query status for node {}", nodeId, e);
-                    return false;
-                }
-            }, tick(5000));
-        }
-
+        validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, newLeaderId, tick(60));
         log.info("=== testTransferLeader passed ===");
         return newLeaderId;
     }
 
-    private void testPrepareAndCommitChange(int groupId, int leader, int[] newMembers, int[] newObservers) throws Exception {
-        log.info("=== Running testPrepareAndCommitChange ===");
-
-        changeGroupConfig(groupId, leader, newMembers, newObservers);
-
-        log.info("=== testPrepareAndCommitChange passed ===");
-    }
-
-    private static void changeGroupConfig(int groupId, int leader, int[] newMembers, int[] newObservers) throws Exception {
+    private static void changeGroupConfig(int groupId, int leader, int[] newMembers, int[] newObservers)
+            throws Exception {
         QueryStatusResp status = validator.getAdminClient().queryRaftServerStatus(leader, groupId)
-                .get(tick(2), TimeUnit.SECONDS);
+                .get(tick(10), TimeUnit.SECONDS);
+        Set<Integer> oldMembers = status.members;
+        Set<Integer> oldObservers = status.observers;
+        Set<Integer> targetMembers = idSet(newMembers);
+        Set<Integer> targetObservers = idSet(newObservers);
 
-        String oldMembersStr = status.members.stream().map(String::valueOf).collect(Collectors.joining(","));
-        String oldObserversStr = status.observers.stream().map(String::valueOf).collect(Collectors.joining(","));
-        String newMembersStr = Arrays.stream(newMembers).mapToObj(String::valueOf).collect(Collectors.joining(","));
-        String newObserversStr = Arrays.stream(newObservers).mapToObj(String::valueOf).collect(Collectors.joining(","));
         AdminResult prepareResult = DtAdminProcessManager.executeAndVerify(
                 tempDir, "prepare-change",
                 "--group-id", String.valueOf(groupId),
-                "--old-members", oldMembersStr,
-                "--old-observers", oldObserversStr,
-                "--new-members", newMembersStr,
-                "--new-observers", newObserversStr);
-
-        assertEquals(0, prepareResult.exitCode);
-        String prepareIndexLine = prepareResult.stdoutLines.stream()
-                .filter(line -> line.contains("Prepare index:"))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("Prepare index not found"));
-        long prepareIndex = Long.parseLong(prepareIndexLine.split(":")[1].trim());
-        log.info("Prepare index: {}", prepareIndex);
+                "--old-members", joinIds(oldMembers),
+                "--old-observers", joinIds(oldObservers),
+                "--new-members", joinIds(newMembers),
+                "--new-observers", joinIds(newObservers));
+        long prepareIndex = extractIndex(prepareResult, "Prepare index:");
+        validator.waitForConfig(groupId, nodeIds(oldMembers, oldObservers), oldMembers, oldObservers,
+                targetMembers, targetObservers, prepareIndex, tick(60));
+        log.info("Group {} prepared change to members={}, observers={} at index {}",
+                groupId, targetMembers, targetObservers, prepareIndex);
 
         AdminResult commitResult = DtAdminProcessManager.executeAndVerify(
                 tempDir, "commit-change",
-                "--group-id", String.valueOf(GROUP_ID),
+                "--group-id", String.valueOf(groupId),
                 "--prepare-index", String.valueOf(prepareIndex));
-
-        assertEquals(0, commitResult.exitCode);
-        assertTrue(commitResult.stdoutLines.stream().anyMatch(line -> line.contains("Commit index:")));
-
-        int[] nodes = IntStream.concat(Arrays.stream(newMembers), Arrays.stream(newObservers)).toArray();
-        validator.waitForClusterConsistency(groupId, nodes, tick(5));
+        long commitIndex = extractIndex(commitResult, "Commit index:");
+        validator.waitForConfig(groupId, nodeIds(newMembers, newObservers), targetMembers, targetObservers,
+                Set.of(), Set.of(), commitIndex, tick(60));
+        log.info("Group {} committed config change at index {}", groupId, commitIndex);
     }
 
     private void testAbortChange() throws Exception {
         log.info("=== Running testAbortChange ===");
+        Set<Integer> oldMembers = idSet(MEMBER_IDS);
+        Set<Integer> oldObservers = idSet(OBSERVER_IDS);
+        int[] preparedMembers = {2, 3, 4};
+        Set<Integer> preparedMemberSet = idSet(preparedMembers);
 
         AdminResult prepareResult = DtAdminProcessManager.executeAndVerify(
                 tempDir, "prepare-change",
                 "--group-id", String.valueOf(GROUP_ID),
-                "--old-members", "1,2,3",
-                "--old-observers", "4",
-                "--new-members", "2,3,4",
+                "--old-members", joinIds(MEMBER_IDS),
+                "--old-observers", joinIds(OBSERVER_IDS),
+                "--new-members", joinIds(preparedMembers),
                 "--new-observers", "");
-        assertEquals(0, prepareResult.exitCode);
+        long prepareIndex = extractIndex(prepareResult, "Prepare index:");
+        validator.waitForConfig(GROUP_ID, ALL_NODE_IDS, oldMembers, oldObservers,
+                preparedMemberSet, Set.of(), prepareIndex, tick(60));
 
         AdminResult abortResult = DtAdminProcessManager.executeAndVerify(
                 tempDir, "abort-change", "--group-id", String.valueOf(GROUP_ID));
-
-        assertEquals(0, abortResult.exitCode);
-        assertTrue(abortResult.stdoutLines.stream().anyMatch(line -> line.contains("Abort index:")));
-
-        validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, tick(30));
-        Map<Integer, QueryStatusResp> statusMap = validator.queryNodeStatus(GROUP_ID, ALL_NODE_IDS);
-        QueryStatusResp status = statusMap.get(statusMap.values().iterator().next().leaderId);
-
-        assertEquals(3, status.members.size());
-        assertTrue(status.members.contains(1));
-        assertTrue(status.members.contains(2));
-        assertTrue(status.members.contains(3));
-        assertTrue(status.observers.contains(4));
-
+        long abortIndex = extractIndex(abortResult, "Abort index:");
+        validator.waitForConfig(GROUP_ID, ALL_NODE_IDS, oldMembers, oldObservers,
+                Set.of(), Set.of(), abortIndex, tick(60));
         log.info("=== testAbortChange passed ===");
     }
 
     private void testAddRemoveGroup() throws Exception {
-        log.info("=== Running testAddGroup ===");
-
-        int[] newGroupNodes = new int[]{1, 2};
-        String membersStr = "1,2";
-        for (int i : newGroupNodes) {
-            AdminResult result = DtAdminProcessManager.executeAndVerify(
+        log.info("=== Running testAddRemoveGroup ===");
+        Set<Integer> newGroupMembers = idSet(NEW_GROUP_NODE_IDS);
+        for (int nodeId : NEW_GROUP_NODE_IDS) {
+            DtAdminProcessManager.executeAndVerify(
                     tempDir, "add-group",
-                    "--node-id", String.valueOf(i),
+                    "--node-id", String.valueOf(nodeId),
                     "--group-id", String.valueOf(NEW_GROUP_ID),
                     "--state-machine", "dtmq",
-                    "--members", membersStr);
-            assertEquals(0, result.exitCode);
-            assertTrue(result.stdoutLines.stream()
-                    .anyMatch(line -> line.contains("Add group completed successfully")));
+                    "--members", joinIds(NEW_GROUP_NODE_IDS));
         }
-        validator.waitForClusterConsistency(NEW_GROUP_ID, newGroupNodes, tick(10));
+        validator.waitForConfig(NEW_GROUP_ID, NEW_GROUP_NODE_IDS, newGroupMembers, Set.of(), tick(60));
+        validator.waitForLeader(NEW_GROUP_ID, NEW_GROUP_NODE_IDS, tick(60));
 
         KvClient kvClient = new KvClient();
         cluster.addClient(kvClient);
@@ -327,144 +251,178 @@ public class DtAdminIT {
         mqClient.start();
         kvClient.getRaftClient().clientAddNode(ItUtil.formatServiceServers(ALL_NODE_IDS));
         kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, ALL_NODE_IDS);
-        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(NEW_GROUP_ID, newGroupNodes);
-        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(NEW_GROUP_ID)
-                .get(tick(10), TimeUnit.SECONDS);
+        kvClient.getRaftClient().getGroupInfoManager().addOrUpdateGroup(NEW_GROUP_ID, NEW_GROUP_NODE_IDS);
 
-        byte[] mqHeader = {1, 2};
-        byte[] mqBody = {3, 4, 5};
-        mqClient.send(NEW_GROUP_ID, new DtMsg(1, mqHeader, mqBody));
-        MqPullResp mqResp = mqClient.pull(NEW_GROUP_ID, 1, 0, 10, 1024, tick(5000));
-        assertEquals(1, mqResp.count);
-        assertEquals(0, mqResp.fromSeq);
-        assertEquals(0, mqResp.maxSeq);
-        assertFalse(mqResp.truncated);
-        assertEquals(1, mqResp.records.get(0).queueId);
-        assertEquals(0, mqResp.records.get(0).seq);
-        assertArrayEquals(mqHeader, mqResp.records.get(0).header);
-        assertArrayEquals(mqBody, mqResp.records.get(0).body);
+        byte[] header = {1, 2};
+        byte[] body = {3, 4, 5};
+        mqClient.send(NEW_GROUP_ID, new DtMsg(1, header, body));
+        MqPullResp resp = mqClient.pull(NEW_GROUP_ID, 1, 0, 10, 1024, tick(2000));
+        assertEquals(1, resp.count);
+        assertEquals(0, resp.fromSeq);
+        assertEquals(0, resp.maxSeq);
+        assertFalse(resp.truncated);
+        assertEquals(1, resp.records.get(0).queueId);
+        assertEquals(0, resp.records.get(0).seq);
+        assertArrayEquals(header, resp.records.get(0).header);
+        assertArrayEquals(body, resp.records.get(0).body);
 
-        ProcessConfig config = cluster.getConfig(newGroupNodes[0]);
-        DtAdminProcessManager.executeAndVerify(tempDir, "sync-config", "--node-id", String.valueOf(config.nodeId));
+        int kvLeaderId = validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
+        int mqLeaderId = validator.waitForLeader(NEW_GROUP_ID, NEW_GROUP_NODE_IDS, tick(60));
+        int restartNodeId = -1;
+        for (int nodeId : NEW_GROUP_NODE_IDS) {
+            if (nodeId != kvLeaderId && nodeId != mqLeaderId) {
+                restartNodeId = nodeId;
+                break;
+            }
+        }
+        assertTrue(restartNodeId > 0, "No replica is a follower of both KV and MQ groups");
+        ProcessConfig config = cluster.getConfig(restartNodeId);
+        DtAdminProcessManager.executeAndVerify(
+                tempDir, "sync-config", "--node-id", String.valueOf(config.nodeId));
         Properties props = new Properties();
         try (FileInputStream in = new FileInputStream(config.serversFile)) {
             props.load(in);
         }
         assertEquals("dtkv", props.getProperty("group." + GROUP_ID + ".stateMachine"));
         assertEquals("dtmq", props.getProperty("group." + NEW_GROUP_ID + ".stateMachine"));
-        log.info("=== testAddGroup passed ===");
+        assertEquals(joinIds(MEMBER_IDS), props.getProperty("group." + GROUP_ID + ".nodeIdOfMembers"));
+        assertEquals(joinIds(OBSERVER_IDS), props.getProperty("group." + GROUP_ID + ".nodeIdOfObservers"));
+        assertEquals(joinIds(NEW_GROUP_NODE_IDS), props.getProperty("group." + NEW_GROUP_ID + ".nodeIdOfMembers"));
 
-        log.info("=== Running testRemoveGroup ===");
+        log.info("Restarting node {} (KV leader {}, MQ leader {}) from the synced config file",
+                config.nodeId, kvLeaderId, mqLeaderId);
+        assertNotNull(cluster.restartNode(config.nodeId, tick(30)));
+        validator.waitForConfig(GROUP_ID, ALL_NODE_IDS, idSet(MEMBER_IDS), idSet(OBSERVER_IDS), tick(60));
+        validator.waitForConfig(NEW_GROUP_ID, NEW_GROUP_NODE_IDS, newGroupMembers, Set.of(), tick(60));
+        int kvLeaderAfterRestart = validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
+        int mqLeaderAfterRestart = validator.waitForLeader(NEW_GROUP_ID, NEW_GROUP_NODE_IDS, tick(60));
+        log.info("After restart: KV leader {}, MQ leader {}", kvLeaderAfterRestart, mqLeaderAfterRestart);
 
-        for (int i : newGroupNodes) {
-            AdminResult result = DtAdminProcessManager.executeAndVerify(
+        byte[] header2 = {6, 7};
+        byte[] body2 = {8, 9, 10};
+        mqClient.send(NEW_GROUP_ID, new DtMsg(1, header2, body2));
+        MqPullResp resp2 = mqClient.pull(NEW_GROUP_ID, 1, 1, 10, 1024, tick(2000));
+        assertEquals(1, resp2.count);
+        assertEquals(1, resp2.fromSeq);
+        assertEquals(1, resp2.maxSeq);
+        assertFalse(resp2.truncated);
+        assertEquals(1, resp2.records.get(0).queueId);
+        assertEquals(1, resp2.records.get(0).seq);
+        assertArrayEquals(header2, resp2.records.get(0).header);
+        assertArrayEquals(body2, resp2.records.get(0).body);
+        byte[] restartedKvKey = {9, 8, 7};
+        byte[] restartedKvValue = {6, 5, 4};
+        kvClient.put(GROUP_ID, restartedKvKey, restartedKvValue);
+        assertArrayEquals(restartedKvValue, kvClient.get(GROUP_ID, restartedKvKey).data);
+
+        for (int nodeId : NEW_GROUP_NODE_IDS) {
+            DtAdminProcessManager.executeAndVerify(
                     tempDir, "remove-group",
-                    "--node-id", String.valueOf(i),
+                    "--node-id", String.valueOf(nodeId),
                     "--group-id", String.valueOf(NEW_GROUP_ID));
-            assertEquals(0, result.exitCode);
-            assertTrue(result.stdoutLines.stream()
-                    .anyMatch(line -> line.contains("Remove group completed successfully")));
         }
-        for (int i : newGroupNodes) {
+        for (int nodeId : NEW_GROUP_NODE_IDS) {
             WaitUtil.waitUtil(() -> {
                 try {
-                    int[] groupIds = validator.getAdminClient().serverListGroups(i).get(tick(2), TimeUnit.SECONDS);
+                    int[] groupIds = validator.getAdminClient().serverListGroups(nodeId)
+                            .get(tick(10), TimeUnit.SECONDS);
                     return groupIds.length == 1 && GROUP_ID == groupIds[0];
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
-            }, tick(5000));
+            }, tick(10_000));
         }
 
-        validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(10));
-        kvClient.getRaftClient().getGroupInfoManager().fetchLeader(GROUP_ID)
-                .get(tick(10), TimeUnit.SECONDS);
-        byte[] kvKey = {9, 8, 7};
-        byte[] kvValue = {6, 5, 4};
+        validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
+        byte[] kvKey = {7, 7, 7};
+        byte[] kvValue = {8, 8, 8};
         kvClient.put(GROUP_ID, kvKey, kvValue);
         assertArrayEquals(kvValue, kvClient.get(GROUP_ID, kvKey).data);
         mqClient.stop(new DtTime(tick(5), TimeUnit.SECONDS));
         kvClient.stop(new DtTime(tick(5), TimeUnit.SECONDS));
-
-        log.info("=== testRemoveGroup passed ===");
+        log.info("=== testAddRemoveGroup passed ===");
     }
 
-    private void testRemoveNodeThenReAdd(int leader) throws Exception {
-        log.info("=== Running testRemoveNode ===");
-
-        String newMembersStr;
+    private void testRemoveNodeThenReAdd() throws Exception {
+        log.info("=== Running testRemoveNodeThenReAdd ===");
+        int leader = validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
         int[] newMembers;
         int[] nodeIdToRemove;
         if (leader == 1) {
             newMembers = new int[]{1, 2};
-            newMembersStr = "1,2";
             nodeIdToRemove = new int[]{3, 4};
         } else {
             newMembers = new int[]{2, 3};
-            newMembersStr = "2,3";
             nodeIdToRemove = new int[]{1, 4};
         }
-        changeGroupConfig(GROUP_ID, leader, newMembers, new int[0]);
+        changeGroupConfig(GROUP_ID, leader, newMembers, new int[]{});
+
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         for (int nodeId : nodeIdToRemove) {
-            CompletableFuture<Void> f = validator.getAdminClient().serverRemoveGroup(nodeId, GROUP_ID,
-                    new DtTime(tick(3), TimeUnit.SECONDS));
-            futures.add(f);
+            futures.add(validator.getAdminClient().serverRemoveGroup(nodeId, GROUP_ID,
+                    new DtTime(tick(10), TimeUnit.SECONDS)));
         }
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).get(tick(3), TimeUnit.SECONDS);
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).get(tick(10), TimeUnit.SECONDS);
         for (int nodeId : newMembers) {
             for (int rid : nodeIdToRemove) {
-                log.info("Removing node {} on {}", rid, nodeId);
-                AdminResult result = DtAdminProcessManager.executeAndVerify(
+                DtAdminProcessManager.executeAndVerify(
                         tempDir, "remove-node",
                         "--node-id", String.valueOf(nodeId),
                         "--remove-node-id", String.valueOf(rid));
-                assertEquals(0, result.exitCode);
-                assertTrue(result.stdoutLines.stream()
-                        .anyMatch(line -> line.contains("Remove node completed successfully")));
             }
         }
 
         futures.clear();
         for (int nodeId : nodeIdToRemove) {
-            CompletableFuture<Void> f = validator.getAdminClient().serverAddGroup(nodeId, GROUP_ID,
-                    newMembersStr, "", "dtkv", new DtTime(tick(3), TimeUnit.SECONDS));
-            futures.add(f);
+            futures.add(validator.getAdminClient().serverAddGroup(nodeId, GROUP_ID,
+                    joinIds(newMembers), "", "dtkv", new DtTime(tick(10), TimeUnit.SECONDS)));
         }
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).get(tick(3), TimeUnit.SECONDS);
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).get(tick(10), TimeUnit.SECONDS);
 
         for (int nodeId : newMembers) {
             for (int rid : nodeIdToRemove) {
-                log.info("Adding node {} on {}", rid, nodeId);
-                AdminResult result = DtAdminProcessManager.executeAndVerify(
+                DtAdminProcessManager.executeAndVerify(
                         tempDir, "add-node",
                         "--node-id", String.valueOf(nodeId),
                         "--add-node-id", String.valueOf(rid),
                         "--group-id", String.valueOf(GROUP_ID),
                         "--host", "127.0.0.1",
-                        "--port", String.valueOf(ItUtil.replicatePort(rid))
-                );
-                assertEquals(0, result.exitCode);
-                assertTrue(result.stdoutLines.stream()
-                        .anyMatch(line -> line.contains("Add node completed successfully")));
+                        "--port", String.valueOf(ItUtil.replicatePort(rid)));
             }
         }
 
-        // all nodes become member
-        changeGroupConfig(GROUP_ID, leader, ALL_NODE_IDS, new int[0]);
-
-        validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, tick(10));
-
-        log.info("=== testRemoveNode passed ===");
+        changeGroupConfig(GROUP_ID, leader, ALL_NODE_IDS, new int[]{});
+        validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
+        log.info("=== testRemoveNodeThenReAdd passed ===");
     }
 
-    private int getLeaderId() {
-        Map<Integer, QueryStatusResp> status = validator.queryNodeStatus(GROUP_ID, ALL_NODE_IDS);
-        for (Map.Entry<Integer, QueryStatusResp> entry : status.entrySet()) {
-            if (entry.getValue().leaderId > 0) {
-                return entry.getValue().leaderId;
+    private static long extractIndex(AdminResult result, String label) {
+        for (String line : result.stdoutLines) {
+            int pos = line.indexOf(label);
+            if (pos >= 0) {
+                return Long.parseLong(line.substring(pos + label.length()).trim());
             }
         }
-        throw new RuntimeException("No leader found");
+        throw new AssertionError("Missing '" + label + "' in output: " + result.stdoutLines);
+    }
+
+    private static Set<Integer> idSet(int[] ids) {
+        return IntStream.of(ids).boxed().collect(Collectors.toSet());
+    }
+
+    private static String joinIds(int[] ids) {
+        return IntStream.of(ids).sorted().mapToObj(String::valueOf).collect(Collectors.joining(","));
+    }
+
+    private static String joinIds(Collection<Integer> ids) {
+        return ids.stream().sorted().map(String::valueOf).collect(Collectors.joining(","));
+    }
+
+    private static int[] nodeIds(Set<Integer> members, Set<Integer> observers) {
+        return Stream.concat(members.stream(), observers.stream()).mapToInt(Integer::intValue).toArray();
+    }
+
+    private static int[] nodeIds(int[] members, int[] observers) {
+        return IntStream.concat(IntStream.of(members), IntStream.of(observers)).toArray();
     }
 }

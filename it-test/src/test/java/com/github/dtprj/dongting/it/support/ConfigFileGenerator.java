@@ -95,12 +95,6 @@ public class ConfigFileGenerator {
         private final Path baseDir;
         private final List<GroupDefinition> groups;
 
-        private Long electTimeout;
-        private Long rpcTimeout;
-        private Long connectTimeout;
-        private Long heartbeatInterval;
-        private Long pingInterval;
-
         public ClusterConfigBuilder(int[] knownNodeIds, int[] startNodeIds, Path baseDir,
                                     GroupDefinition... groups) {
             this.knownNodeIds = checkIds(knownNodeIds, "knownNodeIds", false);
@@ -131,31 +125,6 @@ public class ConfigFileGenerator {
             }
         }
 
-        public ClusterConfigBuilder electTimeout(Long electTimeout) {
-            this.electTimeout = electTimeout;
-            return this;
-        }
-
-        public ClusterConfigBuilder rpcTimeout(Long rpcTimeout) {
-            this.rpcTimeout = rpcTimeout;
-            return this;
-        }
-
-        public ClusterConfigBuilder connectTimeout(Long connectTimeout) {
-            this.connectTimeout = connectTimeout;
-            return this;
-        }
-
-        public ClusterConfigBuilder heartbeatInterval(Long heartbeatInterval) {
-            this.heartbeatInterval = heartbeatInterval;
-            return this;
-        }
-
-        public ClusterConfigBuilder pingInterval(Long pingInterval) {
-            this.pingInterval = pingInterval;
-            return this;
-        }
-
         public List<ProcessConfig> build() throws IOException {
             String serversStr = ItUtil.formatReplicateServers(knownNodeIds);
             List<ProcessConfig> result = new ArrayList<>(startNodeIds.length);
@@ -183,21 +152,6 @@ public class ConfigFileGenerator {
             // calcIoThreads() may return 1 on small-heap JVMs (e.g. CI runners), force at least 2
             configProps.setProperty(Bootstrap.NIO_SERVER_PREFIX + ".ioThreads", "2");
 
-            if (electTimeout != null) {
-                configProps.setProperty("electTimeout", String.valueOf(electTimeout));
-            }
-            if (rpcTimeout != null) {
-                configProps.setProperty("rpcTimeout", String.valueOf(rpcTimeout));
-            }
-            if (connectTimeout != null) {
-                configProps.setProperty("connectTimeout", String.valueOf(connectTimeout));
-            }
-            if (heartbeatInterval != null) {
-                configProps.setProperty("heartbeatInterval", String.valueOf(heartbeatInterval));
-            }
-            if (pingInterval != null) {
-                configProps.setProperty("pingInterval", String.valueOf(pingInterval));
-            }
             writeConfigFile(configProps, configFile);
 
             File serversFile = new File(nodeDir, "servers.properties");
