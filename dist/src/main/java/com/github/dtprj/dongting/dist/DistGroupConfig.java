@@ -29,13 +29,12 @@ import java.util.TreeMap;
 import static com.github.dtprj.dongting.dist.Bootstrap.GROUP_PREFIX;
 
 final class DistGroupConfig extends RaftGroupConfigEx {
-    enum Type {
-        dtkv, dtmq
-    }
+    private static final String DTKV = "dtkv";
+    private static final String DTMQ = "dtmq";
 
-    final Type stateMachine;
+    final String stateMachine;
 
-    DistGroupConfig(int groupId, String members, String observers, Type stateMachine,
+    DistGroupConfig(int groupId, String members, String observers, String stateMachine,
                     Properties configProps, Properties serversProps) {
         super(groupId, members, observers);
         this.stateMachine = stateMachine;
@@ -43,8 +42,8 @@ final class DistGroupConfig extends RaftGroupConfigEx {
         PropsUtil.setFieldsFromProps(this, serversProps, GROUP_PREFIX + "." + groupId);
     }
 
-    static Map<Integer, Type> parseGroupTypes(Properties props) {
-        Map<Integer, Type> groups = new TreeMap<>();
+    static Map<Integer, String> parseGroupTypes(Properties props) {
+        Map<Integer, String> groups = new TreeMap<>();
         for (String key : props.stringPropertyNames()) {
             if (!key.startsWith(GROUP_PREFIX + ".")) {
                 continue;
@@ -76,32 +75,30 @@ final class DistGroupConfig extends RaftGroupConfigEx {
         return groups;
     }
 
-    static Type parseType(String key, String value) {
+    static String parseType(String key, String value) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Missing " + key + " (expected dtkv or dtmq)");
         }
         value = value.trim();
-        for (Type type : Type.values()) {
-            if (type.name().equalsIgnoreCase(value)) {
-                return type;
-            }
+        if (DTKV.equalsIgnoreCase(value)) {
+            return DTKV;
+        } else if (DTMQ.equalsIgnoreCase(value)) {
+            return DTMQ;
         }
         throw new IllegalArgumentException("Invalid " + key + ": " + value + " (expected dtkv or dtmq)");
     }
 
     StateMachine createStateMachine(Properties serversProps) {
         String prefix = GROUP_PREFIX + "." + groupId;
-        switch (stateMachine) {
-            case dtkv:
-                KvServerConfig kvConfig = new KvServerConfig();
-                PropsUtil.setFieldsFromProps(kvConfig, serversProps, prefix);
-                return new DtKV(this, kvConfig);
-            case dtmq:
-                MqServerConfig mqConfig = new MqServerConfig();
-                PropsUtil.setFieldsFromProps(mqConfig, serversProps, prefix);
-                return new DtMQ(this, mqConfig);
-            default:
-                throw new IllegalStateException("Unknown state machine: " + stateMachine);
+        if (DTKV.equals(stateMachine)) {
+            KvServerConfig kvConfig = new KvServerConfig();
+            PropsUtil.setFieldsFromProps(kvConfig, serversProps, prefix);
+            return new DtKV(this, kvConfig);
+        } else if (DTMQ.equals(stateMachine)) {
+            MqServerConfig mqConfig = new MqServerConfig();
+            PropsUtil.setFieldsFromProps(mqConfig, serversProps, prefix);
+            return new DtMQ(this, mqConfig);
         }
+        throw new IllegalStateException("Unknown state machine: " + stateMachine);
     }
 }

@@ -121,9 +121,9 @@ public class Bootstrap {
                 serverConfig.servicePort = DEFAULT_SERVICE_PORT;
             }
 
-            Map<Integer, DistGroupConfig.Type> groups = DistGroupConfig.parseGroupTypes(serversProps);
+            Map<Integer, String> groups = DistGroupConfig.parseGroupTypes(serversProps);
             this.groupConfigs = new ArrayList<>(groups.size());
-            for (Map.Entry<Integer, DistGroupConfig.Type> entry : groups.entrySet()) {
+            for (Map.Entry<Integer, String> entry : groups.entrySet()) {
                 int groupId = entry.getKey();
                 String prefix = GROUP_PREFIX + "." + groupId;
                 DistGroupConfig groupConfig = new DistGroupConfig(groupId,

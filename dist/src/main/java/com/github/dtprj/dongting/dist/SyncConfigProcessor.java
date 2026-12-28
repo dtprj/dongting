@@ -113,7 +113,7 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
     }
 
     private static final class GroupInfo {
-        final DistGroupConfig.Type stateMachine;
+        final String stateMachine;
         final MembersInfo members;
 
         GroupInfo(RaftGroupImpl group) {

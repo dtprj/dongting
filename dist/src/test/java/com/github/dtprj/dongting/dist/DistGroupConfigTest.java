@@ -40,7 +40,6 @@ class DistGroupConfigTest {
             assertTrue(ex.getMessage().contains("group.7.stateMachine"));
         }
         props.setProperty("group.7.stateMachine", " DtKV ");
-        assertEquals(Map.of(1, DistGroupConfig.Type.dtmq, 7, DistGroupConfig.Type.dtkv),
-                DistGroupConfig.parseGroupTypes(props));
+        assertEquals(Map.of(1, "dtmq", 7, "dtkv"), DistGroupConfig.parseGroupTypes(props));
     }
 }

@@ -359,7 +359,7 @@ public class DtAdmin {
         String observers = getOptionalParam("observers", "");
         String stateMachine;
         try {
-            stateMachine = DistGroupConfig.parseType("--state-machine", getRequiredParam("state-machine")).name();
+            stateMachine = DistGroupConfig.parseType("--state-machine", getRequiredParam("state-machine"));
         } catch (IllegalArgumentException e) {
             throw new UsageEx(e.getMessage());
         }
