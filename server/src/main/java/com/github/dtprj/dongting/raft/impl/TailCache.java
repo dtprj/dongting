@@ -162,7 +162,10 @@ public final class TailCache {
     }
 
     public void cleanAll() {
-        RaftException ex = new RaftException("clean all task");
+        cleanAll(new RaftException("clean all task"));
+    }
+
+    public void cleanAll(Throwable ex) {
         while (firstIndex >= 0) {
             RaftTask t = cache.pollFirst();
             if (cache.size() == 0) {

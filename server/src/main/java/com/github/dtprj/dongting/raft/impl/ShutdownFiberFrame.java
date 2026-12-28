@@ -24,6 +24,7 @@ import com.github.dtprj.dongting.fiber.FiberGroup;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
+import com.github.dtprj.dongting.raft.server.GroupStopException;
 import com.github.dtprj.dongting.raft.server.RaftFactory;
 
 import java.util.concurrent.TimeUnit;
@@ -119,7 +120,7 @@ public class ShutdownFiberFrame extends FiberFrame<Void> {
 
     private FrameCallResult afterRaftLogClose(Void unused) {
         try {
-            gc.raftStatus.tailCache.cleanAll();
+            gc.raftStatus.tailCache.cleanAll(new GroupStopException(false, "shutdown"));
         } catch (Throwable e) {
             markError(e, "cleanTailCache");
         }

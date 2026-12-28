@@ -593,7 +593,7 @@ class InstallFiberFrame extends AbstractAppendFrame<InstallSnapshotReq> {
 
     private FrameCallResult applyConfigChange(Void unused) {
         RaftUtil.checkStop(getFiberGroup());
-        gc.raftStatus.tailCache.cleanAll();
+        gc.raftStatus.tailCache.cleanAll(new RaftException("install snapshot"));
 
         MemberManager mm = reqInfo.raftGroup.groupComponents.memberManager;
         InstallSnapshotReq req = reqInfo.reqFrame.getBody();

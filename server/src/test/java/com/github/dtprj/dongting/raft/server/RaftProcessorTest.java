@@ -23,6 +23,7 @@ import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.ReqContext;
 import com.github.dtprj.dongting.net.WritePacket;
+import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.GroupComponents;
 import com.github.dtprj.dongting.raft.impl.LinearTaskRunner;
@@ -33,6 +34,7 @@ import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.impl.TailCache;
 import com.github.dtprj.dongting.raft.store.LogHeader;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -50,6 +52,34 @@ class RaftProcessorTest extends BaseFiberTest {
         RaftProcessor.writeErrorResp(new ReqInfo<>(null, req, null), new GroupStopException(retryable));
         assertEquals(CmdCodes.RAFT_GROUP_STOPPED, req.resp.respCode);
         assertEquals("retryable=" + retryable, new String(req.resp.extra, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void testCleanPendingTasksByShutdown() throws Exception {
+        doInFiber(() -> {
+            GroupComponents gc = new GroupComponents();
+            gc.groupConfig = new RaftGroupConfigEx(1, "1,2", "");
+            RaftStatusImpl rs = new RaftStatusImpl(1, new Timestamp());
+            gc.raftStatus = rs;
+            rs.tailCache = new TailCache(gc.groupConfig, rs);
+
+            WriteRequest shutdown = new WriteRequest();
+            shutdown.task.reqData.index = 1;
+            rs.tailCache.put(1, shutdown.task);
+            rs.tailCache.cleanAll(new GroupStopException(false, "shutdown"));
+            assertEquals(CmdCodes.RAFT_GROUP_STOPPED, shutdown.resp.respCode);
+            assertEquals("retryable=false", new String(shutdown.resp.extra, StandardCharsets.UTF_8));
+            assertEquals(0, rs.tailCache.pendingCount);
+            assertEquals(0, rs.tailCache.size());
+
+            WriteRequest snapshot = new WriteRequest();
+            snapshot.task.reqData.index = 2;
+            rs.tailCache.put(2, snapshot.task);
+            rs.tailCache.cleanAll(new RaftException("install snapshot"));
+            assertEquals(CmdCodes.SYS_ERROR, snapshot.resp.respCode);
+            assertEquals(0, rs.tailCache.pendingCount);
+            assertEquals(0, rs.tailCache.size());
+        });
     }
 
     @ParameterizedTest
