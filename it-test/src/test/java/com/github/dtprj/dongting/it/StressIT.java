@@ -15,9 +15,8 @@
  */
 package com.github.dtprj.dongting.it;
 
-import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.dtkv.KvClient;
-import com.github.dtprj.dongting.dtkv.KvClientConfig;
+import com.github.dtprj.dongting.dtmq.MqClient;
 import com.github.dtprj.dongting.it.support.BenchmarkProcessManager;
 import com.github.dtprj.dongting.it.support.BenchmarkProcessManager.BenchmarkConfig;
 import com.github.dtprj.dongting.it.support.BenchmarkProcessManager.BenchmarkProcessInfo;
@@ -30,30 +29,35 @@ import com.github.dtprj.dongting.it.support.ConfigFileGenerator.ProcessConfig;
 import com.github.dtprj.dongting.it.support.FaultInjector;
 import com.github.dtprj.dongting.it.support.ItUtil;
 import com.github.dtprj.dongting.it.support.StressAdvancedValidator;
+import com.github.dtprj.dongting.it.support.StressClients;
 import com.github.dtprj.dongting.it.support.StressLockValidator;
+import com.github.dtprj.dongting.it.support.StressMqValidator;
 import com.github.dtprj.dongting.it.support.StressRwValidator;
+import com.github.dtprj.dongting.it.support.StressState;
+import com.github.dtprj.dongting.it.support.StressStats;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
-import com.github.dtprj.dongting.net.NioClient;
-import com.github.dtprj.dongting.net.NioClientConfig;
-import com.github.dtprj.dongting.raft.RaftClientConfig;
+import com.github.dtprj.dongting.raft.QueryStatusResp;
 import com.github.dtprj.dongting.test.TestDir;
 import com.github.dtprj.dongting.test.Tick;
-import com.github.dtprj.dongting.test.WaitUtil;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 
 import java.io.File;
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTKV;
-import static org.junit.jupiter.api.Assertions.*;
+import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTMQ;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Stress test for linearizability with optional fault injection and background load.
@@ -68,397 +72,773 @@ public class StressIT {
     private static final long DEFAULT_RUN_SECONDS = 30;
     private static final int WRITE_READ_VALIDATOR_THREADS = 2;
     private static final int LOCK_VALIDATORS = 2;
-    private static final int TRANSACTION_VALIDATOR_THREADS = 2;
     private static final int VALIDATOR_KEY_SPACE = 10000;
-    private static final int BACKGROUND_MAX_PENDING = 2000 / Tick.tick(1);
-    private static final long LOCK_LEASE_MILLIS = 45000;
+    private static final int BACKGROUND_MAX_PENDING = 200;
+    private static final long MANUAL_LOCK_LEASE_MILLIS = 45000;
+    private static final long AUTO_RENEWAL_LEASE_MILLIS = 10000;
+    private static final long TEMP_NODE_TTL_MILLIS = 45000;
+
+    private static final int PROGRESS_STALL_SECONDS = 30;
+    private static final int BENCHMARK_STALL_SECONDS = 30;
+    private static final int BENCHMARK_DURATION_MARGIN_SECONDS = 60;
+    private static final int LIFECYCLE_GRACE_SECONDS = 150;
+    private static final int HEALTH_CHECK_INTERVAL_SECONDS = 10;
+    private static final int HEALTH_CHECK_TIMEOUT_SECONDS = 5;
+    private static final int FINAL_HEALTH_TIMEOUT_SECONDS = 30;
+    private static final int NODE_STOP_TIMEOUT_SECONDS = 30;
+    private static final int INJECTOR_JOIN_TIMEOUT_SECONDS = 120;
+    private static final int VALIDATOR_JOIN_TIMEOUT_SECONDS = 90;
+    private static final int VALIDATOR_INTERRUPT_JOIN_SECONDS = 15;
 
     // Cluster configuration
-    private static final int GROUP_ID = 1;
+    private static final int KV_GROUP_ID = 1;
+    private static final int MQ_GROUP_ID = 2;
+    private static final int[] GROUP_IDS = {KV_GROUP_ID, MQ_GROUP_ID};
+    private static final String[] GROUP_STATE_MACHINES = {DTKV, DTMQ};
+    private static final int DEFAULT_MQ_RETENTION_MINUTES = 10;
     private static final int[] MEMBER_IDS = {1, 2, 3};
     public static final int[] ALL_NODE_IDS = {1, 2, 3, 4};
     public static final int OBSERVER_ID = 4;
 
-    private final AtomicBoolean failed = new AtomicBoolean();
-
-    private final AtomicBoolean stop = new AtomicBoolean();
-
-    private final BootstrapProcessManager processManager = new BootstrapProcessManager();
-    private final BenchmarkProcessManager benchmarkManager = new BenchmarkProcessManager();
-    private final ClusterValidator clusterValidator = new ClusterValidator();
-    private final FaultInjector faultInjector = new FaultInjector(GROUP_ID, MEMBER_IDS,
-              processManager, clusterValidator, stop);
+    private StressState state;
+    private StressClients stressClients;
+    private BootstrapProcessManager processManager;
+    private BenchmarkProcessManager benchmarkManager;
+    private ClusterValidator clusterValidator;
+    private FaultInjector faultInjector;
     private BenchmarkProcessInfo putProcess;
     private BenchmarkProcessInfo getProcess;
-    private List<Thread> writeReadValidatorThreads;
-    private List<Thread> lockValidatorThreads;
-    private Thread advancedValidatorThread;
+    private final List<Thread> validatorThreads = new ArrayList<>();
+    private ScheduledExecutorService scheduler;
+    private Thread shutdownHook;
+    private final AtomicBoolean shutdownStarted = new AtomicBoolean();
+
+    private File baseDirFile;
+    private boolean reuseTestDir;
+    private boolean fullSize;
+    private boolean mockFault;
+    private boolean benchmark;
+    private long duration;
+    private int saveSnapshotSeconds;
+    private int mqRetentionMinutes;
+    private long benchmarkStartNanos;
+    private boolean clusterStarted;
+    private Thread testThread;
+    private Thread lifecycleWatchdog;
+    private final AtomicBoolean lifecycleDone = new AtomicBoolean();
+    private long lastHealthCheckNanos;
+    private long healthCheckCount;
 
     @Test
-    @Timeout(value = 365, unit = TimeUnit.DAYS)
     void test() throws Exception {
         long duration = Long.parseLong(System.getProperty("duration", String.valueOf(DEFAULT_RUN_SECONDS)));
-        boolean mockFault = "".equals(System.getProperty("mockFault"))
-                || "true".equalsIgnoreCase(System.getProperty("mockFault"));
-        boolean benchmark = "".equals(System.getProperty("benchmark"))
-                || "true".equalsIgnoreCase(System.getProperty("benchmark"));
-        runStressTest(duration, mockFault, benchmark);
+        if (duration < 0) {
+            throw new IllegalArgumentException("duration must not be negative: " + duration);
+        }
+        boolean mockFault = booleanProperty("mockFault", false);
+        boolean benchmark = booleanProperty("benchmark", false);
+        boolean fullSize = booleanProperty("fullSize", true);
+        boolean reuseTestDir = Boolean.parseBoolean(System.getProperty("reuseTestDir", "false"));
+        long seed = Long.parseLong(System.getProperty("seed", String.valueOf(System.nanoTime())));
+        String snapshotProperty = System.getProperty("saveSnapshotSeconds");
+        int saveSnapshotSeconds = snapshotProperty == null ? -1 : Integer.parseInt(snapshotProperty);
+        if (saveSnapshotSeconds == 0 || saveSnapshotSeconds < -1) {
+            throw new IllegalArgumentException("saveSnapshotSeconds must be positive: " + saveSnapshotSeconds);
+        }
+        int mqRetentionMinutes = Integer.parseInt(System.getProperty("mqRetentionMinutes",
+                String.valueOf(DEFAULT_MQ_RETENTION_MINUTES)));
+        if (mqRetentionMinutes <= 0) {
+            throw new IllegalArgumentException("mqRetentionMinutes must be positive: " + mqRetentionMinutes);
+        }
+        this.state = new StressState(seed);
+        this.testThread = Thread.currentThread();
+        if (duration > 0) {
+            startLifecycleWatchdog(TimeUnit.SECONDS.toNanos(
+                    duration + Tick.tick(LIFECYCLE_GRACE_SECONDS)));
+        }
+        try {
+            runStressTest(duration, mockFault, benchmark, fullSize, reuseTestDir, saveSnapshotSeconds,
+                    mqRetentionMinutes, seed);
+        } finally {
+            stopLifecycleWatchdog();
+        }
+        state.throwIfFailed();
     }
 
-    private void runStressTest(long seconds, boolean mockFault, boolean benchmark) throws Exception {
-        boolean reuseTestDir = Boolean.parseBoolean(System.getProperty("reuseTestDir", "false"));
-        File baseDirFile = reuseTestDir
+    private static boolean booleanProperty(String name, boolean defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null) {
+            return defaultValue;
+        }
+        return value.isEmpty() || "true".equalsIgnoreCase(value);
+    }
+
+    private void runStressTest(long seconds, boolean mockFault, boolean benchmark, boolean fullSize,
+                               boolean reuseTestDir, int saveSnapshotSeconds, int mqRetentionMinutes,
+                               long seed) throws Exception {
+        this.duration = seconds;
+        this.mockFault = mockFault;
+        this.benchmark = benchmark;
+        this.fullSize = fullSize;
+        this.reuseTestDir = reuseTestDir;
+        this.saveSnapshotSeconds = saveSnapshotSeconds;
+        this.mqRetentionMinutes = mqRetentionMinutes;
+        this.processManager = new BootstrapProcessManager();
+        this.benchmarkManager = new BenchmarkProcessManager();
+        this.clusterValidator = new ClusterValidator();
+        this.stressClients = new StressClients();
+
+        baseDirFile = reuseTestDir
                 ? TestDir.createTestDirWithoutSuffix(StressIT.class.getSimpleName())
                 : TestDir.createTestDir(StressIT.class.getSimpleName());
         Path baseDirPath = baseDirFile.toPath();
 
         log.info("=== Starting StressIT ===");
         log.info("Temp directory: {}", baseDirPath);
-        log.info("Reuse test directory: {}", reuseTestDir);
+        log.info("Reuse test directory: {}, fullSize storage: {}, seed: {}", reuseTestDir, fullSize, seed);
+        log.info("saveSnapshotSeconds override: {}", saveSnapshotSeconds > 0 ? saveSnapshotSeconds : "default");
+        log.info("MQ retention minutes: {}", mqRetentionMinutes);
+        log.info("Test duration: {}, mockFault: {}, benchmark: {}", seconds == 0 ? "FOREVER" : seconds + " seconds",
+                mockFault, benchmark);
+        log.info("Write-Read validators: {}, lock validators: {}", WRITE_READ_VALIDATOR_THREADS, LOCK_VALIDATORS);
+        log.info("Manual lock lease: {}ms, auto-renewal lease: {}ms, temp node TTL: {}ms",
+                MANUAL_LOCK_LEASE_MILLIS, AUTO_RENEWAL_LEASE_MILLIS, TEMP_NODE_TTL_MILLIS);
 
-        if (seconds == 0) {
-            log.info("Test duration: FOREVER");
-        } else {
-            log.info("Test duration: {} seconds", seconds);
-        }
-
-        log.info("Fault injection interval: {} seconds", faultInjector.intervalSeconds);
-        log.info("Write-Read validators: {}", WRITE_READ_VALIDATOR_THREADS);
-        log.info("Lock validator pairs: {}", LOCK_VALIDATORS);
-        log.info("Transaction validators: {}", TRANSACTION_VALIDATOR_THREADS);
+        shutdownHook = new Thread(() -> forceStopChildren("JVM shutdown"), "StressIT-ShutdownHook");
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
 
         try {
-            boolean fullSize = seconds == 0;
-            // Step 1: Generate configuration and start cluster
-            log.info("Step 1: Starting 3-node cluster");
-            GroupDefinition group = new GroupDefinition(GROUP_ID, DTKV, MEMBER_IDS, new int[0]);
-            if (fullSize) {
-                group.override("saveSnapshotSeconds", 60);
-            } else {
-                ItUtil.withSmallStorage(group);
-            }
+            GroupDefinition kvGroup = ItUtil.withStressStorage(
+                    new GroupDefinition(KV_GROUP_ID, DTKV, MEMBER_IDS, new int[0]), fullSize);
+            kvGroup = ItUtil.withSnapshotSeconds(kvGroup, saveSnapshotSeconds);
+            GroupDefinition mqGroup = ItUtil.withStressStorage(
+                    new GroupDefinition(MQ_GROUP_ID, DTMQ, MEMBER_IDS, new int[0]), fullSize);
+            mqGroup = ItUtil.withSnapshotSeconds(mqGroup, saveSnapshotSeconds)
+                    .override("logRetentionMinutes", mqRetentionMinutes);
             List<ProcessConfig> configs = new ConfigFileGenerator.ClusterConfigBuilder(
-                    ALL_NODE_IDS, MEMBER_IDS, baseDirPath, group)
-                    .build();
-
+                    ALL_NODE_IDS, MEMBER_IDS, baseDirPath, kvGroup, mqGroup).build();
             for (ProcessConfig config : configs) {
-                assertTrue(processManager.startNode(config, Tick.tick(10)));
-                log.info("Node {} started successfully", config.nodeId);
+                if (!processManager.startNode(config, Tick.tick(10))) {
+                    throw new IllegalStateException("Failed to start node " + config.nodeId);
+                }
             }
 
-            log.info("Step 2: Waiting for leader election");
-            clusterValidator.initialize(MEMBER_IDS, GROUP_ID);
-
-            faultInjector.setBaseDir(baseDirPath);
-            faultInjector.setFullSize(fullSize);
+            clusterValidator.initialize(MEMBER_IDS, KV_GROUP_ID);
+            clusterValidator.addGroupInfo(MQ_GROUP_ID, MEMBER_IDS);
+            faultInjector = new FaultInjector(GROUP_IDS, GROUP_STATE_MACHINES, MEMBER_IDS,
+                    processManager, clusterValidator, state, baseDirPath, fullSize,
+                    saveSnapshotSeconds, mqRetentionMinutes, seed);
+            log.info("Fault injection interval: {} seconds", faultInjector.intervalSeconds());
             faultInjector.detectObserverStatus();
 
-            int leaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(GROUP_ID, Tick.tick(60));
-            log.info("Cluster ready, leader is {}", leaderId);
+            int kvLeaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(KV_GROUP_ID, Tick.tick(60));
+            int mqLeaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(MQ_GROUP_ID, Tick.tick(60));
+            clusterStarted = true;
+            log.info("Cluster ready, kvLeader={}, mqLeader={}", kvLeaderId, mqLeaderId);
 
+            startValidators(seed);
 
-            // Step 3: Start validator threads
-            log.info("Step 3: Starting validator threads");
-
-            // Start StressRwValidator
-            writeReadValidatorThreads = new ArrayList<>();
-            for (int i = 0; i < WRITE_READ_VALIDATOR_THREADS; i++) {
-                StressRwValidator wrValidator = new StressRwValidator(
-                        GROUP_ID, i, VALIDATOR_KEY_SPACE, this::createKvClient, stop);
-                Thread t = new Thread(wrValidator);
-                t.start();
-                writeReadValidatorThreads.add(t);
-            }
-
-            // Start StressLockValidator (in pairs)
-            lockValidatorThreads = new ArrayList<>();
-            for (int i = 0; i < LOCK_VALIDATORS; i++) {
-                StressLockValidator lockValidator = new StressLockValidator(GROUP_ID, i, LOCK_LEASE_MILLIS,
-                        this::createKvClient, stop, failed);
-                Thread t = new Thread(lockValidator);
-                t.start();
-                lockValidatorThreads.add(t);
-            }
-
-            advancedValidatorThread = new Thread(new StressAdvancedValidator(
-                    GROUP_ID, LOCK_LEASE_MILLIS, this::createKvClient, stop));
-            advancedValidatorThread.start();
-
-            log.info("All validators started");
-            WaitUtil.waitUtil(() -> StressLockValidator.manualVerifyCount.get() > 0
-                    && StressLockValidator.autoVerifyCount.get() > 0, Tick.tick(30_000));
-
-            // Step 4: Start background pressure processes
             if (benchmark) {
-                log.info("Step 4: Starting background pressure processes");
-                String servers = ItUtil.formatServiceServers(MEMBER_IDS);
-
-                File putBenchDir = new File(baseDirPath.toFile(), "benchmark-put");
-                if (!putBenchDir.exists()) {
-                    assertTrue(putBenchDir.mkdirs());
-                }
-                BenchmarkConfig putConfig = new BenchmarkConfig("put", BACKGROUND_MAX_PENDING, 1,
-                        servers, GROUP_ID, putBenchDir);
-                putProcess = benchmarkManager.startBenchmark(putConfig);
-                log.info("PUT benchmark process started");
-
-                File getBenchDir = new File(baseDirPath.toFile(), "benchmark-get");
-                if (!getBenchDir.exists()) {
-                    assertTrue(getBenchDir.mkdirs());
-                }
-                BenchmarkConfig getConfig = new BenchmarkConfig("get", BACKGROUND_MAX_PENDING, 1,
-                        servers, GROUP_ID, getBenchDir);
-                getProcess = benchmarkManager.startBenchmark(getConfig);
-                log.info("GET benchmark process started");
+                startBenchmarkProcesses();
             }
 
-            // Step 5: Start fault injection scheduler
+            long workloadStart = System.nanoTime();
+            long workloadEnd = seconds == 0 ? Long.MAX_VALUE
+                    : workloadStart + TimeUnit.SECONDS.toNanos(seconds);
+
             if (mockFault) {
-                log.info("Step 5: Starting fault injection scheduler");
                 faultInjector.start();
-                log.info("Fault injection scheduler started");
             }
+            startMonitor();
 
-            DtUtil.SCHEDULED_SERVICE.scheduleAtFixedRate(this::printTestReport, 1, 1, TimeUnit.MINUTES);
-
-            // Step 6: Run for specified duration
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try {
-                    shutdown(mockFault, benchmark, true);
-                } catch (Exception e) {
-                    log.warn("Shutdown hook interrupted", e);
+            while (!state.isStopRequested() && !state.isFailed()) {
+                if (duration > 0 && System.nanoTime() - workloadEnd >= 0) {
+                    break;
                 }
-            }));
-
-            log.info("Step 6: Running test for {} ", seconds == 0 ? "FOREVER" : (seconds + " seconds"));
-            long startTime = System.currentTimeMillis();
-            while (!failed.get() && (seconds == 0 || System.currentTimeMillis() - startTime < seconds * 1000)) {
                 Thread.sleep(1000);
-
-                // Check for consistency violations
-                if (StressRwValidator.violationCount.get() > 0 || StressLockValidator.violationCount.get() > 0
-                        || StressAdvancedValidator.violationCount.get() > 0) {
-                    log.error("Consistency violation detected, stopping test");
+                if (state.isStopRequested() || state.isFailed()) {
                     break;
                 }
-                if (mockFault && !faultInjector.isAlive()) {
-                    failed.set(true);
-                    log.error("Fault injection thread is not alive, stopping test");
-                    break;
-                }
-                for (Thread thread : writeReadValidatorThreads) {
-                    if (!thread.isAlive()) {
-                        failed.set(true);
-                        log.error("WriteReadValidator thread is not alive, stopping test");
-                        break;
-                    }
-                }
-                for (Thread thread : lockValidatorThreads) {
-                    if (!thread.isAlive()) {
-                        failed.set(true);
-                        log.error("LockValidator thread is not alive, stopping test");
-                        break;
-                    }
-                }
-                if (!advancedValidatorThread.isAlive()) {
-                    failed.set(true);
-                    log.error("AdvancedValidator thread is not alive, stopping test");
-                    break;
-                }
+                monitorOnce();
             }
-
-            log.info("Test duration completed");
+            if (!state.isFailed()) {
+                log.info("Workload duration completed, groups={}, duration={}", Arrays.toString(GROUP_IDS),
+                        seconds == 0 ? "FOREVER" : seconds + "s");
+            }
         } catch (InterruptedException e) {
-            log.info("Test interrupted");
+            Thread.currentThread().interrupt();
+            state.fail("StressIT interrupted", e);
         } catch (Throwable e) {
-            failed.set(true);
-            log.error("Test failed with exception", e);
-
-            log.error("=== Diagnostic Information ===");
-            for (ProcessInfo processInfo : processManager.getProcesses()) {
-                log.error("Process {} is alive: {}",
-                        processInfo.config.nodeId, processInfo.process.isAlive());
-                StringBuilder logs = processManager.collectLogs(processInfo);
-                log.error("Process {} logs:\n{}", processInfo.config.nodeId, logs);
-            }
-
-            throw e;
+            state.fail("StressIT failed", e);
         } finally {
-            shutdown(mockFault, benchmark, false);
+            if (state.isFailed()) {
+                logFailureDiagnostics();
+            }
+            try {
+                normalShutdown();
+            } catch (Throwable e) {
+                state.fail("StressIT shutdown failed", e);
+            }
+            if (scheduler != null) {
+                scheduler.shutdownNow();
+            }
+            try {
+                if (shutdownHook != null) {
+                    Runtime.getRuntime().removeShutdownHook(shutdownHook);
+                }
+            } catch (IllegalStateException ignored) {
+                // JVM shutdown is already running
+            }
         }
-        assertEquals(0, StressRwValidator.violationCount.get());
-        assertEquals(0, StressLockValidator.violationCount.get());
-        assertTrue(StressLockValidator.manualVerifyCount.get() > 0, "No manual lock checks completed");
-        assertTrue(StressLockValidator.autoVerifyCount.get() > 0, "No auto-renewal lock checks completed");
-        assertEquals(0, StressAdvancedValidator.violationCount.get());
-        assertFalse(failed.get());
+
+        if (state.isFailed()) {
+            state.throwIfFailed();
+        }
+        assertProgress();
         if (!reuseTestDir) {
             ItUtil.deleteDir(baseDirFile);
         }
     }
 
-    private synchronized void shutdown(boolean mockFault, boolean benchmark, boolean force) throws InterruptedException {
-        // Signal validators to stop gracefully
-        if (stop.get()) {
+    private void startValidators(long seed) {
+        for (int i = 0; i < WRITE_READ_VALIDATOR_THREADS; i++) {
+            KvClient client = stressClients.createKvClient("StressRwValidator" + i, UUID.randomUUID(),
+                    KV_GROUP_ID, MEMBER_IDS);
+            StressRwValidator validator = new StressRwValidator(KV_GROUP_ID, i, VALIDATOR_KEY_SPACE,
+                    client, state, seed);
+            startValidatorThread(new Thread(validator, "StressRwValidator-" + i));
+        }
+        for (int i = 0; i < LOCK_VALIDATORS; i++) {
+            KvClient client1 = stressClients.createKvClient("StressLockValidator" + i + "_1",
+                    StressLockValidator.clientUuid(i, 1), KV_GROUP_ID, MEMBER_IDS);
+            KvClient client2 = stressClients.createKvClient("StressLockValidator" + i + "_2",
+                    StressLockValidator.clientUuid(i, 2), KV_GROUP_ID, MEMBER_IDS);
+            StressLockValidator validator = new StressLockValidator(KV_GROUP_ID, i,
+                    MANUAL_LOCK_LEASE_MILLIS, AUTO_RENEWAL_LEASE_MILLIS, client1, client2, state);
+            startValidatorThread(new Thread(validator, "StressLockValidator-" + i));
+        }
+        KvClient advancedClient = stressClients.createKvClient("StressAdvancedValidator",
+                StressAdvancedValidator.CLIENT_ID, KV_GROUP_ID, MEMBER_IDS);
+        StressAdvancedValidator advancedValidator = new StressAdvancedValidator(KV_GROUP_ID,
+                TEMP_NODE_TTL_MILLIS, advancedClient, state, seed);
+        startValidatorThread(new Thread(advancedValidator, "StressAdvancedValidator"));
+        MqClient mqClient = stressClients.createMqClient("StressMqValidator", UUID.randomUUID(),
+                MQ_GROUP_ID, MEMBER_IDS);
+        StressMqValidator mqValidator = new StressMqValidator(MQ_GROUP_ID, mqClient, state, seed);
+        startValidatorThread(new Thread(mqValidator, "StressMqValidator"));
+        log.info("All validators started");
+    }
+
+    private void startValidatorThread(Thread thread) {
+        thread.setUncaughtExceptionHandler((t, e) -> state.fail("Uncaught exception in " + t.getName(), e));
+        thread.start();
+        validatorThreads.add(thread);
+    }
+
+    private void startBenchmarkProcesses() throws Exception {
+        String servers = ItUtil.formatServiceServers(MEMBER_IDS);
+        int maxPending = Integer.parseInt(System.getProperty("benchmarkMaxPending",
+                String.valueOf(BACKGROUND_MAX_PENDING)));
+        if (maxPending <= 0) {
+            throw new IllegalArgumentException("benchmarkMaxPending must be positive: " + maxPending);
+        }
+        int benchDuration;
+        if (duration == 0) {
+            benchDuration = Integer.MAX_VALUE;
+        } else {
+            benchDuration = (int) Math.min(Integer.MAX_VALUE, duration + BENCHMARK_DURATION_MARGIN_SECONDS);
+        }
+        putProcess = startBenchmarkProcess("put", maxPending, servers, "benchmark-put", benchDuration);
+        getProcess = startBenchmarkProcess("get", maxPending, servers, "benchmark-get", benchDuration);
+        benchmarkStartNanos = System.nanoTime();
+        log.info("Benchmark processes started, maxPending={}, duration={}s", maxPending, benchDuration);
+    }
+
+    private BenchmarkProcessInfo startBenchmarkProcess(String op, int maxPending, String servers,
+                                                       String dirName, int benchDuration) throws Exception {
+        File benchDir = new File(baseDirFile, dirName);
+        if (!benchDir.exists() && !benchDir.mkdirs()) {
+            throw new IllegalStateException("Failed to create benchmark directory: " + benchDir);
+        }
+        BenchmarkConfig config = new BenchmarkConfig(op, maxPending, 1, servers, KV_GROUP_ID, benchDir,
+                benchDuration);
+        return benchmarkManager.startBenchmark(config);
+    }
+
+    private void startMonitor() {
+        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "StressIT-Monitor");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.scheduleAtFixedRate(() -> {
+            try {
+                printTestReport();
+            } catch (Throwable e) {
+                state.fail("StressIT monitor report failed", e);
+            }
+        }, 60, 60, TimeUnit.SECONDS);
+    }
+
+    private void monitorOnce() throws InterruptedException {
+        if (state.isFailed()) {
             return;
         }
-        stop.set(true);
-
-        log.info("Shutting down StressIT");
-
-        if (!force) {
-            // Step 7: Stop fault injector
-            if (mockFault) {
-                faultInjector.interrupt();
-                faultInjector.join(60 * 1000);
-            }
-
-            // Close validator
-            try {
-                clusterValidator.close();
-            } catch (Exception e) {
-                log.warn("Error closing validator", e);
-            }
-
-            // Step 8: Stop validators
-            if (writeReadValidatorThreads != null) {
-                for (Thread thread : writeReadValidatorThreads) {
-                    thread.interrupt();
-                    joinValidatorThread(thread);
-                }
-            }
-            if (lockValidatorThreads != null) {
-                // Lock validators poll the stop flag; wait for them without interrupting their cleanup.
-                for (Thread thread : lockValidatorThreads) {
-                    joinValidatorThread(thread, 45_000);
-                }
-            }
-            if (advancedValidatorThread != null) {
-                advancedValidatorThread.interrupt();
-                joinValidatorThread(advancedValidatorThread);
+        for (Thread thread : validatorThreads) {
+            if (!thread.isAlive()) {
+                state.fail("Validator thread exited: " + thread.getName());
+                return;
             }
         }
-
-        // Stop benchmark processes
+        if (mockFault && faultInjector != null && !faultInjector.isAlive()) {
+            state.fail("FaultInjector thread exited");
+            return;
+        }
+        long now = System.nanoTime();
+        long stallNanos = TimeUnit.SECONDS.toNanos(Tick.tick(PROGRESS_STALL_SECONDS));
+        long faultEnd = state.getLastFaultEndNanos();
+        if (!state.isInFaultWindow(KV_GROUP_ID)
+                && checkStall(state.getStats().kvProgressCounters(), now, faultEnd, stallNanos)) {
+            return;
+        }
+        if (!state.isInFaultWindow(MQ_GROUP_ID)
+                && checkStall(state.getStats().mqProgressCounters(), now, faultEnd, stallNanos)) {
+            return;
+        }
         if (benchmark) {
-            if (putProcess != null && putProcess.process.isAlive()) {
-                if (force) {
-                    putProcess.process.destroyForcibly();
-                } else {
-                    benchmarkManager.stopBenchmark(putProcess);
+            monitorBenchmarks(now);
+        }
+        periodicHealthCheck(now);
+    }
+
+    private boolean checkStall(List<StressStats.Counter> counters, long now, long faultEnd,
+                               long stallNanos) {
+        for (StressStats.Counter counter : counters) {
+            long baseline = Math.max(counter.lastProgressNanos(), faultEnd);
+            if (now - baseline > stallNanos) {
+                state.fail("No progress for " + Tick.tick(PROGRESS_STALL_SECONDS)
+                        + "s in " + counter.getName() + ", count=" + counter.get());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void periodicHealthCheck(long now) {
+        long intervalNanos = TimeUnit.SECONDS.toNanos(Tick.tick(HEALTH_CHECK_INTERVAL_SECONDS));
+        if (now - lastHealthCheckNanos < intervalNanos) {
+            return;
+        }
+        lastHealthCheckNanos = now;
+        int[] nodeIds = runningNodeIds();
+        if (nodeIds.length == 0) {
+            return;
+        }
+        for (int groupId : GROUP_IDS) {
+            Map<Integer, QueryStatusResp> statuses = clusterValidator.queryNodeStatus(groupId, nodeIds);
+            for (Map.Entry<Integer, QueryStatusResp> entry : statuses.entrySet()) {
+                String problem = terminalErrorProblem(groupId, entry.getKey(), entry.getValue());
+                if (problem != null) {
+                    state.fail("Periodic health check: " + problem);
+                    return;
                 }
             }
-            if (getProcess != null && getProcess.process.isAlive()) {
-                if (force) {
-                    getProcess.process.destroyForcibly();
-                } else {
-                    benchmarkManager.stopBenchmark(getProcess);
+            if (!state.isInFaultWindow(groupId)) {
+                try {
+                    clusterValidator.waitForClusterConsistencyAutoDiscover(groupId,
+                            Tick.tick(HEALTH_CHECK_TIMEOUT_SECONDS));
+                } catch (Throwable e) {
+                    boolean nearFault = state.isInFaultWindow(groupId)
+                            || System.nanoTime() - state.getLastFaultEndNanos()
+                            < TimeUnit.SECONDS.toNanos(Tick.tick(HEALTH_CHECK_TIMEOUT_SECONDS));
+                    if (nearFault) {
+                        log.info("Periodic health check failure ignored near fault window: {}", e.toString());
+                    } else {
+                        state.fail("Periodic health check failed, group=" + groupId, e);
+                        return;
+                    }
+                }
+            }
+        }
+        healthCheckCount++;
+    }
+
+    private int[] runningNodeIds() {
+        List<Integer> ids = new ArrayList<>();
+        for (ProcessInfo processInfo : processManager.getProcesses()) {
+            if (processInfo.process.isAlive()) {
+                ids.add(processInfo.config.nodeId);
+            }
+        }
+        return ids.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static String terminalErrorProblem(int groupId, int nodeId, QueryStatusResp status) {
+        if (status.nodeId != nodeId || status.groupId != groupId) {
+            return "status identity mismatch, expected node=" + nodeId + ", group=" + groupId
+                    + ", actual node=" + status.nodeId + ", group=" + status.groupId;
+        }
+        if (status.isInitFailed()) {
+            return "node " + nodeId + " init failed, firstError=" + status.firstError;
+        }
+        if (status.isBug() || (status.firstError != null && !status.firstError.isBlank())) {
+            return "node " + nodeId + " reported bug, firstError=" + status.firstError;
+        }
+        if (status.isFatalError()) {
+            return "node " + nodeId + " reported fatal error, firstError=" + status.firstError;
+        }
+        return null;
+    }
+
+    private void monitorBenchmarks(long now) throws InterruptedException {
+        BenchmarkProcessInfo[] infos = {putProcess, getProcess};
+        for (BenchmarkProcessInfo info : infos) {
+            if (info == null) {
+                continue;
+            }
+            if (!info.process.isAlive()) {
+                state.fail("Benchmark process exited unexpectedly: " + info.config.operation
+                        + ", exitCode=" + info.process.exitValue());
+                return;
+            }
+            try {
+                benchmarkManager.pollProgress(info);
+            } catch (Exception e) {
+                state.fail("Failed to read benchmark progress: " + info.config.operation, e);
+                return;
+            }
+            if (!state.isInFaultWindow(KV_GROUP_ID)) {
+                long baseline = Math.max(Math.max(info.lastSuccessNanos, benchmarkStartNanos),
+                        state.getLastFaultEndNanos());
+                if (now - baseline > TimeUnit.SECONDS.toNanos(Tick.tick(BENCHMARK_STALL_SECONDS))) {
+                    state.fail("Benchmark produced no successful operation for "
+                            + Tick.tick(BENCHMARK_STALL_SECONDS) + "s: " + info.config.operation);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void normalShutdown() throws InterruptedException {
+        if (!shutdownStarted.compareAndSet(false, true)) {
+            return;
+        }
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
+        log.info("Shutting down StressIT");
+        boolean failedAtStart = state.isFailed();
+
+        if (faultInjector != null) {
+            faultInjector.requestStopScheduling();
+            if (failedAtStart) {
+                faultInjector.interrupt();
+                joinUninterruptibly(faultInjector, TimeUnit.SECONDS.toNanos(Tick.tick(10)));
+            } else {
+                if (!joinUninterruptibly(faultInjector,
+                        TimeUnit.SECONDS.toNanos(Tick.tick(INJECTOR_JOIN_TIMEOUT_SECONDS)))) {
+                    state.fail("FaultInjector did not stop within "
+                            + Tick.tick(INJECTOR_JOIN_TIMEOUT_SECONDS) + "s");
+                    faultInjector.interrupt();
+                    joinUninterruptibly(faultInjector, TimeUnit.SECONDS.toNanos(Tick.tick(10)));
                 }
             }
         }
 
-        // Stop all cluster nodes
-        if (force) {
-            for (ProcessInfo processInfo : processManager.getProcesses()) {
-                if (processInfo.process.isAlive()) {
+        state.requestStop();
+        joinValidators();
+
+        if (!state.isFailed() && clusterStarted) {
+            finalHealthCheck();
+        }
+
+        closeClients();
+        closeAdminClient();
+        stopBenchmarks();
+        stopNodes();
+        if (state.isFailed()) {
+            log.info("StressIT finished with failure");
+        } else {
+            log.info("StressIT finished successfully");
+        }
+        printTestReport();
+    }
+
+    private void joinValidators() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Tick.tick(VALIDATOR_JOIN_TIMEOUT_SECONDS));
+        for (Thread thread : validatorThreads) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining > 0) {
+                joinUninterruptibly(thread, remaining);
+            }
+        }
+        List<Thread> alive = new ArrayList<>();
+        for (Thread thread : validatorThreads) {
+            if (thread.isAlive()) {
+                alive.add(thread);
+            }
+        }
+        if (alive.isEmpty()) {
+            return;
+        }
+        for (Thread thread : alive) {
+            thread.interrupt();
+        }
+        for (Thread thread : alive) {
+            joinUninterruptibly(thread, TimeUnit.SECONDS.toNanos(Tick.tick(VALIDATOR_INTERRUPT_JOIN_SECONDS)));
+            if (thread.isAlive()) {
+                state.fail("Validator thread did not stop: " + thread.getName());
+            }
+        }
+    }
+
+    private void finalHealthCheck() {
+        for (int groupId : GROUP_IDS) {
+            try {
+                int leaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(groupId,
+                        Tick.tick(FINAL_HEALTH_TIMEOUT_SECONDS));
+                log.info("Final health check passed, group={}, leader={}", groupId, leaderId);
+            } catch (Throwable e) {
+                state.fail("Final health check failed, group=" + groupId, e);
+                return;
+            }
+        }
+    }
+
+    private void closeClients() {
+        try {
+            stressClients.closeAll();
+        } catch (Throwable e) {
+            state.fail("Failed to close stress clients", e);
+        }
+    }
+
+    private void closeAdminClient() {
+        try {
+            clusterValidator.close();
+        } catch (Throwable e) {
+            state.fail("Failed to close cluster admin client", e);
+        }
+    }
+
+    private void stopBenchmarks() {
+        BenchmarkProcessInfo[] infos = {putProcess, getProcess};
+        for (BenchmarkProcessInfo info : infos) {
+            if (info == null) {
+                continue;
+            }
+            try {
+                boolean graceful = benchmarkManager.stopBenchmark(info);
+                if (!graceful) {
+                    log.warn("Benchmark {} required force stop", info.config.operation);
+                }
+                if (info.process.isAlive()) {
+                    state.fail("Benchmark process still alive: " + info.config.operation);
+                }
+            } catch (Throwable e) {
+                state.fail("Failed to stop benchmark process: " + info.config.operation, e);
+            }
+        }
+    }
+
+    private void stopNodes() {
+        try {
+            List<Integer> forcedNodes = processManager.stopAllNodes(Tick.tick(NODE_STOP_TIMEOUT_SECONDS));
+            if (!forcedNodes.isEmpty()) {
+                state.fail("Nodes did not stop gracefully: " + forcedNodes);
+            }
+            for (ProcessInfo processInfo : new ArrayList<>(processManager.getProcesses())) {
+                processManager.forceStopNode(processInfo, true);
+                state.fail("Node process still alive after shutdown: " + processInfo.config.nodeId);
+            }
+        } catch (Throwable e) {
+            state.fail("Failed to stop cluster nodes", e);
+        }
+    }
+
+    private void startLifecycleWatchdog(long timeoutNanos) {
+        lifecycleWatchdog = new Thread(() -> {
+            long deadline = System.nanoTime() + timeoutNanos;
+            while (!lifecycleDone.get()) {
+                long rest = deadline - System.nanoTime();
+                if (rest <= 0) {
+                    if (lifecycleDone.compareAndSet(false, true)) {
+                        state.fail("StressIT lifecycle timeout after "
+                                + TimeUnit.NANOSECONDS.toSeconds(timeoutNanos) + "s");
+                        Thread testThread = this.testThread;
+                        if (testThread != null) {
+                            testThread.interrupt();
+                        }
+                        forceStopChildren("lifecycle timeout");
+                    }
+                    return;
+                }
+                try {
+                    Thread.sleep(Math.min(1000, TimeUnit.NANOSECONDS.toMillis(rest) + 1));
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "StressIT-LifecycleWatchdog");
+        lifecycleWatchdog.setDaemon(true);
+        lifecycleWatchdog.start();
+    }
+
+    private void stopLifecycleWatchdog() {
+        lifecycleDone.set(true);
+        Thread watchdog = lifecycleWatchdog;
+        if (watchdog == null) {
+            return;
+        }
+        watchdog.interrupt();
+        boolean interrupted = Thread.interrupted();
+        try {
+            watchdog.join(1000);
+        } catch (InterruptedException e) {
+            interrupted = true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void forceStopChildren(String reason) {
+        log.warn("{} detected, force stopping stress test children", reason);
+        try {
+            if (scheduler != null) {
+                scheduler.shutdownNow();
+            }
+            if (faultInjector != null) {
+                faultInjector.interrupt();
+            }
+            if (putProcess != null) {
+                putProcess.process.destroyForcibly();
+            }
+            if (getProcess != null) {
+                getProcess.process.destroyForcibly();
+            }
+            if (processManager != null) {
+                for (ProcessInfo processInfo : new ArrayList<>(processManager.getProcesses())) {
                     processManager.forceStopNode(processInfo, false);
                 }
             }
-        } else {
-            processManager.stopAllNodes(30);
-        }
-
-        log.info("=== StressIT completed ===");
-
-        printTestReport();
-
-        // Check for violations
-        long totalViolations = StressRwValidator.violationCount.get()
-                + StressLockValidator.violationCount.get()
-                + StressAdvancedValidator.violationCount.get();
-        if (totalViolations > 0 || failed.get()) {
-            log.error("TEST FAILED: consistency violations={}, failed={}", totalViolations, failed.get());
-        } else {
-            log.info("TEST PASSED: No consistency violations detected");
+        } catch (Throwable e) {
+            log.warn("Force cleanup on JVM shutdown failed", e);
         }
     }
 
-    private static final Field uuid1;
-    private static final Field uuid2;
-
-    static {
+    private boolean joinUninterruptibly(Thread thread, long timeoutNanos) {
+        if (thread == null || !thread.isAlive()) {
+            return true;
+        }
+        boolean interrupted = Thread.interrupted();
+        long deadline = System.nanoTime() + timeoutNanos;
         try {
-            uuid1 = NioClient.class.getDeclaredField("uuid1");
-            uuid2 = NioClient.class.getDeclaredField("uuid2");
-            uuid1.setAccessible(true);
-            uuid2.setAccessible(true);
-        } catch (NoSuchFieldException e) {
-            throw new RuntimeException(e);
+            while (thread.isAlive()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    break;
+                }
+                try {
+                    thread.join(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            return !thread.isAlive();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    private KvClient createKvClient(String name, UUID uuid) {
-        try {
-            KvClient client = new KvClient(new KvClientConfig(), new RaftClientConfig(), new NioClientConfig(name));
-            NioClient nioClient = client.getRaftClient().getNioClient();
-            uuid1.set(nioClient, uuid.getMostSignificantBits());
-            uuid2.set(nioClient, uuid.getLeastSignificantBits());
-            client.start();
-
-            String serversStr = ItUtil.formatServiceServers(MEMBER_IDS);
-            client.getRaftClient().clientAddNode(serversStr);
-            client.getRaftClient().getGroupInfoManager().addOrUpdateGroup(GROUP_ID, MEMBER_IDS);
-            return client;
-        } catch (IllegalAccessException e) {
-            throw new RuntimeException(e);
+    private void assertProgress() {
+        StressStats stats = state.getStats();
+        assertTrue(stats.rwVerify.get() > 0, "No successful write-read verification");
+        assertTrue(stats.advancedVerify.get() > 0, "No complete directory verification");
+        assertTrue(stats.watchEvents.get() > 0, "No watch event received");
+        assertTrue(stats.manualLockVerify.get() > 0, "No manual lock verification");
+        assertTrue(stats.autoLockVerify.get() > 0, "No auto-renewal lock verification");
+        assertTrue(stats.autoRenewal.get() > 0, "No auto-renewal observed, lock lease="
+                + AUTO_RENEWAL_LEASE_MILLIS + "ms");
+        assertTrue(stats.mqVerify.get() > 0, "No MQ message verified");
+        assertTrue(stats.mqConfirmed.get() > 0, "No confirmed MQ message verified");
+        if (benchmark) {
+            assertTrue(putProcess != null && putProcess.successCount > 0, "No successful put benchmark operation");
+            assertTrue(getProcess != null && getProcess.successCount > 0, "No successful get benchmark operation");
         }
+        if (!mockFault) {
+            assertEquals(0, stats.operationFailures.get(), "Unexpected tolerated operation failures without fault");
+            assertEquals(0, stats.mqUncertainSent.get(), "Unexpected uncertain MQ sends without fault");
+            assertEquals(0, faultInjector.totalInjectionCount(), "Fault injection must be disabled by default");
+        }
+        log.info("All progress assertions passed");
+    }
+
+    private void logFailureDiagnostics() {
+        log.error("=== StressIT failure diagnostics, seed={} ===", state.getSeed());
+        for (ProcessInfo processInfo : processManager.getProcesses()) {
+            log.error("Process {} is alive: {}", processInfo.config.nodeId, processInfo.process.isAlive());
+            log.error("Process {} logs:\n{}", processInfo.config.nodeId,
+                    processManager.collectLogs(processInfo));
+        }
+        for (BenchmarkProcessInfo info : new BenchmarkProcessInfo[]{putProcess, getProcess}) {
+            if (info != null) {
+                log.error("Benchmark {} alive: {}, stdout: {}, stderr: {}",
+                        info.config.operation, info.process.isAlive(), info.stdoutFile, info.stderrFile);
+            }
+        }
+        log.error("=== End of failure diagnostics ===");
     }
 
     private void printTestReport() {
-        String report = "\n=== StressIT Test Report ===\n"
-                + "\n"
-                + "--- Verification Statistics ---\n"
-                + "Write-Read validation:\n"
-                + "  - Total verifications: " + StressRwValidator.verifyCount.get() + "\n"
-                + "  - Consistency violations: " + StressRwValidator.violationCount.get() + "\n"
-                + "  - Operation failures: " + StressRwValidator.failureCount.get() + " (allowed)\n"
-                + "\n"
-                + "Advanced validation:\n"
-                + "  - Total verifications: " + StressAdvancedValidator.verifyCount.get() + "\n"
-                + "  - Consistency violations: " + StressAdvancedValidator.violationCount.get() + "\n"
-                + "  - Operation failures: " + StressAdvancedValidator.failureCount.get() + " (allowed)\n"
-                + "\n"
-                + "Distributed lock validation:\n"
-                + "  - Manual lock verifications: " + StressLockValidator.manualVerifyCount.get() + "\n"
-                + "  - Auto-renewal lock verifications: " + StressLockValidator.autoVerifyCount.get() + "\n"
-                + "  - Lock violations: " + StressLockValidator.violationCount.get() + "\n"
-                + "  - Operation failures: " + StressLockValidator.failureCount.get() + " (allowed)\n"
-                + "\n"
-                + "--- Fault Injection Statistics ---\n"
-                + "  - Transfer Leader count: " + faultInjector.transferLeaderCount + "\n"
-                + "  - Graceful stop count: " + faultInjector.gracefulStopCount + "\n"
-                + "  - Force kill count: " + faultInjector.forceKillCount + "\n"
-                + "  - Add/Remove observer count: " + faultInjector.addObserverCount + "/" + faultInjector.removeObserverCount + "\n"
-                + "  - Add/Remove members count: " + faultInjector.changeMembersAddCount + "/" + faultInjector.changeMembersRemoveCount + "\n"
-                + "  - fail count: " + faultInjector.failCount + "\n"
-                + "\n"
-                + "=== Test Report End ===";
-        log.info(report);
-    }
-
-    private void joinValidatorThread(Thread thread) {
-        joinValidatorThread(thread, 10_000);
-    }
-
-    private void joinValidatorThread(Thread thread, long timeoutMillis) {
-        try {
-            thread.join(Tick.tick(timeoutMillis));
-            if (thread.isAlive()) {
-                failed.set(true);
-                log.error("Validator did not stop: {}", thread.getName());
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        if (state == null) {
+            return;
         }
+        StressStats stats = state.getStats();
+        StringBuilder sb = new StringBuilder();
+        sb.append("\n=== StressIT Test Report ===\n");
+        sb.append("Duration: ").append(duration == 0 ? "FOREVER" : duration + "s")
+                .append(", seed: ").append(state.getSeed())
+                .append(", fullSize: ").append(fullSize)
+                .append(", mqRetentionMinutes: ").append(mqRetentionMinutes)
+                .append(", mockFault: ").append(mockFault)
+                .append(", benchmark: ").append(benchmark)
+                .append(", periodicHealthChecks: ").append(healthCheckCount).append('\n');
+        sb.append("--- Verification Statistics ---\n");
+        for (StressStats.Counter counter : stats.allCounters()) {
+            sb.append("  - ").append(counter.getName()).append(": ").append(counter.get()).append('\n');
+        }
+        sb.append("  - tolerated operation failures: ").append(stats.operationFailures.get()).append('\n');
+        sb.append("  - uncertain MQ sends: ").append(stats.mqUncertainSent.get())
+                .append(", uncertain MQ observed: ").append(stats.mqUncertainObserved.get()).append('\n');
+        if (faultInjector != null) {
+            sb.append("--- Fault Injection Statistics ---\n");
+            sb.append("  - transferLeader: ").append(faultInjector.transferLeaderCount.get()).append('\n');
+            sb.append("  - gracefulStop: ").append(faultInjector.gracefulStopCount.get()).append('\n');
+            sb.append("  - forceKill: ").append(faultInjector.forceKillCount.get()).append('\n');
+            sb.append("  - addObserver: ").append(faultInjector.addObserverCount.get()).append('\n');
+            sb.append("  - removeObserver: ").append(faultInjector.removeObserverCount.get()).append('\n');
+            sb.append("  - changeMembersAdd: ").append(faultInjector.changeMembersAddCount.get()).append('\n');
+            sb.append("  - changeMembersRemove: ").append(faultInjector.changeMembersRemoveCount.get()).append('\n');
+            sb.append("  - successfulInjections: ")
+                    .append(faultInjector.successfulInjectionCount.get()).append('\n');
+            sb.append("  - injection failures: ").append(faultInjector.failCount.get()).append('\n');
+        }
+        if (benchmark) {
+            sb.append("--- Benchmark Statistics ---\n");
+            for (BenchmarkProcessInfo info : new BenchmarkProcessInfo[]{putProcess, getProcess}) {
+                if (info != null) {
+                    sb.append("  - ").append(info.config.operation)
+                            .append(": success=").append(info.successCount)
+                            .append(", fail=").append(info.failCount)
+                            .append(", alive=").append(info.process.isAlive()).append('\n');
+                }
+            }
+        }
+        sb.append("=== Test Report End ===");
+        log.info(sb.toString());
     }
 }

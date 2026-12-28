@@ -16,8 +16,6 @@
 package com.github.dtprj.dongting.it.support;
 
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
-import com.github.dtprj.dongting.common.DtTime;
-import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
 import com.github.dtprj.dongting.dtkv.KvCodes;
@@ -25,7 +23,6 @@ import com.github.dtprj.dongting.dtkv.KvException;
 import com.github.dtprj.dongting.dtkv.KvNode;
 import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.KvResult;
-import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.Commands;
@@ -39,15 +36,14 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiFunction;
 
 import static java.util.stream.Collectors.toList;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
+ * Validates complex directories, temporary nodes and locks of dtkv.
+ * A verification is counted only after a complete create-check-remove round.
+ *
  * @author huangli
  */
 @SuppressWarnings("BusyWait")
@@ -59,26 +55,26 @@ public class StressAdvancedValidator implements Runnable {
     private static final int MAX_CHILDREN = 4;
 
     private final int groupId;
-    private final long lockLeaseMillis;
-    private final AtomicBoolean stop;
+    private final long leaseMillis;
+    private final StressState state;
+    private final StressStats stats;
     private final KvClient client;
+    private final Random random;
 
     private static final String PREFIX = "StressAdvancedValidator";
-    private static final UUID CLIENT_ID = new UUID(4574397593475L, 1);
-
-    public static final AtomicLong verifyCount = new AtomicLong();
-    public static final AtomicLong violationCount = new AtomicLong();
-    public static final AtomicLong failureCount = new AtomicLong();
+    public static final UUID CLIENT_ID = new UUID(4574397593475L, 1);
 
     private long round = 1;
 
-    public StressAdvancedValidator(int groupId, long lockLeaseMillis, BiFunction<String, UUID, KvClient> clientFactory,
-                                   AtomicBoolean stop) {
+    public StressAdvancedValidator(int groupId, long leaseMillis, KvClient client,
+                                   StressState state, long seed) {
         this.groupId = groupId;
-        this.lockLeaseMillis = lockLeaseMillis;
-        this.stop = stop;
-        this.client = clientFactory.apply("StressAdvancedValidator", CLIENT_ID);
-        client.getWatchManager().setListener(event -> verifyCount.incrementAndGet());
+        this.leaseMillis = leaseMillis;
+        this.state = state;
+        this.stats = state.getStats();
+        this.client = client;
+        this.random = new Random(seed + 0x5A5A5A5AL);
+        client.getWatchManager().setListener(event -> stats.watchEvents.increment());
         client.mkdir(groupId, PREFIX.getBytes());
     }
 
@@ -88,30 +84,23 @@ public class StressAdvancedValidator implements Runnable {
             log.info("StressAdvancedValidator started");
             clearResidualData();
             addWatchesForAllPossibleKeys();
-            while (!stop.get() && violationCount.get() == 0) {
-                runOnce();
+            while (!state.isStopRequested()) {
+                if (!runOnce()) {
+                    break;
+                }
+                stats.advancedVerify.increment();
                 round++;
             }
             log.info("StressAdvancedValidator stopped");
         } catch (InterruptedException e) {
             log.debug("StressAdvancedValidator interrupted");
         } catch (Throwable e) {
-            BugLog.log("StressAdvancedValidator encountered unexpected error", e);
-            violationCount.incrementAndGet();
-        } finally {
-            try {
-                client.stop(new DtTime(10, TimeUnit.SECONDS));
-            } catch (Exception e) {
-                log.error("StressAdvancedValidator stop failed", e);
-            }
+            state.fail("StressAdvancedValidator failed", e);
         }
     }
 
     private void clearResidualData() {
-        // Delete from root using list, depth-first (children first, then parent)
-        // Fault injection hasn't started, any error should fail the test
         clearDirRecursive(PREFIX.getBytes());
-        // Note: root node (PREFIX) is not removed, it will be reused
         log.info("Residual data cleared");
     }
 
@@ -124,7 +113,6 @@ public class StressAdvancedValidator implements Runnable {
             children = client.list(groupId, dirKey);
         } catch (KvException e) {
             if (e.getCode() == KvCodes.NOT_FOUND || e.getCode() == KvCodes.PARENT_NOT_DIR) {
-                // temp dir may expire
                 return;
             }
             throw e;
@@ -136,11 +124,9 @@ public class StressAdvancedValidator implements Runnable {
             boolean isLock = (child.getNode().flag & KvNode.FLAG_LOCK_MASK) != 0;
 
             if (isDir && !isLock) {
-                // Recursively clear subdirectory first (depth-first)
                 clearDirRecursive(childKey);
             }
 
-            // Now delete this child
             if (isLock) {
                 log.debug("unlock... {}", new String(childKey));
                 clearResidualLock(client, groupId, childKey, CLIENT_ID);
@@ -185,7 +171,7 @@ public class StressAdvancedValidator implements Runnable {
         }
     }
 
-    private void runOnce() throws InterruptedException {
+    private boolean runOnce() throws InterruptedException {
         TestNode root = new TestNode(TestNode.TYPE_DIR, 0, false, PREFIX.getBytes());
         ArrayDeque<TestNode> queue = new ArrayDeque<>();
         queue.add(root);
@@ -197,12 +183,10 @@ public class StressAdvancedValidator implements Runnable {
             for (int i = 0; i < MAX_CHILDREN; i++) {
                 TestNode child = p.createChild(i);
                 if (remoteCreateChild(child)) {
-                    verifyCount.incrementAndGet();
                     if (child.isDirOrTmpDir()) {
                         queue.add(child);
                     }
                 } else {
-                    // temp parent is expired
                     child.writeFail = true;
                     break;
                 }
@@ -227,9 +211,9 @@ public class StressAdvancedValidator implements Runnable {
             TestNode current = output.pop();
             if (current != root) {
                 remoteRemoveChild(current);
-                verifyCount.incrementAndGet();
             }
         }
+        return !state.isStopRequested();
     }
 
     private void check(TestNode dir) throws InterruptedException {
@@ -237,25 +221,52 @@ public class StressAdvancedValidator implements Runnable {
             return;
         }
         while (true) {
+            if (state.isStopRequested()) {
+                return;
+            }
             List<KvResult> remoteList;
             List<byte[]> subFullKeys;
             List<KvNode> batchGetResults;
             try {
                 KvNode n = client.get(groupId, dir.fullKey);
+                if (n == null) {
+                    if (dir.tempDirOrUnderTempDir) {
+                        return;
+                    }
+                    state.fail("StressAdvancedValidator dir not found: " + new String(dir.fullKey));
+                    return;
+                }
                 assertTrue(n.isDir());
                 assertEquals(0, (n.flag & KvNode.FLAG_LOCK_MASK));
 
                 remoteList = client.list(groupId, dir.fullKey);
-                assertEquals(dir.children.size(), remoteList.size());
 
                 subFullKeys = dir.children.stream().map(node -> node.fullKey).collect(toList());
                 batchGetResults = client.batchGet(groupId, subFullKeys);
                 assertEquals(dir.children.size(), batchGetResults.size());
             } catch (Exception e) {
-                if (processCreateEx(e, dir)) {
+                if (isTempGone(dir, e)) {
+                    return;
+                }
+                if (state.handleTransient("StressAdvancedValidator check", groupId, e)) {
                     Thread.sleep(50);
                     continue;
-                } else {
+                }
+                return;
+            }
+
+            for (KvResult result : remoteList) {
+                byte[] fullKey = concatKey(dir.fullKey, result.getKeyInDir().getData());
+                boolean expected = false;
+                for (TestNode child : dir.children) {
+                    if (!child.writeFail && Arrays.equals(child.fullKey, fullKey)) {
+                        expected = true;
+                        break;
+                    }
+                }
+                if (!expected) {
+                    state.fail("StressAdvancedValidator unexpected child: " + new String(fullKey)
+                            + ", round=" + round);
                     return;
                 }
             }
@@ -267,13 +278,14 @@ public class StressAdvancedValidator implements Runnable {
                 }
                 boolean shouldHasLockBit = child.type == TestNode.TYPE_LOCK;
                 boolean shouldHasDirBit = child.isDirOrTmpDir() | shouldHasLockBit;
+                boolean maybeExpired = child.tempDirOrUnderTempDir || child.type == TestNode.TYPE_TEMP_VALUE;
                 KvNode nodeInList = remoteList.stream()
                         .filter(node -> Arrays.equals(concatKey(dir.fullKey, node.getKeyInDir().getData()), child.fullKey))
                         .findFirst()
                         .map(KvResult::getNode)
                         .orElse(null);
                 String failMsg = "round " + round + " " + new String(child.fullKey) + " check fail";
-                if (child.tempDirOrUnderTempDir) {
+                if (maybeExpired) {
                     if (nodeInList != null) {
                         assertEquals(shouldHasDirBit, nodeInList.isDir(), failMsg);
                         assertEquals(shouldHasLockBit, (nodeInList.flag & KvNode.FLAG_LOCK_MASK) != 0, failMsg);
@@ -285,7 +297,7 @@ public class StressAdvancedValidator implements Runnable {
                 }
 
                 KvNode nodeInBatchGet = batchGetResults.get(i);
-                if (child.tempDirOrUnderTempDir) {
+                if (maybeExpired) {
                     if (nodeInBatchGet != null) {
                         assertArrayEquals(child.fullKey, subFullKeys.get(i));
                         assertEquals(shouldHasDirBit, nodeInBatchGet.isDir(), failMsg);
@@ -298,7 +310,7 @@ public class StressAdvancedValidator implements Runnable {
                     assertEquals(shouldHasLockBit, (nodeInBatchGet.flag & KvNode.FLAG_LOCK_MASK) != 0, failMsg);
                 }
 
-                if (child.isDirOrTmpDir() && !shouldHasLockBit) {
+                if (child.isDirOrTmpDir() && !shouldHasLockBit && (nodeInList != null || !child.tempDirOrUnderTempDir)) {
                     check(child);
                 }
             }
@@ -306,82 +318,80 @@ public class StressAdvancedValidator implements Runnable {
         }
     }
 
-    /**
-     * return if it should retry.
-     */
-    private boolean processCreateEx(Exception e, TestNode child) throws InterruptedException {
-        if (e instanceof IllegalArgumentException) {
-            throw (IllegalArgumentException) e;
+    private boolean isTempGone(TestNode node, Exception e) {
+        if (!node.tempDirOrUnderTempDir) {
+            return false;
         }
-        if (e instanceof KvException) {
-            KvException kve = (KvException) e;
-            if (child.tempDirOrUnderTempDir && (kve.getCode() == KvCodes.PARENT_DIR_NOT_EXISTS
-                    || kve.getCode() == KvCodes.NOT_FOUND)) {
-                return false;
-            } else {
-                throw new RuntimeException(e);
-            }
+        return isExpiredError(e);
+    }
+
+    private boolean isExpiredError(Exception e) {
+        if (!(e instanceof KvException)) {
+            return false;
         }
-        Throwable root = DtUtil.rootCause(e);
-        if (root instanceof InterruptedException) {
-            throw (InterruptedException) root;
-        }
-        // the server may fail, but the cluster should be ok eventually
-        failureCount.incrementAndGet();
-        return true;
+        int code = ((KvException) e).getCode();
+        return code == KvCodes.PARENT_DIR_NOT_EXISTS || code == KvCodes.NOT_FOUND;
     }
 
     private boolean remoteCreateChild(TestNode child) throws InterruptedException {
         boolean lockCreated = false;
-        while (true) {
+        while (!state.isStopRequested()) {
             switch (child.type) {
                 case TestNode.TYPE_DIR:
                     try {
                         client.mkdir(groupId, child.fullKey);
                         return true;
                     } catch (Exception e) {
-                        if (processCreateEx(e, child)) {
-                            Thread.sleep(50);
-                            continue;
-                        } else {
+                        if (isTempGone(child, e)) {
                             return false;
                         }
+                        if (state.handleTransient("StressAdvancedValidator create dir", groupId, e)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return false;
                     }
                 case TestNode.TYPE_VALUE:
                     try {
                         client.put(groupId, child.fullKey, child.fullKey);
                         return true;
                     } catch (Exception e) {
-                        if (processCreateEx(e, child)) {
-                            Thread.sleep(50);
-                            continue;
-                        } else {
+                        if (isTempGone(child, e)) {
                             return false;
                         }
+                        if (state.handleTransient("StressAdvancedValidator create value", groupId, e)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return false;
                     }
                 case TestNode.TYPE_TEMP_DIR:
                     try {
-                        client.makeTempDir(groupId, child.fullKey, lockLeaseMillis);
+                        client.makeTempDir(groupId, child.fullKey, leaseMillis);
                         return true;
                     } catch (Exception e) {
-                        if (processCreateEx(e, child)) {
-                            Thread.sleep(50);
-                            continue;
-                        } else {
+                        if (isTempGone(child, e)) {
                             return false;
                         }
+                        if (state.handleTransient("StressAdvancedValidator create temp dir", groupId, e)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return false;
                     }
                 case TestNode.TYPE_TEMP_VALUE:
                     try {
-                        client.putTemp(groupId, child.fullKey, child.fullKey, lockLeaseMillis);
+                        client.putTemp(groupId, child.fullKey, child.fullKey, leaseMillis);
                         return true;
                     } catch (Exception e) {
-                        if (processCreateEx(e, child)) {
-                            Thread.sleep(50);
-                            continue;
-                        } else {
+                        if (isTempGone(child, e)) {
                             return false;
                         }
+                        if (state.handleTransient("StressAdvancedValidator create temp value", groupId, e)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return false;
                     }
                 case TestNode.TYPE_LOCK:
                     if (!lockCreated) {
@@ -389,28 +399,30 @@ public class StressAdvancedValidator implements Runnable {
                         lockCreated = true;
                     }
                     try {
-                        // ignore return value, the unlock operation is idempotent
-                        child.lock.tryLock(lockLeaseMillis, 0);
+                        child.lock.tryLock(leaseMillis, 0);
                         return true;
                     } catch (Exception e) {
-                        if (processCreateEx(e, child)) {
-                            Thread.sleep(50);
-                            continue;
-                        } else {
+                        if (isTempGone(child, e)) {
                             return false;
                         }
+                        if (state.handleTransient("StressAdvancedValidator lock", groupId, e)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return false;
                     }
                 default:
                     throw new IllegalStateException();
             }
         }
+        return false;
     }
 
     private void remoteRemoveChild(TestNode child) throws InterruptedException {
         if (child.writeFail) {
             return;
         }
-        while (true) {
+        while (!state.isStopRequested()) {
             switch (child.type) {
                 case TestNode.TYPE_DIR:
                 case TestNode.TYPE_TEMP_DIR:
@@ -420,35 +432,42 @@ public class StressAdvancedValidator implements Runnable {
                         client.remove(groupId, child.fullKey);
                         return;
                     } catch (Exception e) {
-                        Throwable root = DtUtil.rootCause(e);
-                        if (root instanceof InterruptedException) {
-                            throw (InterruptedException) root;
+                        if (isTempGone(child, e) || (child.type == TestNode.TYPE_TEMP_VALUE && isExpiredError(e))) {
+                            return;
                         }
-                        Thread.sleep(50);
-                        failureCount.incrementAndGet();
-                        continue;
+                        if (state.handleTransient("StressAdvancedValidator remove", groupId, e,
+                                KvCodes.NOT_FOUND, KvCodes.PARENT_DIR_NOT_EXISTS)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return;
                     }
                 case TestNode.TYPE_LOCK:
                     try {
-                        // the unlock operation is idempotent
                         child.lock.unlock();
                     } catch (Exception e) {
-                        Throwable root = DtUtil.rootCause(e);
-                        if (root instanceof InterruptedException) {
-                            throw (InterruptedException) root;
+                        if (isNotOwner(e)) {
+                            child.lock.close();
+                            return;
                         }
-                        Thread.sleep(50);
-                        failureCount.incrementAndGet();
-                        continue;
+                        if (state.handleTransient("StressAdvancedValidator unlock", groupId, e,
+                                KvCodes.NOT_OWNER)) {
+                            Thread.sleep(50);
+                            continue;
+                        }
+                        return;
                     }
                     Assertions.assertFalse(child.lock.isHeldByCurrentClient());
-                    child.lock.close(); // should not fail
+                    child.lock.close();
                     return;
                 default:
                     throw new IllegalStateException();
-
             }
         }
+    }
+
+    private static boolean isNotOwner(Exception e) {
+        return e instanceof KvException && ((KvException) e).getCode() == KvCodes.NOT_OWNER;
     }
 
     private static byte[] concatKey(byte[] parent, byte[] child) {
@@ -459,7 +478,7 @@ public class StressAdvancedValidator implements Runnable {
         return bs;
     }
 
-    private static class TestNode {
+    private class TestNode {
         static final int TYPE_DIR = 1;
         static final int TYPE_VALUE = 2;
         static final int TYPE_TEMP_DIR = 3;
@@ -474,8 +493,6 @@ public class StressAdvancedValidator implements Runnable {
         boolean writeFail;
 
         final ArrayList<TestNode> children;
-
-        private static final Random RANDOM = new Random();
 
         private TestNode(int type, int depth, boolean tempDirOrUnderTempDir, byte[] fullKey) {
             this.type = type;
@@ -506,7 +523,7 @@ public class StressAdvancedValidator implements Runnable {
         }
 
         private int nextSubType() {
-            int x = RANDOM.nextInt(100);
+            int x = random.nextInt(100);
             if (depth >= MAX_DEPTH - 1) {
                 if (tempDirOrUnderTempDir) {
                     return TYPE_VALUE;

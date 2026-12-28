@@ -235,13 +235,16 @@ public class BootstrapProcessManager {
         }
         log.info("Force stopping node {}", processInfo.config.nodeId);
         process.destroyForcibly();
-        boolean exited = !wait || waitForExitUninterruptibly(process, Tick.tick(30));
-        if (process.isAlive()) {
-            log.error("Failed to force stop node {}", processInfo.config.nodeId);
-        } else {
-            processes.remove(processInfo);
+        if (!wait) {
+            // destroyForcibly() is asynchronous; keep tracking until exit is confirmed.
+            return true;
         }
-        return exited;
+        if (!waitForExitUninterruptibly(process, Tick.tick(30))) {
+            log.error("Failed to force stop node {}", processInfo.config.nodeId);
+            return false;
+        }
+        processes.remove(processInfo);
+        return true;
     }
 
     private static boolean waitForExitUninterruptibly(Process process, long timeoutSeconds) {

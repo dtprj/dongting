@@ -22,6 +22,8 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -46,15 +48,17 @@ public class BenchmarkProcessManager {
         public final String servers;
         public final int groupId;
         public final File nodeDir;
+        public final int durationSeconds;
 
         public BenchmarkConfig(String operation, int maxPending, int threads,
-                               String servers, int groupId, File nodeDir) {
+                               String servers, int groupId, File nodeDir, int durationSeconds) {
             this.operation = operation;
             this.maxPending = maxPending;
             this.threads = threads;
             this.servers = servers;
             this.groupId = groupId;
             this.nodeDir = nodeDir;
+            this.durationSeconds = durationSeconds;
         }
     }
 
@@ -63,6 +67,11 @@ public class BenchmarkProcessManager {
         public final BenchmarkConfig config;
         public final File stdoutFile;
         public final File stderrFile;
+        long stdoutOffset;
+        final StringBuilder pendingLine = new StringBuilder();
+        public volatile long successCount;
+        public volatile long failCount;
+        public volatile long lastSuccessNanos;
 
         public BenchmarkProcessInfo(Process process, BenchmarkConfig config,
                                     File stdoutFile, File stderrFile) {
@@ -120,7 +129,7 @@ public class BenchmarkProcessManager {
         command.add("--max-pending");
         command.add(String.valueOf(config.maxPending));
         command.add("--duration");
-        command.add("86400"); // Run for 24 hours (will be stopped externally)
+        command.add(String.valueOf(config.durationSeconds));
 
         log.debug("Start command: {}", String.join(" ", command));
 
@@ -180,26 +189,28 @@ public class BenchmarkProcessManager {
         return false;
     }
 
-    public void stopBenchmark(BenchmarkProcessInfo processInfo) {
-        stopBenchmark(processInfo, GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS);
+    public boolean stopBenchmark(BenchmarkProcessInfo processInfo) {
+        return stopBenchmark(processInfo, GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS);
     }
 
     /**
      * Stop a benchmark process
      */
-    private void stopBenchmark(BenchmarkProcessInfo processInfo, long timeoutSeconds) {
+    private boolean stopBenchmark(BenchmarkProcessInfo processInfo, long timeoutSeconds) {
         if (processInfo == null || !processInfo.process.isAlive()) {
-            return;
+            return true;
         }
 
         log.info("Stopping DtBenchmark {}", processInfo.config.operation);
 
+        boolean graceful = false;
         try {
             // Try graceful shutdown
             processInfo.process.destroy();
             boolean exited = processInfo.process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
 
             if (exited) {
+                graceful = true;
                 int exitCode = processInfo.process.exitValue();
                 log.info("DtBenchmark {} terminated with exit code {}", processInfo.config.operation, exitCode);
             }
@@ -211,7 +222,78 @@ public class BenchmarkProcessManager {
                 // Force kill
                 log.warn("DtBenchmark {} did not exit gracefully, forcing termination", processInfo.config.operation);
                 processInfo.process.destroyForcibly();
+                try {
+                    if (!processInfo.process.waitFor(5, TimeUnit.SECONDS)) {
+                        log.error("DtBenchmark {} still alive after force termination", processInfo.config.operation);
+                    }
+                } catch (InterruptedException e) {
+                    log.warn("Interrupted while force stopping DtBenchmark {}", processInfo.config.operation, e);
+                    Thread.currentThread().interrupt();
+                }
             }
+        }
+        return graceful;
+    }
+
+    /**
+     * Reads newly appended benchmark statistics. Success progress is only taken from the measured
+     * (non-warmup) lines.
+     */
+    public void pollProgress(BenchmarkProcessInfo processInfo) throws IOException {
+        if (processInfo == null || !processInfo.stdoutFile.isFile()) {
+            return;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(processInfo.stdoutFile, "r")) {
+            if (raf.length() < processInfo.stdoutOffset) {
+                processInfo.stdoutOffset = 0;
+                processInfo.pendingLine.setLength(0);
+            }
+            raf.seek(processInfo.stdoutOffset);
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = raf.read(buffer)) > 0) {
+                processInfo.pendingLine.append(new String(buffer, 0, n, StandardCharsets.UTF_8));
+                processInfo.stdoutOffset += n;
+            }
+        }
+        String text = processInfo.pendingLine.toString();
+        int start = 0;
+        int newline;
+        while ((newline = text.indexOf('\n', start)) >= 0) {
+            String line = text.substring(start, newline).trim();
+            parseProgressLine(processInfo, line);
+            start = newline + 1;
+        }
+        processInfo.pendingLine.setLength(0);
+        processInfo.pendingLine.append(text, start, text.length());
+    }
+
+    private static void parseProgressLine(BenchmarkProcessInfo info, String line) {
+        if (!line.startsWith("[Now]")) {
+            return;
+        }
+        long success = parseStat(line, "Success: ");
+        long fail = parseStat(line, "Fail: ");
+        info.successCount += success;
+        info.failCount += fail;
+        if (success > 0) {
+            info.lastSuccessNanos = System.nanoTime();
+        }
+    }
+
+    private static long parseStat(String line, String field) {
+        int idx = line.indexOf(field);
+        if (idx < 0) {
+            return 0;
+        }
+        int start = idx + field.length();
+        // Thousands separators use commas; fields are separated by ", ".
+        int end = line.indexOf(", ", start);
+        String value = (end >= 0 ? line.substring(start, end) : line.substring(start)).trim();
+        try {
+            return Long.parseLong(value.replace(",", ""));
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 

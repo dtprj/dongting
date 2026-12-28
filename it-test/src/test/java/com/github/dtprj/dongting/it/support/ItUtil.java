@@ -86,6 +86,23 @@ public class ItUtil {
                 .override("logFileSize", defaults.logFileSize / 64);
     }
 
+    /**
+     * Stress runs use production storage and snapshot settings by default. Small storage is explicitly
+     * selected by the caller when bounded local resources are required.
+     */
+    public static ConfigFileGenerator.GroupDefinition withStressStorage(
+            ConfigFileGenerator.GroupDefinition group, boolean fullSize) {
+        if (fullSize) {
+            return group;
+        }
+        return withSmallStorage(group);
+    }
+
+    public static ConfigFileGenerator.GroupDefinition withSnapshotSeconds(
+            ConfigFileGenerator.GroupDefinition group, int saveSnapshotSeconds) {
+        return saveSnapshotSeconds > 0 ? group.override("saveSnapshotSeconds", saveSnapshotSeconds) : group;
+    }
+
     public static File findDistDir() {
         File f = new File("").getAbsoluteFile();
         File projectRoot;
