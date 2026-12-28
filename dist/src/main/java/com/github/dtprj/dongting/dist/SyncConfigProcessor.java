@@ -17,6 +17,7 @@ package com.github.dtprj.dongting.dist;
 
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
+import com.github.dtprj.dongting.common.Pair;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.CmdCodes;
@@ -112,28 +113,20 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         }
     }
 
-    private static final class GroupInfo {
-        final String stateMachine;
-        final MembersInfo members;
-
-        GroupInfo(RaftGroupImpl group) {
-            stateMachine = ((DistGroupConfig) group.groupComponents.groupConfig).stateMachine;
-            members = group.groupComponents.raftStatus.membersInfo;
-        }
-    }
-
     private void doSyncConfig() throws Exception {
         boolean locked = lock.tryLock(5000, TimeUnit.MILLISECONDS);
         if (locked) {
             try {
                 List<RaftNode> allNodes;
-                Map<Integer, GroupInfo> groupInfoMap = new TreeMap<>();
+                Map<Integer, Pair<String, MembersInfo>> groupInfoMap = new TreeMap<>();
                 NodeManager nm = server.getNodeManager();
                 nm.getLock().lock();
                 try {
                     allNodes = nm.getAllNodes();
                     for (RaftGroupImpl group : server.getRaftGroups().values()) {
-                        groupInfoMap.put(group.getGroupId(), new GroupInfo(group));
+                        String stateMachine = ((DistGroupConfig) group.groupComponents.groupConfig).stateMachine;
+                        MembersInfo members = group.groupComponents.raftStatus.membersInfo;
+                        groupInfoMap.put(group.getGroupId(), new Pair<>(stateMachine, members));
                     }
                 } finally {
                     nm.getLock().unlock();
@@ -148,7 +141,8 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         }
     }
 
-    private void doSyncConfig(List<RaftNode> nodes, Map<Integer, GroupInfo> groupInfoMap) throws IOException {
+    private void doSyncConfig(List<RaftNode> nodes, Map<Integer, Pair<String, MembersInfo>> groupInfoMap)
+            throws IOException {
         // read old config to preserve other settings
         Properties oldProps = new Properties();
         try (FileInputStream fis = new FileInputStream(serversFile)) {
@@ -157,15 +151,16 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
 
         StringBuilder sb = new StringBuilder();
         sb.append("servers = ").append(RaftNode.formatServers(nodes)).append("\n");
-        for (Map.Entry<Integer, GroupInfo> entry : groupInfoMap.entrySet()) {
+        for (Map.Entry<Integer, Pair<String, MembersInfo>> entry : groupInfoMap.entrySet()) {
             String prefix = Bootstrap.GROUP_PREFIX + "." + entry.getKey();
-            GroupInfo group = entry.getValue();
+            String stateMachine = entry.getValue().getLeft();
+            MembersInfo members = entry.getValue().getRight();
             sb.append('\n');
-            sb.append(prefix).append(".stateMachine = ").append(group.stateMachine).append('\n');
+            sb.append(prefix).append(".stateMachine = ").append(stateMachine).append('\n');
             sb.append(prefix).append(".nodeIdOfMembers = ")
-                    .append(formatNodeIds(group.members.nodeIdOfMembers)).append('\n');
+                    .append(formatNodeIds(members.nodeIdOfMembers)).append('\n');
             sb.append(prefix).append(".nodeIdOfObservers = ")
-                    .append(formatNodeIds(group.members.nodeIdOfObservers)).append('\n');
+                    .append(formatNodeIds(members.nodeIdOfObservers)).append('\n');
         }
 
         for (String key : oldProps.stringPropertyNames()) {
@@ -193,7 +188,7 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         StatusFile.forceDir(serversFile);
     }
 
-    private boolean keepProperty(String key, Map<Integer, GroupInfo> groupInfoMap) {
+    private boolean keepProperty(String key, Map<Integer, ?> groupInfoMap) {
         if (!key.startsWith(Bootstrap.GROUP_PREFIX + ".")) {
             return !"servers".equals(key);
         }
