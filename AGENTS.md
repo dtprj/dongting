@@ -66,8 +66,8 @@ For encapsulation purposes, some classes have a single implementation:
 - Do not over-test
 - Unit tests should finish quickly; running all unit tests currently takes about 20 seconds, and should stay within 25 seconds as tests are added
 - Unit tests currently include some end-to-end white-box integration tests that cover only the main paths; keep these fast by tuning parameters and shortening wait times
-- Integration tests in `it-test` use default parameters; they should be black-box, cover only the main paths, and normally run with default settings (no shortened wait parameters). Running all of them currently takes about 100 seconds, and should stay within 180 seconds as tests are added
-- Integration test cases off the main path that are worth keeping but need not run every time may be disabled
+- Integration tests in `it-test` run the real distribution (separate JVMs, real network/disk/clients); they are white-box, cover main paths with production settings (don't shorten timeouts), and assert Raft state, routing, persisted and business data. All automatic ITs, including cleanup, finish within 180s (target 120-150s)
+- Tests not run every time go in the `disabled` package with `@ManualIT` (`-DmanualIT=true`)
 - After major code changes, check whether any unit tests can be updated or deleted.
 - Rare timing cases do not need unit test coverage; write a temporary test during development (class name starting with TempTest) and delete it before committing.
 

@@ -17,9 +17,19 @@ package com.github.dtprj.dongting.it.support;
 
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.raft.RaftNode;
+import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.test.TestPorts;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,6 +37,7 @@ import java.util.List;
  * @author huangli
  */
 public class ItUtil {
+    private static final Logger log = LoggerFactory.getLogger(ItUtil.class);
 
     public static int replicatePort(int nodeId) {
         return TestPorts.getPort(2 * nodeId);
@@ -65,6 +76,16 @@ public class ItUtil {
         return sb.substring(0, sb.length() - 1);
     }
 
+    public static ConfigFileGenerator.GroupDefinition withSmallStorage(
+            ConfigFileGenerator.GroupDefinition group) {
+        RaftGroupConfigEx defaults = new RaftGroupConfigEx(1, "", "");
+        return group
+                .override("idxItemsPerFile", defaults.idxItemsPerFile / 64)
+                .override("idxCacheSize", defaults.idxCacheSize / 64)
+                .override("idxFlushThreshold", defaults.idxFlushThreshold / 64)
+                .override("logFileSize", defaults.logFileSize / 64);
+    }
+
     public static File findDistDir() {
         File f = new File("").getAbsoluteFile();
         File projectRoot;
@@ -79,5 +100,32 @@ public class ItUtil {
             throw new RuntimeException("can't find dongting-dist dir");
         }
         return result;
+    }
+
+    public static void deleteDir(File dir) {
+        if (dir == null || !dir.exists()) {
+            return;
+        }
+        try {
+            Files.walkFileTree(dir.toPath(), new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    Files.deleteIfExists(file);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult postVisitDirectory(Path d, IOException exc) throws IOException {
+                    if (exc != null) {
+                        throw exc;
+                    }
+                    Files.deleteIfExists(d);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            log.info("Deleted test dir: {}", dir);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to delete test dir: " + dir, e);
+        }
     }
 }

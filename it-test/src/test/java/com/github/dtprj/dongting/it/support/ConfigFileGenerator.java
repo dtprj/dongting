@@ -16,17 +16,18 @@
 package com.github.dtprj.dongting.it.support;
 
 import com.github.dtprj.dongting.dist.Bootstrap;
-import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Properties;
-import java.util.Random;
+import java.util.Set;
 
 /**
  * Generate configuration files for integration tests.
@@ -34,6 +35,9 @@ import java.util.Random;
  * @author huangli
  */
 public class ConfigFileGenerator {
+
+    public static final String DTKV = "dtkv";
+    public static final String DTMQ = "dtmq";
 
     public static class ProcessConfig {
         public final File configFile;
@@ -54,10 +58,41 @@ public class ConfigFileGenerator {
         }
     }
 
-    public static class ProcessConfigBuilder {
-        private final int nodeId;
+    public static class GroupDefinition {
+        public final int groupId;
+        public final String stateMachine;
+        public final int[] memberIds;
+        public final int[] observerIds;
+        private final Properties overrides = new Properties();
+
+        public GroupDefinition(int groupId, String stateMachine, int[] memberIds, int[] observerIds) {
+            if (groupId <= 0) {
+                throw new IllegalArgumentException("groupId must be positive: " + groupId);
+            }
+            this.groupId = groupId;
+            this.stateMachine = checkStateMachine(groupId, stateMachine);
+            this.memberIds = checkIds(memberIds, "memberIds", false);
+            this.observerIds = checkIds(observerIds, "observerIds", true);
+            Set<Integer> memberSet = toSet(this.memberIds);
+            for (int id : this.observerIds) {
+                if (memberSet.contains(id)) {
+                    throw new IllegalArgumentException("node " + id + " is both member and observer in group " + groupId);
+                }
+            }
+        }
+
+        public GroupDefinition override(String key, Object value) {
+            Objects.requireNonNull(key);
+            Objects.requireNonNull(value);
+            overrides.setProperty(key, String.valueOf(value));
+            return this;
+        }
+    }
+
+    public static class ClusterConfigBuilder {
+        private final int[] knownNodeIds;
+        private final int[] startNodeIds;
         private final Path baseDir;
-        private final String serversStr;
         private final List<GroupDefinition> groups;
 
         private Long electTimeout;
@@ -65,174 +100,35 @@ public class ConfigFileGenerator {
         private Long connectTimeout;
         private Long heartbeatInterval;
         private Long pingInterval;
-        private Long watchTimeoutMillis;
 
-        private boolean fullSize;
-
-        public ProcessConfigBuilder(int nodeId, Path baseDir, String serversStr, List<GroupDefinition> groups) {
-            this.nodeId = nodeId;
-            this.baseDir = baseDir;
-            this.serversStr = serversStr;
-            this.groups = groups;
-        }
-
-        public ProcessConfigBuilder electTimeout(Long electTimeout) {
-            this.electTimeout = electTimeout;
-            return this;
-        }
-
-        public ProcessConfigBuilder rpcTimeout(Long rpcTimeout) {
-            this.rpcTimeout = rpcTimeout;
-            return this;
-        }
-
-        public ProcessConfigBuilder connectTimeout(Long connectTimeout) {
-            this.connectTimeout = connectTimeout;
-            return this;
-        }
-
-        public ProcessConfigBuilder heartbeatInterval(Long heartbeatInterval) {
-            this.heartbeatInterval = heartbeatInterval;
-            return this;
-        }
-
-        public ProcessConfigBuilder pingInterval(Long pingInterval) {
-            this.pingInterval = pingInterval;
-            return this;
-        }
-
-        public ProcessConfigBuilder watchTimeoutMillis(Long watchTimeoutMillis) {
-            this.watchTimeoutMillis = watchTimeoutMillis;
-            return this;
-        }
-
-        public ProcessConfigBuilder fullSize(boolean fullSize) {
-            this.fullSize = fullSize;
-            return this;
-        }
-
-        public ProcessConfig build() throws IOException {
-            int replicatePort = ItUtil.replicatePort(nodeId);
-            int servicePort = ItUtil.servicePort(nodeId);
-            // Create node directory
-            File nodeDir = baseDir.resolve("node" + nodeId).toFile();
-            if (!nodeDir.exists() && !nodeDir.mkdirs()) {
-                throw new IOException("Failed to create node directory: " + nodeDir);
-            }
-
-            File dataDir = new File(nodeDir, "data");
-
-            // Create config.properties
-            File configFile = new File(nodeDir, "config.properties");
-            Properties configProps = new Properties();
-            configProps.setProperty("nodeId", String.valueOf(nodeId));
-            configProps.setProperty("replicatePort", String.valueOf(replicatePort));
-            configProps.setProperty("servicePort", String.valueOf(servicePort));
-            configProps.setProperty("dataDir", dataDir.getAbsolutePath());
-
-            // calcIoThreads() may return 1 on small-heap JVMs (e.g. CI runners), force at least 2
-            configProps.setProperty(Bootstrap.NIO_SERVER_PREFIX + ".ioThreads", "2");
-
-            // Add custom timeout settings if provided
-            if (electTimeout != null) {
-                configProps.setProperty("electTimeout", String.valueOf(electTimeout));
-            }
-            if (rpcTimeout != null) {
-                configProps.setProperty("rpcTimeout", String.valueOf(rpcTimeout));
-            }
-            if (connectTimeout != null) {
-                configProps.setProperty("connectTimeout", String.valueOf(connectTimeout));
-            }
-            if (heartbeatInterval != null) {
-                configProps.setProperty("heartbeatInterval", String.valueOf(heartbeatInterval));
-            }
-            if (pingInterval != null) {
-                configProps.setProperty("pingInterval", String.valueOf(pingInterval));
-            }
-
-            writeConfigFile(configProps, configFile);
-
-            // Create servers.properties
-            File serversFile = new File(nodeDir, "servers.properties");
-            Properties serversProps = generateServersProperties();
-            writeConfigFile(serversProps, serversFile);
-
-            return new ProcessConfig(nodeId, nodeDir, configFile, serversFile, replicatePort, servicePort);
-        }
-
-        private Properties generateServersProperties() {
-            Properties serversProps = new Properties();
-            serversProps.setProperty("servers", serversStr);
-            RaftGroupConfigEx protoType = new RaftGroupConfigEx(1, "", "");
-            for (GroupDefinition group : groups) {
-                serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".stateMachine", "dtkv");
-                serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".nodeIdOfMembers", group.nodeIdOfMembers);
-                serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".nodeIdOfObservers", group.nodeIdOfObservers);
-                if (fullSize) {
-                    serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".saveSnapshotSeconds", "60");
-                } else {
-                    serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".idxItemsPerFile",
-                            String.valueOf(protoType.idxItemsPerFile / 64));
-                    serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".idxCacheSize",
-                            String.valueOf(protoType.idxCacheSize / 64));
-                    serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".idxFlushThreshold",
-                            String.valueOf(protoType.idxFlushThreshold / 64));
-                    serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".logFileSize",
-                            String.valueOf(protoType.logFileSize / 64));
-                }
-                String useSeparateExecutor = System.getProperty("useSeparateExecutor");
-                if ("".equals(useSeparateExecutor)) {
-                    useSeparateExecutor = "true";
-                } else if (useSeparateExecutor == null) {
-                    useSeparateExecutor = String.valueOf(new Random().nextBoolean());
-                }
-                serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".useSeparateExecutor", useSeparateExecutor);
-                if (watchTimeoutMillis != null) {
-                    serversProps.setProperty(Bootstrap.GROUP_PREFIX + "." + group.groupId + ".watchTimeoutMillis", String.valueOf(watchTimeoutMillis));
+        public ClusterConfigBuilder(int[] knownNodeIds, int[] startNodeIds, Path baseDir,
+                                    GroupDefinition... groups) {
+            this.knownNodeIds = checkIds(knownNodeIds, "knownNodeIds", false);
+            this.startNodeIds = checkIds(startNodeIds, "startNodeIds", false);
+            this.baseDir = Objects.requireNonNull(baseDir);
+            this.groups = List.of(Objects.requireNonNull(groups));
+            Set<Integer> known = toSet(this.knownNodeIds);
+            for (int id : this.startNodeIds) {
+                if (!known.contains(id)) {
+                    throw new IllegalArgumentException("start node " + id + " is not in knownNodeIds");
                 }
             }
-            return serversProps;
-        }
-    }
-
-    public static class GroupDefinition {
-        public final int groupId;
-        public final String nodeIdOfMembers;
-        public final String nodeIdOfObservers;
-
-        public GroupDefinition(int groupId, String nodeIdOfMembers, String nodeIdOfObservers) {
-            this.groupId = groupId;
-            this.nodeIdOfMembers = nodeIdOfMembers;
-            this.nodeIdOfObservers = nodeIdOfObservers;
-        }
-    }
-
-    public static class ClusterConfigBuilder {
-        private final int[] allIds;
-        private final int[] memberIds;
-        private final int groupId;
-        private final Path baseDir;
-
-        private int[] observerIds = new int[0];
-        private Long electTimeout;
-        private Long rpcTimeout;
-        private Long connectTimeout;
-        private Long heartbeatInterval;
-        private Long pingInterval;
-        private Long watchTimeoutMillis;
-
-        private boolean fullSize;
-
-        public ClusterConfigBuilder(int[] allIds, int[] memberIds, int groupId, Path baseDir) {
-            this.allIds = allIds;
-            this.memberIds = memberIds;
-            this.groupId = groupId;
-            this.baseDir = baseDir;
-        }
-
-        public ClusterConfigBuilder observerIds(int[] observerIds) {
-            this.observerIds = observerIds;
-            return this;
+            Set<Integer> groupIds = new HashSet<>();
+            for (GroupDefinition group : this.groups) {
+                if (!groupIds.add(group.groupId)) {
+                    throw new IllegalArgumentException("duplicate group id: " + group.groupId);
+                }
+                for (int id : group.memberIds) {
+                    if (!known.contains(id)) {
+                        throw new IllegalArgumentException("member " + id + " of group " + group.groupId + " is not in knownNodeIds");
+                    }
+                }
+                for (int id : group.observerIds) {
+                    if (!known.contains(id)) {
+                        throw new IllegalArgumentException("observer " + id + " of group " + group.groupId + " is not in knownNodeIds");
+                    }
+                }
+            }
         }
 
         public ClusterConfigBuilder electTimeout(Long electTimeout) {
@@ -260,55 +156,108 @@ public class ConfigFileGenerator {
             return this;
         }
 
-        public ClusterConfigBuilder watchTimeoutMillis(Long watchTimeoutMillis) {
-            this.watchTimeoutMillis = watchTimeoutMillis;
-            return this;
-        }
-
-        public ClusterConfigBuilder fullSize(boolean fullSize) {
-            this.fullSize = fullSize;
-            return this;
-        }
-
         public List<ProcessConfig> build() throws IOException {
-            List<ProcessConfig> result = new ArrayList<>();
-
-            String serversStr = ItUtil.formatReplicateServers(allIds);
-
-            // Build members string
-            String memberIdsStr = ItUtil.formatMemberIds(memberIds);
-
-            // Build observers string
-            String observersStr = ItUtil.formatMemberIds(observerIds);
-
-            List<GroupDefinition> groupDefinitions = Collections.singletonList(
-                    new GroupDefinition(groupId, memberIdsStr, observersStr));
-
-            // Generate config for each member
-            for (int nid : memberIds) {
-                result.add(createProcessConfig(nid, serversStr, groupDefinitions));
+            String serversStr = ItUtil.formatReplicateServers(knownNodeIds);
+            List<ProcessConfig> result = new ArrayList<>(startNodeIds.length);
+            for (int nodeId : startNodeIds) {
+                result.add(createProcessConfig(nodeId, serversStr));
             }
-
-            // Generate config for each observer
-            for (int oid : observerIds) {
-                result.add(createProcessConfig(oid, serversStr, groupDefinitions));
-            }
-
             return result;
         }
 
-        private ProcessConfig createProcessConfig(int nid, String serversStr,
-                                                  List<GroupDefinition> groupDefinitions) throws IOException {
-            return new ProcessConfigBuilder(nid, baseDir, serversStr, groupDefinitions)
-                    .electTimeout(electTimeout)
-                    .rpcTimeout(rpcTimeout)
-                    .connectTimeout(connectTimeout)
-                    .heartbeatInterval(heartbeatInterval)
-                    .pingInterval(pingInterval)
-                    .watchTimeoutMillis(watchTimeoutMillis)
-                    .fullSize(fullSize)
-                    .build();
+        private ProcessConfig createProcessConfig(int nodeId, String serversStr) throws IOException {
+            int replicatePort = ItUtil.replicatePort(nodeId);
+            int servicePort = ItUtil.servicePort(nodeId);
+            File nodeDir = baseDir.resolve("node" + nodeId).toFile();
+            if (!nodeDir.exists() && !nodeDir.mkdirs()) {
+                throw new IOException("Failed to create node directory: " + nodeDir);
+            }
+
+            File configFile = new File(nodeDir, "config.properties");
+            Properties configProps = new Properties();
+            configProps.setProperty("nodeId", String.valueOf(nodeId));
+            configProps.setProperty("replicatePort", String.valueOf(replicatePort));
+            configProps.setProperty("servicePort", String.valueOf(servicePort));
+            configProps.setProperty("dataDir", new File(nodeDir, "data").getAbsolutePath());
+
+            // calcIoThreads() may return 1 on small-heap JVMs (e.g. CI runners), force at least 2
+            configProps.setProperty(Bootstrap.NIO_SERVER_PREFIX + ".ioThreads", "2");
+
+            if (electTimeout != null) {
+                configProps.setProperty("electTimeout", String.valueOf(electTimeout));
+            }
+            if (rpcTimeout != null) {
+                configProps.setProperty("rpcTimeout", String.valueOf(rpcTimeout));
+            }
+            if (connectTimeout != null) {
+                configProps.setProperty("connectTimeout", String.valueOf(connectTimeout));
+            }
+            if (heartbeatInterval != null) {
+                configProps.setProperty("heartbeatInterval", String.valueOf(heartbeatInterval));
+            }
+            if (pingInterval != null) {
+                configProps.setProperty("pingInterval", String.valueOf(pingInterval));
+            }
+            writeConfigFile(configProps, configFile);
+
+            File serversFile = new File(nodeDir, "servers.properties");
+            Properties serversProps = new Properties();
+            serversProps.setProperty("servers", serversStr);
+            for (GroupDefinition group : groups) {
+                addGroupProperties(serversProps, group);
+            }
+            writeConfigFile(serversProps, serversFile);
+
+            return new ProcessConfig(nodeId, nodeDir, configFile, serversFile, replicatePort, servicePort);
         }
+
+        private void addGroupProperties(Properties serversProps, GroupDefinition group) {
+            String prefix = Bootstrap.GROUP_PREFIX + "." + group.groupId;
+            serversProps.setProperty(prefix + ".stateMachine", group.stateMachine);
+            serversProps.setProperty(prefix + ".nodeIdOfMembers", ItUtil.formatMemberIds(group.memberIds));
+            serversProps.setProperty(prefix + ".nodeIdOfObservers", ItUtil.formatMemberIds(group.observerIds));
+            for (String key : group.overrides.stringPropertyNames()) {
+                serversProps.setProperty(prefix + "." + key, group.overrides.getProperty(key));
+            }
+        }
+    }
+
+    private static String checkStateMachine(int groupId, String stateMachine) {
+        if (stateMachine == null || stateMachine.isBlank()) {
+            throw new IllegalArgumentException("stateMachine required for group " + groupId);
+        }
+        stateMachine = stateMachine.trim();
+        if (!DTKV.equalsIgnoreCase(stateMachine) && !DTMQ.equalsIgnoreCase(stateMachine)) {
+            throw new IllegalArgumentException("invalid stateMachine for group " + groupId + ": " + stateMachine);
+        }
+        return stateMachine.toLowerCase(Locale.ROOT);
+    }
+
+    private static int[] checkIds(int[] ids, String name, boolean allowEmpty) {
+        if (ids == null) {
+            throw new IllegalArgumentException(name + " is null");
+        }
+        if (!allowEmpty && ids.length == 0) {
+            throw new IllegalArgumentException(name + " is empty");
+        }
+        Set<Integer> seen = new HashSet<>(ids.length);
+        for (int id : ids) {
+            if (id <= 0) {
+                throw new IllegalArgumentException(name + " must be positive: " + id);
+            }
+            if (!seen.add(id)) {
+                throw new IllegalArgumentException("duplicate id in " + name + ": " + id);
+            }
+        }
+        return ids.clone();
+    }
+
+    private static Set<Integer> toSet(int[] ids) {
+        Set<Integer> set = new HashSet<>(ids.length);
+        for (int id : ids) {
+            set.add(id);
+        }
+        return set;
     }
 
     /**

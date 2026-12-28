@@ -25,6 +25,7 @@ import com.github.dtprj.dongting.it.support.BootstrapProcessManager;
 import com.github.dtprj.dongting.it.support.BootstrapProcessManager.ProcessInfo;
 import com.github.dtprj.dongting.it.support.ClusterValidator;
 import com.github.dtprj.dongting.it.support.ConfigFileGenerator;
+import com.github.dtprj.dongting.it.support.ConfigFileGenerator.GroupDefinition;
 import com.github.dtprj.dongting.it.support.ConfigFileGenerator.ProcessConfig;
 import com.github.dtprj.dongting.it.support.FaultInjector;
 import com.github.dtprj.dongting.it.support.ItUtil;
@@ -51,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTKV;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -104,11 +106,15 @@ public class StressIT {
     }
 
     private void runStressTest(long seconds, boolean mockFault, boolean benchmark) throws Exception {
-        File baseDirFile = TestDir.createTestDirWithoutSuffix(StressIT.class.getSimpleName());
+        boolean reuseTestDir = Boolean.parseBoolean(System.getProperty("reuseTestDir", "false"));
+        File baseDirFile = reuseTestDir
+                ? TestDir.createTestDirWithoutSuffix(StressIT.class.getSimpleName())
+                : TestDir.createTestDir(StressIT.class.getSimpleName());
         Path baseDirPath = baseDirFile.toPath();
 
         log.info("=== Starting StressIT ===");
         log.info("Temp directory: {}", baseDirPath);
+        log.info("Reuse test directory: {}", reuseTestDir);
 
         if (seconds == 0) {
             log.info("Test duration: FOREVER");
@@ -125,13 +131,18 @@ public class StressIT {
             boolean fullSize = seconds == 0;
             // Step 1: Generate configuration and start cluster
             log.info("Step 1: Starting 3-node cluster");
+            GroupDefinition group = new GroupDefinition(GROUP_ID, DTKV, MEMBER_IDS, new int[0]);
+            if (fullSize) {
+                group.override("saveSnapshotSeconds", 60);
+            } else {
+                ItUtil.withSmallStorage(group);
+            }
             List<ProcessConfig> configs = new ConfigFileGenerator.ClusterConfigBuilder(
-                    ALL_NODE_IDS, MEMBER_IDS, GROUP_ID, baseDirPath)
-                    .fullSize(fullSize)
+                    ALL_NODE_IDS, MEMBER_IDS, baseDirPath, group)
                     .build();
 
             for (ProcessConfig config : configs) {
-                assertTrue(processManager.startNode(config, 10));
+                assertTrue(processManager.startNode(config, Tick.tick(10)));
                 log.info("Node {} started successfully", config.nodeId);
             }
 
@@ -142,7 +153,7 @@ public class StressIT {
             faultInjector.setFullSize(fullSize);
             faultInjector.detectObserverStatus();
 
-            int leaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(GROUP_ID, 60);
+            int leaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(GROUP_ID, Tick.tick(60));
             log.info("Cluster ready, leader is {}", leaderId);
 
 
@@ -281,6 +292,9 @@ public class StressIT {
         assertTrue(StressLockValidator.autoVerifyCount.get() > 0, "No auto-renewal lock checks completed");
         assertEquals(0, StressAdvancedValidator.violationCount.get());
         assertFalse(failed.get());
+        if (!reuseTestDir) {
+            ItUtil.deleteDir(baseDirFile);
+        }
     }
 
     private synchronized void shutdown(boolean mockFault, boolean benchmark, boolean force) throws InterruptedException {

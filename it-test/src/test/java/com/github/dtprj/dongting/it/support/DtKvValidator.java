@@ -199,7 +199,7 @@ public class DtKvValidator {
         assertNotNull(node, "Temporary node should exist immediately after putTemp");
         assertArrayEquals(value, node.data, "Value should match");
 
-        WaitUtil.waitUtil(() -> client.get(groupId, tempKey) == null, 10000);
+        WaitUtil.waitUtil(() -> client.get(groupId, tempKey) == null, tick(10000));
 
         log.debug("Temporary node test passed");
     }

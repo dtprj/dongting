@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.it.support;
 
+import com.github.dtprj.dongting.test.Tick;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,8 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class BenchmarkProcessManager {
     private static final Logger log = LoggerFactory.getLogger(BenchmarkProcessManager.class);
 
-    private static final long PROCESS_START_TIMEOUT_SECONDS = 10;
-    private static final long GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 5;
+    private static final long PROCESS_START_TIMEOUT_SECONDS = Tick.tick(10);
+    private static final long GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = Tick.tick(5);
 
     public static class BenchmarkConfig {
         public final String operation;

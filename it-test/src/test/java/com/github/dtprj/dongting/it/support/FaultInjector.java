@@ -18,6 +18,8 @@ package com.github.dtprj.dongting.it.support;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.it.StressIT;
 import com.github.dtprj.dongting.it.support.BootstrapProcessManager.ProcessInfo;
+import com.github.dtprj.dongting.it.support.BootstrapProcessManager.StopResult;
+import com.github.dtprj.dongting.it.support.ConfigFileGenerator.GroupDefinition;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
@@ -35,7 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static java.util.Collections.singletonList;
+import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTKV;
 
 /**
  * Fault injection scheduler that periodically injects random faults into the cluster.
@@ -272,7 +274,11 @@ public class FaultInjector extends Thread {
                 processManager.forceStopNode(targetProcess, true);
             } else {
                 long stopTimeout = 180;
-                processManager.stopNode(targetProcess, stopTimeout);
+                StopResult result = processManager.stopNode(targetProcess, stopTimeout);
+                if (result != StopResult.GRACEFUL) {
+                    failCount++;
+                    throw new IllegalStateException("Node " + nodeId + " did not stop gracefully: " + result);
+                }
             }
             if (targetProcess.process.isAlive()) {
                 log.error("Failed to {} stop node {}", opType, nodeId);
@@ -519,14 +525,15 @@ public class FaultInjector extends Thread {
                 return;
             }
 
-            String serversStr = formatReplicateServers(StressIT.ALL_NODE_IDS);
-            String membersStr = ItUtil.formatMemberIds(memberIds);
-
-            ConfigFileGenerator.ProcessConfig config = new ConfigFileGenerator.ProcessConfigBuilder(
-                    OBSERVER_NODE_ID, baseDir, serversStr,
-                    singletonList(new ConfigFileGenerator.GroupDefinition(groupId, membersStr, String.valueOf(OBSERVER_NODE_ID))))
-                    .fullSize(fullSize)
-                    .build();
+            GroupDefinition group = new GroupDefinition(groupId, DTKV, memberIds, new int[]{OBSERVER_NODE_ID});
+            if (fullSize) {
+                group.override("saveSnapshotSeconds", 60);
+            } else {
+                ItUtil.withSmallStorage(group);
+            }
+            ConfigFileGenerator.ProcessConfig config = new ConfigFileGenerator.ClusterConfigBuilder(
+                    StressIT.ALL_NODE_IDS, new int[]{OBSERVER_NODE_ID}, baseDir, group)
+                    .build().get(0);
 
             log.info("Starting observer node {} process", OBSERVER_NODE_ID);
             if (!processManager.startNode(config, TIMEOUT_SECONDS)) {

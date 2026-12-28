@@ -15,6 +15,8 @@
  */
 package com.github.dtprj.dongting.it.support;
 
+import com.github.dtprj.dongting.test.Tick;
+
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -31,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author huangli
  */
 public class DtAdminProcessManager {
-    private static final long PROCESS_TIMEOUT_SECONDS = 60;
+    private static final long PROCESS_TIMEOUT_SECONDS = Tick.tick(60);
     private static final String SERVERS_PROPERTIES_FILE = "dt-admin-servers.properties";
 
     public static class AdminResult {
@@ -118,7 +120,7 @@ public class DtAdminProcessManager {
         result.exitCode = process.exitValue();
 
         // Wait for output readers to finish
-        outputReader.await(1000);
+        outputReader.await(Tick.tick(1000));
 
         if (!result.isSuccess()) {
             StringBuilder sb = new StringBuilder();

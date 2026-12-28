@@ -16,6 +16,7 @@
 package com.github.dtprj.dongting.it.support;
 
 import com.github.dtprj.dongting.it.support.ConfigFileGenerator.ProcessConfig;
+import com.github.dtprj.dongting.test.Tick;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,8 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Manage Bootstrap process lifecycle for integration tests.
@@ -36,18 +36,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class BootstrapProcessManager {
     private static final Logger log = LoggerFactory.getLogger(BootstrapProcessManager.class);
+    private static final AtomicInteger LOG_DIR_SEQ = new AtomicInteger();
 
     private final List<ProcessInfo> processes = new CopyOnWriteArrayList<>();
+
+    public enum StopResult {
+        GRACEFUL, FORCED, NOT_RUNNING
+    }
 
     public static class ProcessInfo {
         public final Process process;
         public final ProcessConfig config;
+        public final File logDir;
         public final File stdoutFile;
         public final File stderrFile;
 
-        public ProcessInfo(Process process, ProcessConfig config, File stdoutFile, File stderrFile) {
+        public ProcessInfo(Process process, ProcessConfig config, File logDir,
+                           File stdoutFile, File stderrFile) {
             this.process = process;
             this.config = config;
+            this.logDir = logDir;
             this.stdoutFile = stdoutFile;
             this.stderrFile = stderrFile;
         }
@@ -57,32 +65,42 @@ public class BootstrapProcessManager {
      * Start a Bootstrap node process
      */
     public boolean startNode(ProcessConfig config, long startTimeoutSeconds) throws IOException, InterruptedException {
-        ProcessInfo processInfo = startNode0(config, startTimeoutSeconds);
-        if (processInfo != null) {
-            processes.add(processInfo);
-            return true;
+        ProcessInfo processInfo = launchNode(config);
+        processes.add(processInfo);
+        try {
+            if (waitForPortReady(processInfo, startTimeoutSeconds)) {
+                log.info("Node {} is ready on replicate port {}", config.nodeId, config.replicatePort);
+                return true;
+            }
+        } catch (InterruptedException e) {
+            cleanupFailedStart(processInfo);
+            throw e;
+        } catch (RuntimeException | Error e) {
+            cleanupFailedStart(processInfo);
+            throw e;
         }
+        log.error("Node {} failed to start within {} seconds", config.nodeId, startTimeoutSeconds);
+        cleanupFailedStart(processInfo);
         return false;
     }
 
-    /**
-     * Start a Bootstrap node process
-     */
-    private ProcessInfo startNode0(ProcessConfig config, long startTimeoutSeconds)
-            throws IOException, InterruptedException {
+    private ProcessInfo launchNode(ProcessConfig config) throws IOException {
         log.info("Starting node {} with replicate port {}, service port {}",
                 config.nodeId, config.replicatePort, config.servicePort);
-
 
         File distDir = ItUtil.findDistDir();
         File moduleDir = new File(distDir, "lib");
         File logbackFile = new File(new File(distDir, "conf"), "logback-server.xml");
-        File logsFile = new File(config.nodeDir, "logs");
+        File logBase = new File(config.nodeDir, "logs");
+        if (!logBase.exists() && !logBase.mkdirs()) {
+            throw new IOException("Failed to create log directory: " + logBase);
+        }
+        File logDir = createLogDir(logBase);
 
         log.debug("distDir: {}", distDir);
         log.debug("moduleDir: {}", moduleDir);
         log.debug("logbackFile: {}", logbackFile);
-        log.debug("logsFile: {}", logsFile);
+        log.debug("logDir: {}", logDir);
 
         // Build command
         List<String> command = new ArrayList<>();
@@ -91,7 +109,7 @@ public class BootstrapProcessManager {
         command.add("-XX:MaxDirectMemorySize=256M");
 
         command.add("-Dlogback.configurationFile=" + logbackFile.getAbsolutePath());
-        command.add("-DLOG_DIR=" + logsFile.getAbsolutePath());
+        command.add("-DLOG_DIR=" + logDir.getAbsolutePath());
 
         command.add("--module-path");
         command.add(moduleDir.getAbsolutePath());
@@ -108,13 +126,8 @@ public class BootstrapProcessManager {
 
         log.debug("Start command: {}", String.join(" ", command));
 
-        // Redirect stdout/stderr to files to avoid memory overflow
-        //noinspection ResultOfMethodCallIgnored
-        if(!logsFile.exists()) {
-            assertTrue(logsFile.mkdirs());
-        }
-        File stdoutFile = new File(logsFile, "stdout.log");
-        File stderrFile = new File(logsFile, "stderr.log");
+        File stdoutFile = new File(logDir, "stdout.log");
+        File stderrFile = new File(logDir, "stderr.log");
 
         // Start process
         ProcessBuilder pb = new ProcessBuilder(command);
@@ -123,16 +136,23 @@ public class BootstrapProcessManager {
         pb.redirectError(ProcessBuilder.Redirect.to(stderrFile));
         Process process = pb.start();
 
-        ProcessInfo processInfo = new ProcessInfo(process, config, stdoutFile, stderrFile);
+        return new ProcessInfo(process, config, logDir, stdoutFile, stderrFile);
+    }
 
-        // Wait for process to be ready
-        if (!waitForPortReady(processInfo, startTimeoutSeconds)) {
-            stopNode0(processInfo, 5);
-            return null;
+    private static File createLogDir(File logBase) throws IOException {
+        while (true) {
+            File dir = new File(logBase, "run-" + LOG_DIR_SEQ.incrementAndGet());
+            if (dir.mkdirs()) {
+                return dir;
+            }
+            if (!dir.exists()) {
+                throw new IOException("Failed to create log directory: " + dir);
+            }
         }
+    }
 
-        log.info("Node {} is ready on replicate port {}", config.nodeId, config.replicatePort);
-        return processInfo;
+    private void cleanupFailedStart(ProcessInfo processInfo) {
+        forceStop0(processInfo, true);
     }
 
     /**
@@ -171,81 +191,101 @@ public class BootstrapProcessManager {
         }
     }
 
-    public boolean stopNode(ProcessInfo processInfo, long timeoutSeconds) throws InterruptedException {
-        try {
-            return stopNode0(processInfo, timeoutSeconds);
-        } finally {
-            processes.remove(processInfo);
-        }
-    }
-
-    /**
-     * Stop a specific node
-     */
-    private boolean stopNode0(ProcessInfo processInfo, long timeoutSeconds) throws InterruptedException {
-        if (!processInfo.process.isAlive()) {
+    public StopResult stopNode(ProcessInfo processInfo, long timeoutSeconds) throws InterruptedException {
+        Process process = processInfo.process;
+        if (!process.isAlive()) {
             log.warn("node {} is not alive", processInfo.config.nodeId);
-            return true;
+            processes.remove(processInfo);
+            return StopResult.NOT_RUNNING;
         }
 
         log.info("Stopping node {}", processInfo.config.nodeId);
 
+        process.destroy();
         try {
-            // Try graceful shutdown
-            processInfo.process.destroy();
-            boolean exited = processInfo.process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-
-            if (exited) {
-                int exitCode = processInfo.process.exitValue();
+            if (process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                int exitCode = process.exitValue();
                 log.info("Node {} terminated with exit code {}", processInfo.config.nodeId, exitCode);
-                return true;
-            } else {
-                return forceStopNode(processInfo, true);
+                processes.remove(processInfo);
+                return StopResult.GRACEFUL;
             }
-        } finally {
-            if (processInfo.process.isAlive()) {
-                forceStopNode(processInfo, false);
-            }
-            processes.remove(processInfo);
+        } catch (InterruptedException e) {
+            forceStop0(processInfo, true);
+            throw e;
         }
+        log.warn("Node {} did not stop within {} seconds", processInfo.config.nodeId, timeoutSeconds);
+        if (!forceStop0(processInfo, true)) {
+            throw new IllegalStateException("Failed to stop node " + processInfo.config.nodeId);
+        }
+        return StopResult.FORCED;
     }
 
     /**
      * Stop a specific node
      */
     public boolean forceStopNode(ProcessInfo processInfo, boolean wait) throws InterruptedException {
-        if (!processInfo.process.isAlive()) {
-            log.warn("node {} is not alive", processInfo.config.nodeId);
+        return forceStop0(processInfo, wait);
+    }
+
+    private boolean forceStop0(ProcessInfo processInfo, boolean wait) {
+        Process process = processInfo.process;
+        if (!process.isAlive()) {
+            processes.remove(processInfo);
+            return true;
         }
         log.info("Force stopping node {}", processInfo.config.nodeId);
-        try {
-            // Force kill
-            processInfo.process.destroyForcibly();
-            if (wait) {
-                return processInfo.process.waitFor(30, TimeUnit.SECONDS);
-            }
-            return false;
-        } finally {
+        process.destroyForcibly();
+        boolean exited = !wait || waitForExitUninterruptibly(process, Tick.tick(30));
+        if (process.isAlive()) {
+            log.error("Failed to force stop node {}", processInfo.config.nodeId);
+        } else {
             processes.remove(processInfo);
+        }
+        return exited;
+    }
+
+    private static boolean waitForExitUninterruptibly(Process process, long timeoutSeconds) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+            while (process.isAlive()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return false;
+                }
+                try {
+                    process.waitFor(remaining, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            return true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
     /**
      * Stop all nodes
      */
-    public void stopAllNodes(long timeoutSeconds) throws InterruptedException {
+    public List<Integer> stopAllNodes(long timeoutSeconds) throws InterruptedException {
         log.info("Stopping all {} nodes", processes.size());
+        List<Integer> forcedNodes = new ArrayList<>();
         try {
             for (ProcessInfo processInfo : processes) {
-                stopNode(processInfo, timeoutSeconds);
+                if (stopNode(processInfo, timeoutSeconds) == StopResult.FORCED) {
+                    forcedNodes.add(processInfo.config.nodeId);
+                }
             }
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
             for (ProcessInfo processInfo : processes) {
-                forceStopNode(processInfo, false);
+                forceStop0(processInfo, true);
             }
             throw e;
         }
+        return forcedNodes;
     }
 
     /**
@@ -260,17 +300,17 @@ public class BootstrapProcessManager {
         log.info("Restarting node {}", nodeId);
 
         // Stop the node gracefully
-        if (!stopNode0(processInfo, timeoutSeconds)) {
-            return false;
+        StopResult stopResult = stopNode(processInfo, timeoutSeconds);
+        if (stopResult == StopResult.FORCED) {
+            log.error("Node {} did not stop gracefully before restart", nodeId);
+            throw new IllegalStateException("Node " + nodeId + " did not stop gracefully before restart");
         }
 
         // Start the node again with the same config
-        ProcessInfo newProcessInfo = startNode0(processInfo.config, timeoutSeconds);
-        if (newProcessInfo == null) {
+        if (!startNode(processInfo.config, timeoutSeconds)) {
             log.error("Failed to restart node {}", nodeId);
             return false;
         }
-        processes.add(newProcessInfo);
 
         log.info("Node {} restarted successfully", nodeId);
         return true;
@@ -282,6 +322,7 @@ public class BootstrapProcessManager {
     public StringBuilder collectLogs(ProcessInfo processInfo) {
         StringBuilder sb = new StringBuilder();
         sb.append("=== Node ").append(processInfo.config.nodeId).append(" Log Files ===\n");
+        sb.append("LOG_DIR: ").append(processInfo.logDir.getAbsolutePath()).append("\n");
         sb.append("STDOUT: ").append(processInfo.stdoutFile.getAbsolutePath()).append("\n");
         sb.append("STDERR: ").append(processInfo.stderrFile.getAbsolutePath()).append("\n");
         log.debug("Log file locations for node {}:\n{}", processInfo.config.nodeId, sb);

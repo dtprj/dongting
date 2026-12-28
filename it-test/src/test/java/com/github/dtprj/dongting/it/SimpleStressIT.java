@@ -15,14 +15,12 @@
  */
 package com.github.dtprj.dongting.it;
 
-import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.dtkv.KvClient;
-import com.github.dtprj.dongting.it.support.BootstrapProcessManager;
 import com.github.dtprj.dongting.it.support.BootstrapProcessManager.ProcessInfo;
 import com.github.dtprj.dongting.it.support.ClusterValidator;
-import com.github.dtprj.dongting.it.support.ConfigFileGenerator;
-import com.github.dtprj.dongting.it.support.ConfigFileGenerator.ProcessConfig;
+import com.github.dtprj.dongting.it.support.ConfigFileGenerator.GroupDefinition;
 import com.github.dtprj.dongting.it.support.DtKvValidator;
+import com.github.dtprj.dongting.it.support.ItCluster;
 import com.github.dtprj.dongting.it.support.ItUtil;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
@@ -34,7 +32,6 @@ import org.junit.jupiter.api.Timeout;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -42,8 +39,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static com.github.dtprj.dongting.it.support.ConfigFileGenerator.DTKV;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Stress test with concurrent operations and validation.
@@ -84,122 +81,98 @@ public class SimpleStressIT {
         log.info("Key count: {}", KEY_COUNT);
         log.info("Value size range: {} - {} bytes", MIN_VALUE_SIZE, MAX_VALUE_SIZE);
 
-        BootstrapProcessManager processManager = new BootstrapProcessManager();
-        ClusterValidator validator = null;
-        KvClient kvClient = null;
         ExecutorService stressExecutor = null;
         CountDownLatch stressLatch = new CountDownLatch(THREAD_COUNT);
 
-        try {
-            log.info("Step 1: Generating configuration files with default timeouts");
-            List<ProcessConfig> configs = new ConfigFileGenerator.ClusterConfigBuilder(ALL_NODE_IDS, MEMBER_IDS, GROUP_ID, baseDirPath)
-                    .observerIds(OBSERVER_IDS)
-                    .build();
-
-            log.info("Step 2: Starting all nodes");
-            for (ProcessConfig config : configs) {
-                assertTrue(processManager.startNode(config, 10));
-                log.info("Node {} started successfully", config.nodeId);
-            }
-
-            log.info("Step 3: Waiting for leader election");
-            validator = new ClusterValidator();
-            validator.initialize(ALL_NODE_IDS, GROUP_ID);
-            int leaderId = validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, 30);
-            log.info("Leader elected: {}", leaderId);
-
-            log.info("Step 4: Creating KvClient");
-            kvClient = createKvClient();
-
-            log.info("Step 5: Starting stress threads");
-            stressExecutor = Executors.newFixedThreadPool(THREAD_COUNT);
-            for (int i = 0; i < THREAD_COUNT; i++) {
-                final int taskId = i;
-                final KvClient finalKvClient = kvClient;
-                stressExecutor.submit(() -> stressTask(finalKvClient, taskId, stressLatch));
-            }
-            log.info("Started {} stress threads", THREAD_COUNT);
-
-            log.info("Step 6: Running validation tests under stress for {} seconds", TEST_DURATION_SECONDS);
-            DtKvValidator dtKvTests = null;
+        log.info("Step 1: Generating configuration files with default timeouts");
+        try (ItCluster cluster = new ItCluster(baseDirPath, ALL_NODE_IDS, ALL_NODE_IDS,
+                ItUtil.withSmallStorage(new GroupDefinition(GROUP_ID, DTKV, MEMBER_IDS, OBSERVER_IDS)));
+             ClusterValidator validator = new ClusterValidator(cluster)) {
             try {
-                String serversStr = ItUtil.formatServiceServers(ALL_NODE_IDS);
-                dtKvTests = new DtKvValidator(GROUP_ID, serversStr);
-                dtKvTests.start();
+                log.info("Step 2: Starting all nodes");
+                cluster.start(Tick.tick(10));
 
-                long endTime = System.currentTimeMillis() + (TEST_DURATION_SECONDS * 1000L);
-                int iteration = 0;
-                while (System.currentTimeMillis() < endTime) {
-                    iteration++;
-                    dtKvTests.runAllTests(500);
-                    if (iteration % 10 == 0) {
-                        log.info("Validation iteration {}, errors so far: {}", iteration, stressErrors.get());
+                log.info("Step 3: Waiting for leader election");
+                validator.initialize(ALL_NODE_IDS, GROUP_ID);
+                int leaderId = validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, Tick.tick(30));
+                log.info("Leader elected: {}", leaderId);
+
+                log.info("Step 4: Creating KvClient");
+                KvClient kvClient = cluster.addClient(createKvClient());
+
+                log.info("Step 5: Starting stress threads");
+                stressExecutor = Executors.newFixedThreadPool(THREAD_COUNT);
+                for (int i = 0; i < THREAD_COUNT; i++) {
+                    final int taskId = i;
+                    final KvClient finalKvClient = kvClient;
+                    stressExecutor.submit(() -> stressTask(finalKvClient, taskId, stressLatch));
+                }
+                log.info("Started {} stress threads", THREAD_COUNT);
+
+                log.info("Step 6: Running validation tests under stress for {} seconds", TEST_DURATION_SECONDS);
+                DtKvValidator dtKvTests = null;
+                try {
+                    String serversStr = ItUtil.formatServiceServers(ALL_NODE_IDS);
+                    dtKvTests = new DtKvValidator(GROUP_ID, serversStr);
+                    dtKvTests.start();
+
+                    long endTime = System.currentTimeMillis() + (TEST_DURATION_SECONDS * 1000L);
+                    int iteration = 0;
+                    while (System.currentTimeMillis() < endTime) {
+                        iteration++;
+                        dtKvTests.runAllTests(500);
+                        if (iteration % 10 == 0) {
+                            log.info("Validation iteration {}, errors so far: {}", iteration, stressErrors.get());
+                        }
+                    }
+
+                    log.info("Validation completed {} iterations", iteration);
+
+                } finally {
+                    if (dtKvTests != null) {
+                        dtKvTests.stop();
                     }
                 }
 
-                log.info("Validation completed {} iterations", iteration);
+                validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, Tick.tick(30));
+            } catch (Throwable e) {
+                log.error("Test failed with exception", e);
 
+                log.error("=== Diagnostic Information ===");
+                for (int nodeId : ALL_NODE_IDS) {
+                    ProcessInfo processInfo = cluster.findNode(nodeId);
+                    log.error("Node {} is alive: {}, nodeDir: {}", nodeId,
+                            processInfo != null && processInfo.process.isAlive(),
+                            cluster.getConfig(nodeId).nodeDir);
+                }
+
+                throw e;
             } finally {
-                if (dtKvTests != null) {
-                    dtKvTests.stop();
+                log.info("Step 7: Stopping stress threads");
+                stopped = true;
+                if (!stressLatch.await(Tick.tick(3), TimeUnit.SECONDS)) {
+                    log.warn("Stress threads did not complete within 3 seconds");
                 }
-            }
 
-            validator.waitForClusterConsistency(GROUP_ID, ALL_NODE_IDS, 30);
-        } catch (Throwable e) {
-            log.error("Test failed with exception", e);
-
-            log.error("=== Diagnostic Information ===");
-            for (ProcessInfo processInfo : processManager.getProcesses()) {
-                log.error("Process {} is alive: {}",
-                        processInfo.config.nodeId, processInfo.process.isAlive());
-                StringBuilder logs = processManager.collectLogs(processInfo);
-                log.error("Process {} logs:\n{}", processInfo.config.nodeId, logs);
-            }
-
-            throw e;
-
-        } finally {
-            log.info("Step 7: Stopping stress threads");
-            stopped = true;
-            if (!stressLatch.await(3, TimeUnit.SECONDS)) {
-                log.warn("Stress threads did not complete within 3 seconds");
-            }
-
-            log.info("Step 8: Cleaning up resources");
-            if (stressExecutor != null) {
-                stressExecutor.shutdownNow();
-                try {
-                    if (!stressExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                        log.warn("Stress executor did not terminate gracefully");
+                log.info("Step 8: Cleaning up resources");
+                if (stressExecutor != null) {
+                    stressExecutor.shutdownNow();
+                    try {
+                        if (!stressExecutor.awaitTermination(Tick.tick(5), TimeUnit.SECONDS)) {
+                            log.warn("Stress executor did not terminate gracefully");
+                        }
+                    } catch (InterruptedException e) {
+                        log.warn("Interrupted while waiting for executor termination", e);
                     }
-                } catch (InterruptedException e) {
-                    log.warn("Interrupted while waiting for executor termination", e);
                 }
+                log.info("=== " + SimpleStressIT.class.getSimpleName() + " completed ===");
             }
-
-            if (kvClient != null) {
-                try {
-                    kvClient.stop(new DtTime(5, TimeUnit.SECONDS));
-                } catch (Exception e) {
-                    log.warn("Error stopping KvClient", e);
-                }
-            }
-
-            if (validator != null) {
-                try {
-                    validator.close();
-                } catch (Exception e) {
-                    log.warn("Error closing validator", e);
-                }
-            }
-            processManager.stopAllNodes(20);
-            log.info("=== " + SimpleStressIT.class.getSimpleName() + " completed ===");
         }
 
         int totalErrors = stressErrors.get();
         log.info("Total stress errors: {}", totalErrors);
         assertEquals(0, totalErrors, "Stress test should complete without errors");
+        ItUtil.deleteDir(baseDirFile);
     }
 
     private KvClient createKvClient() {
