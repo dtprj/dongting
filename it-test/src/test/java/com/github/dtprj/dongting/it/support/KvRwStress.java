@@ -29,6 +29,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -50,16 +51,19 @@ public class KvRwStress {
         private final int threadCount;
         private final int iterationsPerThread;
         private final long durationMillis;
-        private final int largeValueSize;
+        private final int largeValueMinSize;
+        private final int largeValueMaxSize;
         private final int largeEvery;
 
         private Config(int threadCount, int iterationsPerThread, long durationMillis,
-                       int largeValueSize, int largeEvery) {
+                       int largeValueMinSize, int largeValueMaxSize, int largeEvery) {
             if (threadCount <= 0) {
                 throw new IllegalArgumentException("threadCount must be positive");
             }
-            if (largeValueSize <= 0 || largeValueSize > KvClientConfig.MAX_VALUE_SIZE) {
-                throw new IllegalArgumentException("invalid largeValueSize: " + largeValueSize);
+            if (largeValueMinSize <= 0 || largeValueMaxSize > KvClientConfig.MAX_VALUE_SIZE
+                    || largeValueMinSize > largeValueMaxSize) {
+                throw new IllegalArgumentException("invalid largeValueSize range: "
+                        + largeValueMinSize + ".." + largeValueMaxSize);
             }
             if (largeEvery <= 0) {
                 throw new IllegalArgumentException("largeEvery must be positive");
@@ -67,23 +71,27 @@ public class KvRwStress {
             this.threadCount = threadCount;
             this.iterationsPerThread = iterationsPerThread;
             this.durationMillis = durationMillis;
-            this.largeValueSize = largeValueSize;
+            this.largeValueMinSize = largeValueMinSize;
+            this.largeValueMaxSize = largeValueMaxSize;
             this.largeEvery = largeEvery;
         }
 
         public static Config iterations(int threadCount, int iterationsPerThread,
-                                        int largeValueSize, int largeEvery) {
+                                        int largeValueMinSize, int largeValueMaxSize, int largeEvery) {
             if (iterationsPerThread <= 0) {
                 throw new IllegalArgumentException("iterationsPerThread must be positive");
             }
-            return new Config(threadCount, iterationsPerThread, 0, largeValueSize, largeEvery);
+            return new Config(threadCount, iterationsPerThread, 0,
+                    largeValueMinSize, largeValueMaxSize, largeEvery);
         }
 
-        public static Config duration(int threadCount, long durationMillis, int largeValueSize, int largeEvery) {
+        public static Config duration(int threadCount, long durationMillis,
+                                      int largeValueMinSize, int largeValueMaxSize, int largeEvery) {
             if (durationMillis <= 0) {
                 throw new IllegalArgumentException("durationMillis must be positive");
             }
-            return new Config(threadCount, 0, durationMillis, largeValueSize, largeEvery);
+            return new Config(threadCount, 0, durationMillis,
+                    largeValueMinSize, largeValueMaxSize, largeEvery);
         }
     }
 
@@ -100,9 +108,9 @@ public class KvRwStress {
     }
 
     public static Result run(KvClient client, int groupId, byte[] rootDir, Config config) throws Exception {
-        log.info("KV RW start: threads={}, iterations={}, durationMillis={}, largeValueSize={}, largeEvery={}",
+        log.info("KV RW start: threads={}, iterations={}, durationMillis={}, largeValueSize={}..{}, largeEvery={}",
                 config.threadCount, config.iterationsPerThread, config.durationMillis,
-                config.largeValueSize, config.largeEvery);
+                config.largeValueMinSize, config.largeValueMaxSize, config.largeEvery);
         client.mkdir(groupId, rootDir);
         long deadlineNanos = config.iterationsPerThread > 0 ? 0
                 : System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.durationMillis);
@@ -160,7 +168,8 @@ public class KvRwStress {
         byte[] lastValue = null;
         while (shouldContinue(config, iteration, deadlineNanos)) {
             int size = (iteration + 1) % config.largeEvery == 0
-                    ? config.largeValueSize : smallValueSize(taskId, iteration);
+                    ? ThreadLocalRandom.current().nextInt(config.largeValueMinSize, config.largeValueMaxSize + 1)
+                    : smallValueSize(taskId, iteration);
             byte[] value = buildValue(size, taskId, iteration);
             client.put(groupId, key, value);
             KvNode node = client.get(groupId, key);

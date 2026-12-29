@@ -81,7 +81,7 @@ public class ConcurrentRwIT {
 
             byte[] rootDir = "rw".getBytes(StandardCharsets.UTF_8);
             KvRwStress.Config config = KvRwStress.Config.iterations(
-                    THREAD_COUNT, ITERATIONS_PER_THREAD, LARGE_VALUE_SIZE, LARGE_EVERY);
+                    THREAD_COUNT, ITERATIONS_PER_THREAD, LARGE_VALUE_SIZE, LARGE_VALUE_SIZE, LARGE_EVERY);
             long startNanos = System.nanoTime();
             KvRwStress.Result result = KvRwStress.run(client, GROUP_ID, rootDir, config);
             log.info("Workload finished in {} ms", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));

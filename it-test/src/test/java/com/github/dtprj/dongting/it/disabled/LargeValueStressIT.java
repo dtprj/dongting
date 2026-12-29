@@ -42,7 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Manual long-running concurrent workload with large values and per-write read-back.
- * Parameters: -DstressThreads, -DstressSeconds, -DstressLargeValueSize, -DstressLargeEvery.
+ * Parameters: -DstressThreads, -DstressSeconds, -DstressLargeValueMinSize,
+ * -DstressLargeValueMaxSize, -DstressLargeEvery.
  *
  * @author huangli
  */
@@ -57,7 +58,8 @@ public class LargeValueStressIT {
 
     private static final int DEFAULT_THREADS = 4;
     private static final int DEFAULT_SECONDS = 30;
-    private static final int DEFAULT_LARGE_VALUE_SIZE = 256 * 1024;
+    private static final int DEFAULT_LARGE_VALUE_MIN_SIZE = 128 * 1024;
+    private static final int DEFAULT_LARGE_VALUE_MAX_SIZE = 512 * 1024;
     private static final int DEFAULT_LARGE_EVERY = 1;
 
     @Test
@@ -65,7 +67,8 @@ public class LargeValueStressIT {
     void testLargeValueStress() throws Exception {
         int threads = Integer.getInteger("stressThreads", DEFAULT_THREADS);
         long seconds = Integer.getInteger("stressSeconds", DEFAULT_SECONDS);
-        int largeValueSize = Integer.getInteger("stressLargeValueSize", DEFAULT_LARGE_VALUE_SIZE);
+        int largeValueMinSize = Integer.getInteger("stressLargeValueMinSize", DEFAULT_LARGE_VALUE_MIN_SIZE);
+        int largeValueMaxSize = Integer.getInteger("stressLargeValueMaxSize", DEFAULT_LARGE_VALUE_MAX_SIZE);
         int largeEvery = Integer.getInteger("stressLargeEvery", DEFAULT_LARGE_EVERY);
 
         File dirFile = TestDir.createTestDir(LargeValueStressIT.class.getSimpleName());
@@ -87,7 +90,7 @@ public class LargeValueStressIT {
 
             byte[] rootDir = "large".getBytes(StandardCharsets.UTF_8);
             KvRwStress.Config config = KvRwStress.Config.duration(threads,
-                    TimeUnit.SECONDS.toMillis(seconds), largeValueSize, largeEvery);
+                    TimeUnit.SECONDS.toMillis(seconds), largeValueMinSize, largeValueMaxSize, largeEvery);
             long startNanos = System.nanoTime();
             KvRwStress.Result result = KvRwStress.run(client, GROUP_ID, rootDir, config);
             log.info("LargeValueStressIT finished in {} ms, operations={}, bytes={}",
