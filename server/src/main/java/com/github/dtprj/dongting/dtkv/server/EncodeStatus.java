@@ -49,6 +49,10 @@ class EncodeStatus {
     private static final int STATE_KEY = 1;
     private static final int STATE_VALUE = 2;
 
+    boolean isAtRecordBoundary() {
+        return state == STATE_HEADER && offset == 0;
+    }
+
     public void reset() {
         keyBytes = null;
         valueBytes = null;

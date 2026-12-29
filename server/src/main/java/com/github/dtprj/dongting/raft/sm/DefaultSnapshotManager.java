@@ -79,6 +79,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
     private static final String KEY_PREPARED_OBSERVERS = "preparedObservers";
     private static final String KEY_LAST_CONFIG_CHANGE_INDEX = "lastConfigChangeIndex";
     private static final String KEY_BUFFER_SIZE = "bufferSize";
+    private static final String KEY_DATA_FILE_SIZE = "dataFileSize";
     private static final String KEY_NEXT_ID = "nextSnapshotId";
 
     private final RaftGroupConfigEx groupConfig;
@@ -100,6 +101,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
 
         SnapshotInfo si;
         int bufferSize;
+        long dataFileSize;
 
         final ArrayList<FileSnapshot> openReads = new ArrayList<>();
         // in-flight opens and reads
@@ -114,6 +116,12 @@ public class DefaultSnapshotManager implements SnapshotManager {
             this.idxFile = idxFile;
             this.dataFile = dataFile;
             this.busyCond = fiberGroup.newCondition("snapshotBusy");
+        }
+
+        void loadMetadata(Map<String, String> p) {
+            bufferSize = Integer.parseInt(p.get(KEY_BUFFER_SIZE));
+            dataFileSize = Long.parseLong(p.get(KEY_DATA_FILE_SIZE));
+            si = parseSnapshotInfo(p, lastIncludeIndex);
         }
     }
 
@@ -199,9 +207,8 @@ public class DefaultSnapshotManager implements SnapshotManager {
             } else {
                 FileSnapshotInfo last = savedSnapshots.getLast();
                 log.info("open snapshot file {}", last.dataFile);
-                FileSnapshot s = new FileSnapshot(groupConfig, last.si, last.dataFile, last.bufferSize);
+                FileSnapshot s = new FileSnapshot(groupConfig, last);
                 s.syncOpen();
-                s.attachTo(last);
                 raftStatus.reservedSnapshotIndex = computeReservedSnapshotIndex();
                 setResult(s);
                 return Fiber.frameReturn();
@@ -214,8 +221,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
 
             if (!it.hasNext()) {
                 nextId = Long.parseLong(p.get(KEY_NEXT_ID));
-                fsi.bufferSize = Integer.parseInt(p.get(KEY_BUFFER_SIZE));
-                fsi.si = parseSnapshotInfo(p, fsi.lastIncludeIndex);
+                fsi.loadMetadata(p);
             }
 
             currentStatusFile = null;
@@ -351,9 +357,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
         }
 
         private FrameCallResult afterParse(StatusFile statusFile) {
-            Map<String, String> p = statusFile.getProperties();
-            fsi.bufferSize = Integer.parseInt(p.get(KEY_BUFFER_SIZE));
-            fsi.si = parseSnapshotInfo(p, fsi.lastIncludeIndex);
+            fsi.loadMetadata(statusFile.getProperties());
             return openIt();
         }
 
@@ -367,8 +371,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
                 setResult(null);
                 return Fiber.frameReturn();
             }
-            snapshot = new FileSnapshot(groupConfig, fsi.si, fsi.dataFile, fsi.bufferSize);
-            snapshot.attachTo(fsi);
+            snapshot = new FileSnapshot(groupConfig, fsi);
             return snapshot.asyncOpen().await(this::afterOpen);
         }
 
@@ -505,6 +508,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
         private FileSnapshotInfo fileSnapshot;
 
         private long currentWritePos;
+        private long dataFileSize;
 
         private boolean success;
         private boolean cancel;
@@ -607,9 +611,10 @@ public class DefaultSnapshotManager implements SnapshotManager {
             buf.position(0);
             buf.limit(size + 8);
             AsyncIoTask writeTask = new AsyncIoTask(groupConfig.fiberGroup, newDataFile);
-            long newWritePos = currentWritePos + bufferSize;
+            // Blocks have a fixed stride, but the last block is not padded.
+            dataFileSize = currentWritePos + buf.remaining();
             FiberFuture<Void> writeFuture = writeTask.write(buf, currentWritePos);
-            currentWritePos = newWritePos;
+            currentWritePos += bufferSize;
             writeFuture.registerCallback((v, ex) -> rb.release());
             return writeFuture;
         }
@@ -657,6 +662,7 @@ public class DefaultSnapshotManager implements SnapshotManager {
             p.put(KEY_PREPARED_OBSERVERS, RaftUtil.setToStr(si.preparedObservers));
             p.put(KEY_LAST_CONFIG_CHANGE_INDEX, String.valueOf(si.lastConfigChangeIndex));
             p.put(KEY_BUFFER_SIZE, String.valueOf(bufferSize));
+            p.put(KEY_DATA_FILE_SIZE, String.valueOf(dataFileSize));
             p.put(KEY_NEXT_ID, String.valueOf(id + 1));
 
             fileSnapshot = new FileSnapshotInfo(newIdxFile, newDataFile.getFile(), groupConfig.fiberGroup);
@@ -717,7 +723,7 @@ class RecoverFiberFrame extends FiberFrame<Void> {
         this.snapshot = snapshot;
         Buffers buffers = groupConfig.fiberGroup.buffers;
         this.bufferCreator = () -> {
-            int s = snapshot.getBufferSize();
+            int s = snapshot.fsi.bufferSize;
             RefBuffer rb = buffers.borrowDirect(s);
             rb.getBuffer().limit(s);
             return rb;

@@ -104,6 +104,7 @@ public class DtKV implements StateMachine {
 
     volatile KvStatus kvStatus;
     private EncodeStatus encodeStatus;
+    private long installOffset;
     private volatile boolean stopped;
 
     final ServerWatchManager watchManager;
@@ -304,18 +305,30 @@ public class DtKV implements StateMachine {
 
     @Override
     public FiberFuture<Void> startInstall(boolean clean) {
-        return FiberFuture.completedFuture(mainFiberGroup, null);
+        return submitInstall(() -> {
+            watchManager.reset();
+            ttlManager.reset();
+            updateStatus(true, new KvImpl(watchManager, ttlManager, ts, config.groupId, kvConfig));
+            encodeStatus = new EncodeStatus();
+            installOffset = 0;
+        });
     }
 
     @Override
     public FiberFuture<Void> installSnapshot(long lastIncludeIndex, int lastIncludeTerm, long offset,
                                              boolean done, ByteBuffer data) {
+        return submitInstall(() -> install0(offset, done, data));
+    }
+
+    private FiberFuture<Void> submitInstall(Runnable task) {
         FiberFuture<Void> f = mainFiberGroup.newFuture("dtkv-install-snapshot");
         dtkvExecutor.submitTaskInFiberThread(f, () -> {
             try {
-                install0(offset, done, data);
+                task.run();
                 f.fireComplete(null);
             } catch (Exception ex) {
+                // Only a new startInstall may resume after a failed chunk.
+                encodeStatus = null;
                 f.fireCompleteExceptionally(ex);
             }
         });
@@ -323,28 +336,25 @@ public class DtKV implements StateMachine {
     }
 
     private void install0(long offset, boolean done, ByteBuffer data) {
-        if (offset == 0) {
-            watchManager.reset();
-            // TtlInfo of the old KvImpl is orphaned, new ones are created during install
-            ttlManager.reset();
-            KvImpl kvImpl = new KvImpl(watchManager, ttlManager, ts, config.groupId, kvConfig);
-            updateStatus(true, kvImpl);
-            encodeStatus = new EncodeStatus();
-        } else if (!kvStatus.installSnapshot) {
-            throw new DtBugException("current status is not install snapshot");
+        if (encodeStatus == null) {
+            throw new RaftException("no active dtkv snapshot install");
+        }
+        if (offset != installOffset) {
+            throw new RaftException("snapshot offset mismatch: expected=" + installOffset + ", actual=" + offset);
         }
         KvImpl kvImpl = kvStatus.kvImpl;
-        if (data != null && data.hasRemaining()) {
-            while (data.hasRemaining()) {
-                if (encodeStatus.readFromBuffer(data)) {
-                    kvImpl.installSnapshotPut(encodeStatus);
-                    encodeStatus.reset();
-                } else {
-                    break;
-                }
+        if (data != null) {
+            installOffset += data.remaining();
+            while (data.hasRemaining() && encodeStatus.readFromBuffer(data)) {
+                kvImpl.installSnapshotPut(encodeStatus);
+                encodeStatus.reset();
             }
         }
         if (done) {
+            // Even an empty store has a root record.
+            if (installOffset == 0 || !encodeStatus.isAtRecordBoundary()) {
+                throw new RaftException("incomplete dtkv snapshot at offset " + installOffset);
+            }
             updateStatus(false, kvImpl);
             encodeStatus = null;
         }

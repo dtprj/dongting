@@ -28,11 +28,13 @@ import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FiberFuture;
 import com.github.dtprj.dongting.fiber.FrameCall;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
+import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftInput;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
+import com.github.dtprj.dongting.raft.sm.DefaultSnapshotManagerTest;
 import com.github.dtprj.dongting.raft.sm.Snapshot;
 import com.github.dtprj.dongting.raft.sm.SnapshotInfo;
 import com.github.dtprj.dongting.raft.store.LogHeader;
@@ -50,6 +52,8 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -70,6 +74,7 @@ public class DtKVTest extends BaseFiberTest {
 
     private DtKV createAndStart(boolean useSeparateExecutor) throws Exception {
         RaftGroupConfigEx groupConfig = new RaftGroupConfigEx(1, "1", "");
+        groupConfig.raftServer = DefaultSnapshotManagerTest.RAFT_SERVER;
         groupConfig.raftStatus = new RaftStatusImpl(1, ts);
         groupConfig.fiberGroup = fiberGroup;
         groupConfig.ts = ts;
@@ -299,7 +304,7 @@ public class DtKVTest extends BaseFiberTest {
 
         @Override
         public FrameCallResult execute(Void input) {
-            return dest.installSnapshot(lastIndex, lastTerm, offset, false, null).await(this::loop);
+            return dest.startInstall(true).await(this::loop);
         }
 
         private FrameCallResult loop(Void unused) {
@@ -538,6 +543,15 @@ public class DtKVTest extends BaseFiberTest {
             s1.close();
             s2.close();
             s3.close();
+            if (!useSeparateExecutor) {
+                // Reject a gap and a truncated record before retrying with a complete snapshot.
+                assertNull(kv.startInstall(true).getEx());
+                assertInstanceOf(RaftException.class, kv.installSnapshot(1, 1, 1, false, null).getEx());
+                assertNull(kv.startInstall(true).getEx());
+                ByteBuffer partial = ByteBuffer.allocate(1);
+                assertInstanceOf(RaftException.class, kv.installSnapshot(1, 1, 0, true, partial).getEx());
+                assertEquals(KvCodes.INSTALL_SNAPSHOT, get("k1").getBizCode());
+            }
         });
         {
             DtKV newKv = createAndStart(useSeparateExecutor);

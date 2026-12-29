@@ -25,10 +25,8 @@ import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.store.AsyncIoTask;
 import com.github.dtprj.dongting.raft.store.DtFile;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.file.OpenOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Set;
 import java.util.zip.CRC32C;
@@ -36,31 +34,30 @@ import java.util.zip.CRC32C;
 /**
  * @author huangli
  */
-public class FileSnapshot extends Snapshot {
+final class FileSnapshot extends Snapshot {
 
     private static final DtLog log = DtLogs.getLogger(FileSnapshot.class);
 
     private final DtFile dtFile;
     private final FiberGroup fiberGroup;
-    private final long fileSize;
+    final DefaultSnapshotManager.FileSnapshotInfo fsi;
 
     private long filePos;
 
-    private final int bufferSize;
-
-    DefaultSnapshotManager.FileSnapshotInfo fsi;
-
-    public FileSnapshot(RaftGroupConfigEx groupConfig, SnapshotInfo si, File dataFile, int bufferSize) {
-        super(si);
+    FileSnapshot(RaftGroupConfigEx groupConfig, DefaultSnapshotManager.FileSnapshotInfo fsi) {
+        super(fsi.si);
+        long fileSize = fsi.dataFile.length();
+        if (fsi.dataFileSize != fileSize) {
+            throw new RaftException("snapshot data file size mismatch: expected=" + fsi.dataFileSize
+                    + ", actual=" + fileSize + ", file=" + fsi.dataFile);
+        }
+        this.fsi = fsi;
         this.fiberGroup = groupConfig.fiberGroup;
-        this.fileSize = dataFile.length();
-        this.bufferSize = bufferSize;
-
-        Set<OpenOption> options = Set.of(StandardOpenOption.READ);
-        this.dtFile = new DtFile(dataFile, groupConfig.fiberGroup, options, groupConfig.blockIoExecutor);
+        this.dtFile = new DtFile(fsi.dataFile, fiberGroup, Set.of(StandardOpenOption.READ), groupConfig.blockIoExecutor);
+        fsi.openReads.add(this);
     }
 
-    public void syncOpen() throws IOException {
+    void syncOpen() throws IOException {
         dtFile.syncOpen();
     }
 
@@ -68,43 +65,36 @@ public class FileSnapshot extends Snapshot {
         return dtFile.ensureOpen();
     }
 
-    void attachTo(DefaultSnapshotManager.FileSnapshotInfo fsi) {
-        this.fsi = fsi;
-        fsi.openReads.add(this);
-    }
-
     @Override
     public FiberFuture<Integer> readNext(ByteBuffer buffer) {
-        DefaultSnapshotManager.FileSnapshotInfo fsi = this.fsi;
-        if (fsi != null && fsi.closing) {
+        if (fsi.closing) {
             return FiberFuture.failedFuture(fiberGroup, new RaftException("snapshot is closing"));
         }
-        if (filePos >= fileSize) {
+        if (filePos >= fsi.dataFileSize) {
             return FiberFuture.completedFuture(fiberGroup, 0);
         }
         int startPos = buffer.position();
+        int bufferSize = fsi.bufferSize;
         if (buffer.remaining() < bufferSize) {
             return FiberFuture.failedFuture(fiberGroup, new RaftException(
                     "buffer too small for snapshot block: remaining=" + buffer.remaining()
                             + ", bufferSize=" + bufferSize));
         }
-        int blockBytes = (int) Math.min(bufferSize, fileSize - filePos);
+        int blockBytes = (int) Math.min(bufferSize, fsi.dataFileSize - filePos);
         buffer.limit(startPos + blockBytes);
         // AsyncIoTask require buffer position is 0
         ByteBuffer readSlice = buffer.slice();
         AsyncIoTask t = new AsyncIoTask(fiberGroup, dtFile);
         FiberFuture<Void> f = t.read(readSlice, filePos);
-        if (fsi != null) {
-            fsi.busy++;
-            f.registerCallback((v, ex) -> {
-                if (--fsi.busy == 0) {
-                    fsi.busyCond.signalAll();
-                }
-                if (ex != null) {
-                    markBad(ex);
-                }
-            });
-        }
+        fsi.busy++;
+        f.registerCallback((v, ex) -> {
+            if (--fsi.busy == 0) {
+                fsi.busyCond.signalAll();
+            }
+            if (ex != null) {
+                markBad(ex);
+            }
+        });
         filePos += blockBytes;
         return f.convert("FileSnapshotReadNext", v -> {
             try {
@@ -128,8 +118,7 @@ public class FileSnapshot extends Snapshot {
     }
 
     private void markBad(Throwable ex) {
-        DefaultSnapshotManager.FileSnapshotInfo fsi = this.fsi;
-        if (fsi != null && !fsi.closing && !fsi.bad) {
+        if (!fsi.closing && !fsi.bad) {
             fsi.bad = true;
             log.warn("mark snapshot bad: {}, {}", dtFile.getFile().getPath(), ex.toString());
         }
@@ -138,12 +127,6 @@ public class FileSnapshot extends Snapshot {
     @Override
     protected void doClose() {
         dtFile.destroy();
-        if (fsi != null) {
-            fsi.openReads.remove(this);
-        }
-    }
-
-    public int getBufferSize() {
-        return bufferSize;
+        fsi.openReads.remove(this);
     }
 }

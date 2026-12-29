@@ -28,6 +28,7 @@ import com.github.dtprj.dongting.fiber.Fiber;
 import com.github.dtprj.dongting.fiber.FiberFrame;
 import com.github.dtprj.dongting.fiber.FiberFuture;
 import com.github.dtprj.dongting.fiber.FrameCallResult;
+import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
@@ -52,7 +53,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
-import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -67,7 +68,21 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author huangli
  */
 public class DefaultSnapshotManagerTest extends BaseFiberTest {
-    private static RaftServer RAFT_SERVER;
+    public static final RaftServer RAFT_SERVER;
+
+    static {
+        RaftServerConfig sc = new RaftServerConfig();
+        sc.servers = "1,localhost:4000";
+        sc.nodeId = 1;
+        sc.replicatePort = 4000;
+        RAFT_SERVER = new RaftServer(sc, List.of(), new DefaultRaftFactory(DefaultPoolFactory.INSTANCE) {
+            @Override
+            public StateMachine createStateMachine(RaftGroupConfigEx groupConfig) {
+                return null;
+            }
+        });
+    }
+
     private DefaultSnapshotManager m;
     private DtKV kv;
     private RaftStatusImpl raftStatus;
@@ -86,18 +101,6 @@ public class DefaultSnapshotManagerTest extends BaseFiberTest {
         groupConfig.ts = dispatcher.ts;
         groupConfig.dataDir = dataDir;
         groupConfig.blockIoExecutor = MockExecutors.ioExecutor();
-        if (RAFT_SERVER == null) {
-            RaftServerConfig sc = new RaftServerConfig();
-            sc.servers = "1,localhost:4000";
-            sc.nodeId = 1;
-            sc.replicatePort = 4000;
-            RAFT_SERVER = new RaftServer(sc, new ArrayList<>(), new DefaultRaftFactory(DefaultPoolFactory.INSTANCE) {
-                @Override
-                public StateMachine createStateMachine(RaftGroupConfigEx groupConfig) {
-                    return null;
-                }
-            });
-        }
         groupConfig.raftServer = RAFT_SERVER;
         KvServerConfig kvConfig = new KvServerConfig();
         kvConfig.useSeparateExecutor = separateExecutor;
@@ -430,13 +433,12 @@ public class DefaultSnapshotManagerTest extends BaseFiberTest {
         createManager(false, dataDir, false);
         groupConfig.maxKeepSnapshots = 0;
         groupConfig.installOldestSnapshot = true;
-        // small block size to force multi-block snapshot files
-        groupConfig.diskSnapshotBufferSize = 64;
+        groupConfig.diskSnapshotBufferSize = 84 + 8; // root record and its block framing
         raftStatus.setRole(RaftRole.leader);
         doInFiber(new FiberFrame<>() {
             private int index = 1;
             private DefaultSnapshotManager.FileSnapshotInfo fsi;
-            private final ByteBuffer readBuf = ByteBuffer.allocate(64);
+            private final ByteBuffer readBuf = ByteBuffer.allocate(groupConfig.diskSnapshotBufferSize);
             private final ByteArrayOutputStream out = new ByteArrayOutputStream();
 
             @Override
@@ -492,12 +494,7 @@ public class DefaultSnapshotManagerTest extends BaseFiberTest {
                 // the oldest one with lastIncludedIndex >= firstValidIndex
                 assertEquals(4, s.getSnapshotInfo().lastIncludedIndex);
                 FileSnapshot snapshot = assertInstanceOf(FileSnapshot.class, s);
-                for (DefaultSnapshotManager.FileSnapshotInfo x : m.savedSnapshots) {
-                    if (x.lastIncludeIndex == 4) {
-                        fsi = x;
-                    }
-                }
-                assertNotNull(fsi);
+                fsi = snapshot.fsi;
                 assertTrue(fsi.openReads.contains(snapshot));
                 return readAll(s);
             }
@@ -518,6 +515,12 @@ public class DefaultSnapshotManagerTest extends BaseFiberTest {
                         out.toByteArray());
                 s.close();
                 assertTrue(fsi.openReads.isEmpty());
+
+                // The remaining block has a valid CRC and ends at a record boundary.
+                try (RandomAccessFile file = new RandomAccessFile(fsi.dataFile, "rw")) {
+                    file.setLength(fsi.bufferSize);
+                }
+                assertThrows(RaftException.class, () -> new FileSnapshot(groupConfig, fsi));
 
                 // none qualifies, fallback to take latest
                 raftStatus.firstValidIndex = 100;
