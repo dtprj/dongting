@@ -40,7 +40,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
+import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -56,21 +58,34 @@ class RaftProcessorTest extends BaseFiberTest {
 
     @Test
     void testCleanPendingTasksByShutdown() throws Exception {
-        doInFiber(() -> {
-            GroupComponents gc = new GroupComponents();
-            gc.groupConfig = new RaftGroupConfigEx(1, "1,2", "");
-            RaftStatusImpl rs = new RaftStatusImpl(1, new Timestamp());
-            gc.raftStatus = rs;
-            rs.tailCache = new TailCache(gc.groupConfig, rs);
+        ServerTestBase base = new ServerTestBase(false);
+        ServerTestBase.ServerInfo server = base.createServer(1, base.replicateServers(1), "1", "");
+        try {
+            base.waitStart(server);
+            GroupComponents gc = server.gc;
+            WriteRequest pending = new WriteRequest();
+            gc.fiberGroup.getExecutor().submit(() -> {
+                // Shut down in the same turn so the pending entry cannot be applied.
+                long index = LinearTaskRunner.lastIndex(gc.raftStatus) + 1;
+                pending.task.reqData.index = index;
+                gc.raftStatus.tailCache.put(index, pending.task);
+                gc.fiberGroup.requestShutdown();
+            }).get(tick(5), TimeUnit.SECONDS);
+            gc.fiberGroup.shutdownFuture.get(tick(5), TimeUnit.SECONDS);
+            assertEquals(CmdCodes.RAFT_GROUP_STOPPED, pending.resp.respCode);
+            assertEquals("retryable=false", new String(pending.resp.extra, StandardCharsets.UTF_8));
+            assertEquals(0, gc.raftStatus.tailCache.pendingCount);
+            assertEquals(0, gc.raftStatus.tailCache.size());
+        } finally {
+            base.waitStop(server);
+        }
+    }
 
-            WriteRequest shutdown = new WriteRequest();
-            shutdown.task.reqData.index = 1;
-            rs.tailCache.put(1, shutdown.task);
-            rs.tailCache.cleanAll(new GroupStopException(false, "shutdown"));
-            assertEquals(CmdCodes.RAFT_GROUP_STOPPED, shutdown.resp.respCode);
-            assertEquals("retryable=false", new String(shutdown.resp.extra, StandardCharsets.UTF_8));
-            assertEquals(0, rs.tailCache.pendingCount);
-            assertEquals(0, rs.tailCache.size());
+    @Test
+    void testCleanPendingTasksByInstallSnapshot() throws Exception {
+        doInFiber(() -> {
+            RaftStatusImpl rs = new RaftStatusImpl(1, new Timestamp());
+            rs.tailCache = new TailCache(new RaftGroupConfigEx(1, "1,2", ""), rs);
 
             WriteRequest snapshot = new WriteRequest();
             snapshot.task.reqData.index = 2;
