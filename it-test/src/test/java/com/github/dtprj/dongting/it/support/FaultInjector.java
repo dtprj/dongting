@@ -362,7 +362,7 @@ public class FaultInjector extends Thread {
                     + leaderStatus.members);
         }
         int newLeaderId = followers.get(random.nextInt(followers.size()));
-        int[] nodes = configNodeIds(leaderStatus);
+        int[] nodes = configNodeIds(leaderStatus.members, leaderStatus.observers);
         log.info("Transferring leader, group={}, from={}, to={}, term={}",
                 groupId, oldLeaderId, newLeaderId, leaderStatus.term);
         try {
@@ -467,21 +467,13 @@ public class FaultInjector extends Thread {
             }
             startObserverProcess(buildObserverConfig(statuses, targetGroups));
             QueryStatusResp status = statuses.get(groupId);
-            Set<Integer> currentMembers = new HashSet<>(status.members);
-            Set<Integer> oldObservers = new HashSet<>(status.observers);
-            Set<Integer> newObservers = new HashSet<>(oldObservers);
+            Set<Integer> newObservers = new HashSet<>(status.observers);
             newObservers.add(OBSERVER_NODE_ID);
-            long prepareIndex = adminClient.prepareChange(groupId,
-                    currentMembers, oldObservers, currentMembers, newObservers,
-                    new DtTime(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS))
-                    .get(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS);
-            log.info("Prepared config change to add observer, group={}, prepareIndex={}", groupId, prepareIndex);
-            adminClient.commitChange(groupId, prepareIndex,
-                    new DtTime(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS))
-                    .get(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS);
-            log.info("Committed config change to add observer, group={}", groupId);
+            changeConfig(groupId, status, status.members, newObservers);
             for (int g : targetGroups) {
-                waitForConvergence(g, CONVERGENCE_TIMEOUT_SECONDS);
+                if (g != groupId) {
+                    waitForConvergence(g, CONVERGENCE_TIMEOUT_SECONDS);
+                }
                 if (!waitForObserverCatchUp(g)) {
                     throw new IllegalStateException("Observer node " + OBSERVER_NODE_ID
                             + " failed to catch up, group=" + g);
@@ -504,24 +496,12 @@ public class FaultInjector extends Thread {
                 OBSERVER_NODE_ID, groupId, targetGroups);
         AdminRaftClient adminClient = clusterValidator.getAdminClient();
         QueryStatusResp status = statuses.get(groupId);
-        Set<Integer> currentMembers = new HashSet<>(status.members);
-        Set<Integer> oldObservers = new HashSet<>(status.observers);
-        Set<Integer> newObservers = new HashSet<>(oldObservers);
+        Set<Integer> newObservers = new HashSet<>(status.observers);
         newObservers.remove(OBSERVER_NODE_ID);
-        long prepareIndex = adminClient.prepareChange(groupId,
-                currentMembers, oldObservers, currentMembers, newObservers,
-                new DtTime(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS))
-                .get(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS);
-        log.info("Prepared config change to remove observer, group={}, prepareIndex={}",
-                groupId, prepareIndex);
-        adminClient.commitChange(groupId, prepareIndex,
-                new DtTime(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS))
-                .get(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS);
-        log.info("Committed config change to remove observer, group={}", groupId);
-        waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
+        changeConfig(groupId, status, status.members, newObservers);
 
         StopResult stopped = stopObserverProcess();
-        if (stopped == StopResult.FORCED) {
+        if (stopped != StopResult.GRACEFUL) {
             throw new IllegalStateException("Observer node " + OBSERVER_NODE_ID + " did not stop gracefully");
         }
         if (targetGroups.isEmpty()) {
@@ -587,17 +567,7 @@ public class FaultInjector extends Thread {
                     + currentMembers);
         }
 
-        Set<Integer> oldObservers = new HashSet<>(leaderStatus.observers);
-        AdminRaftClient adminClient = clusterValidator.getAdminClient();
-        long prepareIndex = adminClient.prepareChange(groupId,
-                currentMembers, oldObservers, targetMembers, oldObservers,
-                new DtTime(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS))
-                .get(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS);
-        log.info("Prepared member change, group={}, prepareIndex={}", groupId, prepareIndex);
-        adminClient.commitChange(groupId, prepareIndex,
-                new DtTime(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS))
-                .get(Tick.tick(ADMIN_OP_TIMEOUT_SECONDS), TimeUnit.SECONDS);
-        waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
+        changeConfig(groupId, leaderStatus, targetMembers, leaderStatus.observers);
 
         if (currentMembers.size() == 3) {
             changeMembersRemoveCount.incrementAndGet();
@@ -605,6 +575,25 @@ public class FaultInjector extends Thread {
             changeMembersAddCount.incrementAndGet();
         }
         log.info("Member change completed, group={}, members={}", groupId, targetMembers);
+    }
+
+    private void changeConfig(int groupId, QueryStatusResp current, Set<Integer> members,
+                              Set<Integer> observers) throws Exception {
+        AdminRaftClient client = clusterValidator.getAdminClient();
+        int timeout = Tick.tick(ADMIN_OP_TIMEOUT_SECONDS);
+        long prepareIndex = client.prepareChange(groupId, current.members, current.observers, members, observers,
+                new DtTime(timeout, TimeUnit.SECONDS)).get(timeout, TimeUnit.SECONDS);
+        long commitIndex = client.commitChange(groupId, prepareIndex, new DtTime(timeout, TimeUnit.SECONDS))
+                .get(timeout, TimeUnit.SECONDS);
+        log.info("Config change group={}, prepareIndex={}, commitIndex={}, members={}, observers={}",
+                groupId, prepareIndex, commitIndex, members, observers);
+        if (commitIndex <= prepareIndex) {
+            throw new AssertionError("Invalid config commit index " + commitIndex + " after prepare " + prepareIndex);
+        }
+        int[] nodes = configNodeIds(members, observers);
+        clusterValidator.waitForConfig(groupId, nodes, members, observers, Set.of(), Set.of(), commitIndex,
+                Tick.tick(CONVERGENCE_TIMEOUT_SECONDS));
+        clusterValidator.waitForClusterConsistency(groupId, nodes, Tick.tick(CONVERGENCE_TIMEOUT_SECONDS));
     }
 
     private int waitForConvergence(int groupId, int timeoutSeconds) throws Exception {
@@ -806,9 +795,9 @@ public class FaultInjector extends Thread {
         }
     }
 
-    private int[] configNodeIds(QueryStatusResp status) {
-        Set<Integer> ids = new HashSet<>(status.members);
-        ids.addAll(status.observers);
+    private static int[] configNodeIds(Set<Integer> members, Set<Integer> observers) {
+        Set<Integer> ids = new HashSet<>(members);
+        ids.addAll(observers);
         return toIntArray(ids);
     }
 
