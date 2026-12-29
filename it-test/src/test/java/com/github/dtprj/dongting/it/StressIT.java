@@ -47,6 +47,7 @@ import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -110,6 +111,7 @@ public class StressIT {
     private final List<Thread> validatorThreads = new ArrayList<>();
     private ScheduledExecutorService scheduler;
     private final AtomicBoolean shutdownStarted = new AtomicBoolean();
+    private final Map<BenchmarkProcessInfo, BenchmarkStallState> benchmarkStallStates = new HashMap<>();
 
     private File baseDirFile;
     private boolean fullSize;
@@ -117,7 +119,6 @@ public class StressIT {
     private boolean benchmark;
     private long duration;
     private int mqRetentionMinutes;
-    private long benchmarkStartNanos;
     private boolean clusterStarted;
     private Thread testThread;
     private Thread lifecycleWatchdog;
@@ -347,7 +348,6 @@ public class StressIT {
         }
         startBenchmarkProcess("put", maxPending, servers, "benchmark-put", benchDuration);
         startBenchmarkProcess("get", maxPending, servers, "benchmark-get", benchDuration);
-        benchmarkStartNanos = System.nanoTime();
         log.info("Benchmark processes started, maxPending={}, duration={}s", maxPending, benchDuration);
     }
 
@@ -493,6 +493,8 @@ public class StressIT {
     }
 
     private void monitorBenchmarks(long now) {
+        long stallNanos = TimeUnit.SECONDS.toNanos(Tick.tick(BENCHMARK_STALL_SECONDS));
+        boolean inKvFaultWindow = state.isInFaultWindow(KV_GROUP_ID);
         for (BenchmarkProcessInfo info : benchmarkManager.getProcesses()) {
             if (!info.process.isAlive()) {
                 state.fail("Benchmark process exited unexpectedly: " + info.config.operation
@@ -505,15 +507,34 @@ public class StressIT {
                 state.fail("Failed to read benchmark progress: " + info.config.operation, e);
                 return;
             }
-            if (!state.isInFaultWindow(KV_GROUP_ID)) {
-                long baseline = Math.max(Math.max(info.lastSuccessNanos, benchmarkStartNanos),
-                        state.getLastFaultEndNanos());
-                if (now - baseline > TimeUnit.SECONDS.toNanos(Tick.tick(BENCHMARK_STALL_SECONDS))) {
-                    state.fail("Benchmark produced no successful operation for "
-                            + Tick.tick(BENCHMARK_STALL_SECONDS) + "s: " + info.config.operation);
-                    return;
-                }
+            long lastSuccessNanos = info.lastSuccessNanos;
+            BenchmarkStallState stallState = benchmarkStallStates.computeIfAbsent(info,
+                    k -> new BenchmarkStallState(now, lastSuccessNanos));
+            long elapsed = now - stallState.lastCheckNanos;
+            stallState.lastCheckNanos = now;
+            if (lastSuccessNanos != stallState.lastSuccessNanos) {
+                stallState.lastSuccessNanos = lastSuccessNanos;
+                stallState.noSuccessNanos = 0;
+            } else if (!inKvFaultWindow) {
+                stallState.noSuccessNanos += elapsed;
             }
+            if (stallState.noSuccessNanos > stallNanos) {
+                state.fail("Benchmark produced no successful operation for "
+                        + Tick.tick(BENCHMARK_STALL_SECONDS) + "s of non-fault time: "
+                        + info.config.operation);
+                return;
+            }
+        }
+    }
+
+    private static final class BenchmarkStallState {
+        long lastCheckNanos;
+        long lastSuccessNanos;
+        long noSuccessNanos;
+
+        BenchmarkStallState(long now, long lastSuccessNanos) {
+            this.lastCheckNanos = now;
+            this.lastSuccessNanos = lastSuccessNanos;
         }
     }
 
