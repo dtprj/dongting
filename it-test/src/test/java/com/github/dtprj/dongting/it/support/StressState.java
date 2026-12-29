@@ -21,11 +21,20 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NetException;
+import com.github.dtprj.dongting.net.NetTimeoutException;
+import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftTimeoutException;
 import com.github.dtprj.dongting.test.Tick;
 
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,6 +48,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public class StressState {
     private static final DtLog log = DtLogs.getLogger(StressState.class);
     private static final long FAULT_WINDOW_MAX_SECONDS = 420;
+    private static final Set<String> DISCONNECT_MESSAGES = Set.of(
+            "channel close", "channel closed", "peer disconnected", "no available channel",
+            "channel closed before enqueue", "channel closed during dispatch",
+            "channel closed, cancel pending request in NioWorker",
+            "channel closed, cancel request still in IoChannelQueue");
 
     private final StressStats stats = new StressStats();
     private final long seed;
@@ -141,30 +155,55 @@ public class StressState {
     }
 
     public static boolean isExpectedTransient(Throwable e, int... allowedKvCodes) {
-        boolean network = false;
-        Throwable t = e;
-        for (int i = 0; i < 16 && t != null; i++) {
-            if (t instanceof KvException) {
-                int code = ((KvException) t).getCode();
-                for (int allowed : allowedKvCodes) {
-                    if (code == allowed) {
-                        return true;
-                    }
-                }
+        for (int i = 0; i < 16 && e != null; i++, e = e.getCause()) {
+            if (e instanceof KvException && !isAllowedKvCode(((KvException) e).getCode(), allowedKvCodes)) {
                 return false;
             }
-            if (t instanceof NetCodeException) {
-                if (!isExpectedNetCode(((NetCodeException) t).getCode())) {
+            if (e instanceof NetCodeException) {
+                return e.getCause() == null && isExpectedNetCode(((NetCodeException) e).getCode());
+            }
+            // RpcFuture wraps even decoder and callback failures in NetException.
+            if (e.getCause() != null) {
+                if (!isRpcWrapper(e)) {
                     return false;
                 }
-                network = true;
-            } else if (t instanceof NetException || t instanceof RaftTimeoutException
-                    || t instanceof TimeoutException) {
-                network = true;
+                continue;
             }
-            t = t.getCause();
+            String msg = e.getMessage();
+            if (e.getClass() == NetException.class) {
+                return !((NetException) e).isLocal() && msg != null && DISCONNECT_MESSAGES.contains(msg);
+            }
+            if (e.getClass() == RaftException.class) {
+                return msg != null && (msg.equals("find leader fail recently")
+                        || msg.startsWith("can't find leader for group ")
+                        || msg.startsWith("no readable replica for group "));
+            }
+            return e instanceof KvException || e instanceof NetTimeoutException || e instanceof RaftTimeoutException
+                    || e instanceof TimeoutException || e instanceof SocketTimeoutException
+                    || e instanceof SocketException || e instanceof ClosedChannelException || e instanceof EOFException
+                    || e.getClass() == IOException.class && "Broken pipe".equals(msg);
         }
-        return network;
+        return false;
+    }
+
+    private static boolean isRpcWrapper(Throwable e) {
+        if (e.getClass() == NetException.class) {
+            return !((NetException) e).isLocal();
+        }
+        if (e.getClass() == RaftException.class) {
+            return e.getMessage() != null && e.getMessage().startsWith("connect to leader ");
+        }
+        return e instanceof ExecutionException || e instanceof CompletionException || e instanceof KvException
+                || e instanceof NetTimeoutException || e instanceof RaftTimeoutException;
+    }
+
+    private static boolean isAllowedKvCode(int code, int[] allowedKvCodes) {
+        for (int allowed : allowedKvCodes) {
+            if (code == allowed) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isExpectedNetCode(int code) {

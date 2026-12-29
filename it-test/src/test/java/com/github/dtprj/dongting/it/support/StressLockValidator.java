@@ -187,6 +187,7 @@ public class StressLockValidator implements Runnable {
     }
 
     private void runValidator(DistributedLock myLock, DistributedLock otherLock, KvClient myClient) {
+        long waitMillis = Math.min(manualLeaseMillis, Tick.tick(5000L));
         try {
             while (!state.isStopRequested()) {
                 boolean locked;
@@ -194,7 +195,7 @@ public class StressLockValidator implements Runnable {
                     locked = true;
                 } else {
                     try {
-                        locked = myLock.tryLock(manualLeaseMillis, Tick.tick(5000));
+                        locked = myLock.tryLock(manualLeaseMillis, waitMillis);
                     } catch (Exception e) {
                         if (state.handleTransient("LockExclusivityValidator manual tryLock", groupId, e)) {
                             Thread.sleep(500);
