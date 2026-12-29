@@ -41,7 +41,3 @@ jobs:
       run: mvn -B package --file pom.xml -Dtick=10
     - name: Integration tests with Maven
       run: mvn -B verify --file pom.xml -DskipUTs
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
