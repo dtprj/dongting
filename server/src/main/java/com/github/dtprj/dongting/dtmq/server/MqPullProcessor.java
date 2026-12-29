@@ -44,7 +44,7 @@ import java.util.concurrent.RejectedExecutionException;
  */
 final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
     MqPullProcessor(RaftServer raftServer) {
-        super(raftServer, true, false);
+        super(raftServer, DtMQ.class, true, false);
     }
 
     @Override
@@ -149,11 +149,11 @@ final class MqPullProcessor extends RaftSequenceProcessor<MqPullReq> {
             }
             return;
         }
-        DtMQ mq = MqServerUtil.getStateMachine(reqInfo);
         DtChannel channel = reqInfo.reqContext.getDtChannel();
-        if (mq == null || (channel != null && !channel.getChannel().isOpen())) {
+        if (channel != null && !channel.getChannel().isOpen()) {
             return;
         }
+        DtMQ mq = (DtMQ) reqInfo.raftGroup.getStateMachine();
         MqPullRespPacket resp;
         try {
             resp = mq.pull(reqInfo);

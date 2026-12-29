@@ -33,8 +33,10 @@ import com.github.dtprj.dongting.raft.RaftTimeoutException;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftShareStatus;
 import com.github.dtprj.dongting.raft.rpc.ReqInfoEx;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 
 /**
  * @author huangli
@@ -43,13 +45,21 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
     private static final DtLog log = DtLogs.getLogger(RaftProcessor.class);
 
     protected final RaftServer raftServer;
+    private final Class<? extends StateMachine> stateMachineType;
     private final boolean enableServicePort;
     private final boolean enableReplicatePort;
 
-    public RaftProcessor(RaftServer raftServer, boolean enableServicePort, boolean enableReplicatePort) {
+    /** Use StateMachine.class for Raft commands that apply to all groups. */
+    public RaftProcessor(RaftServer raftServer, Class<? extends StateMachine> stateMachineType,
+                         boolean enableServicePort, boolean enableReplicatePort) {
         this.raftServer = raftServer;
+        this.stateMachineType = Objects.requireNonNull(stateMachineType);
         this.enableServicePort = enableServicePort;
         this.enableReplicatePort = enableReplicatePort;
+    }
+
+    public final boolean supportsStateMachine(StateMachine stateMachine) {
+        return stateMachineType.isInstance(stateMachine);
     }
 
     /**
@@ -112,7 +122,11 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
             return new EmptyBodyRespPacket(CmdCodes.RAFT_GROUP_NOT_FOUND,
                     "raft group not found: " + groupId);
         }
-        ReqInfoEx<T> reqInfo = new ReqInfoEx<>(packet, reqContext, g);
+        if (!supportsStateMachine(g.getStateMachine())) {
+            packet.clean();
+            return new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR,
+                    "state machine type mismatch: groupId=" + groupId + ", command=" + packet.command);
+        }
         RaftShareStatus ss = g.groupComponents.raftStatus.getShareStatus();
         if (ss.fatalError && !isQueryStatus(packet.command)) {
             packet.clean();
@@ -131,7 +145,7 @@ public abstract class RaftProcessor<T> extends ReqProcessor<T> {
             return createStoppedResp(groupId);
         }
         // release in subclass
-        return doProcess(reqInfo);
+        return doProcess(new ReqInfoEx<>(packet, reqContext, g));
     }
 
     protected boolean isQueryStatus(int cmd) {

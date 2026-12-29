@@ -23,18 +23,14 @@ import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
-import com.github.dtprj.dongting.net.CmdCodes;
 import com.github.dtprj.dongting.net.Commands;
 import com.github.dtprj.dongting.net.DtChannel;
-import com.github.dtprj.dongting.net.EmptyBodyRespPacket;
 import com.github.dtprj.dongting.net.EncodableBodyWritePacket;
 import com.github.dtprj.dongting.net.NioServer;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftServer;
-import com.github.dtprj.dongting.raft.server.ReqInfo;
-import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -76,16 +72,6 @@ public class KvServerUtil {
         nioServer.register(Commands.DTKV_TRY_LOCK, p, null);
         nioServer.register(Commands.DTKV_UNLOCK, p, null);
         nioServer.register(Commands.DTKV_RENEW_LOCK, p, null);
-    }
-
-    static DtKV getStateMachine(ReqInfo<?> reqInfo) {
-        StateMachine sm = reqInfo.raftGroup.getStateMachine();
-        if (sm instanceof DtKV) {
-            return (DtKV) sm;
-        }
-        EmptyBodyRespPacket errorResp = new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR, "type error: " + sm);
-        reqInfo.reqContext.writeRespInBizThreads(errorResp);
-        return null;
     }
 
     private static final byte[] HEX = new byte[]{

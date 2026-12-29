@@ -35,7 +35,7 @@ import com.github.dtprj.dongting.raft.server.ReqInfo;
 class KvStatusProcessor extends RaftSequenceProcessor<Integer> {
 
     public KvStatusProcessor(RaftServer raftServer) {
-        super(raftServer, true, false);
+        super(raftServer, DtKV.class, true, false);
     }
 
     @Override
@@ -50,11 +50,7 @@ class KvStatusProcessor extends RaftSequenceProcessor<Integer> {
 
     @Override
     protected FiberFrame<Void> processInFiberGroup(ReqInfoEx<Integer> reqInfo) {
-        DtKV kv = KvServerUtil.getStateMachine(reqInfo);
-        if (kv == null) {
-            // response write in getStateMachine method, return null to indicate not write response
-            return FiberFrame.voidCompletedFrame();
-        }
+        DtKV kv = (DtKV) reqInfo.raftGroup.getStateMachine();
         RaftStatusImpl raftStatus = reqInfo.raftGroup.groupComponents.raftStatus;
         KvStatusResp resp = new KvStatusResp();
 

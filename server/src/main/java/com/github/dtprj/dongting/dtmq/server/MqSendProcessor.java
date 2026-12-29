@@ -29,7 +29,7 @@ import com.github.dtprj.dongting.raft.server.ReqInfo;
 
 final class MqSendProcessor extends RaftProcessor<MqSendReqCallback> {
     MqSendProcessor(RaftServer raftServer) {
-        super(raftServer, true, false);
+        super(raftServer, DtMQ.class, true, false);
     }
 
     @Override
@@ -47,10 +47,7 @@ final class MqSendProcessor extends RaftProcessor<MqSendReqCallback> {
         MqSendReqCallback body = reqInfo.reqFrame.getBody();
         boolean submitted = false;
         try {
-            DtMQ mq = MqServerUtil.getStateMachine(reqInfo);
-            if (mq == null) {
-                return null;
-            }
+            DtMQ mq = (DtMQ) reqInfo.raftGroup.getStateMachine();
             RaftReqData data = body.data;
             if (data.bizKey <= 0) {
                 return new EmptyBodyRespPacket(CmdCodes.CLIENT_ERROR, "queueId must be positive");

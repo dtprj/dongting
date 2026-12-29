@@ -27,6 +27,7 @@ import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftMember;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.server.RaftServer;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 /**
  * @author huangli
@@ -35,7 +36,7 @@ public class QueryStatusProcessor extends RaftSequenceProcessor<Integer> {
 
     public QueryStatusProcessor(RaftServer raftServer) {
         // query status enabled on replicate port and service port
-        super(raftServer, true, true);
+        super(raftServer, StateMachine.class, true, true);
     }
 
     @Override

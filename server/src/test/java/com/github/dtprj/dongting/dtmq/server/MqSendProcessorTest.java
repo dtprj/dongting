@@ -24,6 +24,8 @@ import com.github.dtprj.dongting.codec.CodecException;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.PbParser;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.config.DtKv;
+import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtmq.proto.DtMq;
 import com.github.dtprj.dongting.net.ByteBufferWritePacket;
 import com.github.dtprj.dongting.net.CmdCodes;
@@ -32,9 +34,11 @@ import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NioClient;
 import com.github.dtprj.dongting.net.NioClientConfig;
+import com.github.dtprj.dongting.net.PbIntWritePacket;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
 import com.github.dtprj.dongting.net.RpcFuture;
+import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.impl.DecodeContextEx;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfig;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -59,6 +63,7 @@ import static com.github.dtprj.dongting.test.Tick.tick;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MqSendProcessorTest extends ServerTestBase {
+    private static final int KV_GROUP_ID = 2;
     private static final int MAX_BODY = RaftServerConfig.GATHERING_WRITE_THRESHOLD;
     private static final ByteString HEADER = ByteString.copyFrom(new byte[]{7, 0, -1, 3});
 
@@ -69,6 +74,9 @@ class MqSendProcessorTest extends ServerTestBase {
 
     @Override
     protected StateMachine createStateMachine(RaftGroupConfigEx config) {
+        if (config.groupId == KV_GROUP_ID) {
+            return super.createStateMachine(config);
+        }
         MqServerConfig mqConfig = new MqServerConfig();
         mqConfig.maxBodySize = MAX_BODY;
         return new DtMQ(config, mqConfig);
@@ -97,12 +105,14 @@ class MqSendProcessorTest extends ServerTestBase {
 
             assertSendError(client, peer, request(44, HEADER, body(MAX_BODY + 1)));
             assertSendError(client, peer, request(0, HEADER, body(1)));
-            assertSendError(client, peer, DtMq.MqSendReq.newBuilder().setGroupId(1).build(),
-                    CmdCodes.DECODE_ERROR);
+            assertRpcError(rpc(client, peer, Commands.DTMQ_SEND,
+                    DtMq.MqSendReq.newBuilder().setGroupId(1).build()), CmdCodes.DECODE_ERROR);
             for (int invalidGroupId : new int[]{0, -1}) {
                 assertSendError(client, peer, request(33, ByteString.EMPTY, body(16))
                         .toBuilder().setGroupId(invalidGroupId).build());
             }
+            checkStateMachineBinding(server, client, peer);
+
             DtMq.MqSendReq marker = request(33, HEADER, body(1));
             send(client, peer, marker);
             assertPull(client, peer, 33, marker);
@@ -111,6 +121,35 @@ class MqSendProcessorTest extends ServerTestBase {
             TestUtil.stop(client);
             waitStop(server);
         }
+    }
+
+    private void checkStateMachineBinding(ServerInfo server, NioClient client, Peer peer) throws Exception {
+        RaftGroupConfig kv = server.gc.raftFactory.createConfig(KV_GROUP_ID, "1", "", "dtkv");
+        server.raftServer.addGroup(kv).get(tick(5000), TimeUnit.MILLISECONDS);
+        DtTime timeout = new DtTime(tick(5000), TimeUnit.MILLISECONDS);
+        server.raftServer.getRaftGroup(KV_GROUP_ID).addGroupReadyListener(timeout)
+                .get(tick(5000), TimeUnit.MILLISECONDS);
+
+        DtKv.KvReq get = DtKv.KvReq.newBuilder().setGroupId(groupId).setKey("k").build();
+        DtKv.KvReq put = get.toBuilder().setValue(body(1)).build();
+        DtKv.WatchReq watch = DtKv.WatchReq.newBuilder().setGroupId(groupId).setSyncAll(true).build();
+        assertRpcError(rpc(client, peer, Commands.DTKV_PUT, put), CmdCodes.CLIENT_ERROR);
+        assertRpcError(rpc(client, peer, Commands.DTKV_GET, get), CmdCodes.CLIENT_ERROR);
+        assertRpcError(rpc(client, peer, Commands.DTKV_SYNC_WATCH, watch), CmdCodes.CLIENT_ERROR);
+        PbIntWritePacket kvStatus = new PbIntWritePacket(Commands.DTKV_QUERY_STATUS, groupId);
+        assertRpcError(rpc(client, peer, kvStatus), CmdCodes.CLIENT_ERROR);
+
+        DtMq.MqSendReq send = request(11, HEADER, body(1)).toBuilder().setGroupId(KV_GROUP_ID).build();
+        DtMq.MqPullReq pull = DtMq.MqPullReq.newBuilder().setGroupId(KV_GROUP_ID).setQueueId(11)
+                .setLimit(1).setBytesLimit(1024).build();
+        assertSendError(client, peer, send);
+        assertRpcError(rpc(client, peer, Commands.DTMQ_PULL, pull), CmdCodes.CLIENT_ERROR);
+
+        rpc(client, peer, new PbIntWritePacket(Commands.RAFT_QUERY_STATUS, groupId))
+                .get(tick(5000), TimeUnit.MILLISECONDS);
+        DtKv.KvReq validPut = put.toBuilder().setGroupId(KV_GROUP_ID).build();
+        ReadPacket<byte[]> resp = rpc(client, peer, Commands.DTKV_PUT, validPut).get(tick(5000), TimeUnit.MILLISECONDS);
+        assertEquals(KvCodes.SUCCESS, resp.bizCode);
     }
 
     @Test
@@ -188,6 +227,10 @@ class MqSendProcessorTest extends ServerTestBase {
     private CompletableFuture<ReadPacket<byte[]>> rpc(NioClient client, Peer peer, int command, MessageLite req) {
         ByteBufferWritePacket packet = new ByteBufferWritePacket(ByteBuffer.wrap(req.toByteArray()));
         packet.command = command;
+        return rpc(client, peer, packet);
+    }
+
+    private CompletableFuture<ReadPacket<byte[]>> rpc(NioClient client, Peer peer, WritePacket packet) {
         RpcFuture<byte[]> result = new RpcFuture<>();
         client.sendRequest(peer, packet, ctx -> new BytesDecoderCallback(),
                 new DtTime(tick(5000), TimeUnit.MILLISECONDS), result);
@@ -199,12 +242,12 @@ class MqSendProcessorTest extends ServerTestBase {
     }
 
     private void assertSendError(NioClient client, Peer peer, DtMq.MqSendReq req) {
-        assertSendError(client, peer, req, CmdCodes.CLIENT_ERROR);
+        assertRpcError(rpc(client, peer, Commands.DTMQ_SEND, req), CmdCodes.CLIENT_ERROR);
     }
 
-    private void assertSendError(NioClient client, Peer peer, DtMq.MqSendReq req, int expectedCode) {
+    private void assertRpcError(CompletableFuture<?> future, int expectedCode) {
         ExecutionException ex = assertThrows(ExecutionException.class,
-                () -> rpc(client, peer, Commands.DTMQ_SEND, req).get(tick(5000), TimeUnit.MILLISECONDS));
+                () -> future.get(tick(5000), TimeUnit.MILLISECONDS));
         assertEquals(expectedCode, assertInstanceOf(NetCodeException.class, ex.getCause()).getCode());
     }
 

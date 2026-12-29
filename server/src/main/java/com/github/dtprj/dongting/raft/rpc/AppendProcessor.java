@@ -44,6 +44,7 @@ import com.github.dtprj.dongting.raft.impl.TailCache;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.sm.RaftCodecFactory;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 import com.github.dtprj.dongting.raft.store.LogHeader;
 import com.github.dtprj.dongting.raft.store.StatusManager;
 
@@ -65,7 +66,7 @@ public class AppendProcessor extends RaftSequenceProcessor<Object> {
     public static final int APPEND_SERVER_ERROR = 6;
 
     public AppendProcessor(RaftServer raftServer) {
-        super(raftServer, false, true);
+        super(raftServer, StateMachine.class, false, true);
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

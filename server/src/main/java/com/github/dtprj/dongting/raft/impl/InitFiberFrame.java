@@ -96,10 +96,12 @@ public class InitFiberFrame extends FiberFrame<Void> {
         initRaftStatus(raftStatus, fg, gc.serverConfig);
 
         for (RaftSequenceProcessor<?> processor : raftSequenceProcessors) {
-            @SuppressWarnings("rawtypes")
-            FiberChannel channel = processor.registerChannel(fg, gc);
-            //noinspection unchecked
-            processor.startProcessFiber(raftStatus.groupId, channel);
+            if (processor.supportsStateMachine(gc.stateMachine)) {
+                @SuppressWarnings("rawtypes")
+                FiberChannel channel = processor.registerChannel(fg, gc);
+                //noinspection unchecked
+                processor.startProcessFiber(raftStatus.groupId, channel);
+            }
         }
 
         gc.linearTaskRunner.init(fg.newChannel());

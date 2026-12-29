@@ -31,6 +31,7 @@ import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftProcessor;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -42,7 +43,7 @@ public class AdminConfigChangeProcessor extends RaftProcessor<Object> {
     private static final DtLog log = DtLogs.getLogger(AdminConfigChangeProcessor.class);
 
     public AdminConfigChangeProcessor(RaftServer raftServer) {
-        super(raftServer, false, true);
+        super(raftServer, StateMachine.class, false, true);
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

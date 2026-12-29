@@ -26,6 +26,7 @@ import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.server.RaftProcessor;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -37,7 +38,7 @@ public class AdminTransferLeaderProcessor extends RaftProcessor<TransferLeaderRe
     private static final DtLog log = DtLogs.getLogger(AdminTransferLeaderProcessor.class);
 
     public AdminTransferLeaderProcessor(RaftServer raftServer) {
-        super(raftServer, false, true);
+        super(raftServer, StateMachine.class, false, true);
     }
 
     @Override

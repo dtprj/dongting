@@ -34,7 +34,7 @@ import com.github.dtprj.dongting.raft.server.ReqInfo;
 final class WatchProcessor extends RaftProcessor<WatchReqCallback> {
 
     public WatchProcessor(RaftServer raftServer) {
-        super(raftServer, true, false);
+        super(raftServer, DtKV.class, true, false);
     }
 
     @Override
@@ -49,12 +49,6 @@ final class WatchProcessor extends RaftProcessor<WatchReqCallback> {
 
     @Override
     protected WritePacket doProcess(ReqInfo<WatchReqCallback> reqInfo) {
-        DtKV dtKV = KvServerUtil.getStateMachine(reqInfo);
-        if (dtKV == null) {
-            // response write in getStateMachine method, return null to indicate not write response
-            return null;
-        }
-
         WatchReqCallback req = reqInfo.reqFrame.getBody();
         if ((!req.syncAll && (req.keys == null || req.keys.length == 0))
                 || (req.keys != null && (req.knownRaftIndexes == null || req.knownRaftIndexes.length != req.keys.length))) {
@@ -62,6 +56,7 @@ final class WatchProcessor extends RaftProcessor<WatchReqCallback> {
             p.bizCode = KvCodes.CLIENT_REQ_ERROR;
             return p;
         }
+        DtKV dtKV = (DtKV) reqInfo.raftGroup.getStateMachine();
         KvStatus kvStatus = dtKV.kvStatus;
         if (kvStatus.installSnapshot) {
             EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS);

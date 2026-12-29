@@ -53,7 +53,7 @@ final class KvProcessor extends RaftProcessor<KvReq> {
     private final PerfCallback perfCallback;
 
     public KvProcessor(RaftServer raftServer, PerfCallback perfCallback) {
-        super(raftServer, true, false);
+        super(raftServer, DtKV.class, true, false);
         Objects.requireNonNull(perfCallback);
         this.perfCallback = perfCallback;
     }

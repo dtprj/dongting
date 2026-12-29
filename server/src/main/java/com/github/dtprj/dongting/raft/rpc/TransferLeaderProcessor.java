@@ -34,6 +34,7 @@ import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.server.RaftServer;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.concurrent.TimeUnit;
 
@@ -45,7 +46,7 @@ public class TransferLeaderProcessor extends RaftSequenceProcessor<TransferLeade
     private static final DtLog log = DtLogs.getLogger(TransferLeaderProcessor.class);
 
     public TransferLeaderProcessor(RaftServer raftServer) {
-        super(raftServer, false, true);
+        super(raftServer, StateMachine.class, false, true);
     }
 
     @Override

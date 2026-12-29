@@ -34,6 +34,7 @@ import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.server.RaftProcessor;
 import com.github.dtprj.dongting.raft.server.RaftServer;
 import com.github.dtprj.dongting.raft.server.ReqInfo;
+import com.github.dtprj.dongting.raft.sm.StateMachine;
 
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,8 +49,9 @@ public abstract class RaftSequenceProcessor<T> extends RaftProcessor<T> {
 
     private final int typeId = PROCESSOR_TYPE_ID.incrementAndGet();
 
-    public RaftSequenceProcessor(RaftServer raftServer, boolean enableServicePort, boolean enableReplicatePort) {
-        super(raftServer, enableServicePort, enableReplicatePort);
+    public RaftSequenceProcessor(RaftServer raftServer, Class<? extends StateMachine> stateMachineType,
+                                 boolean enableServicePort, boolean enableReplicatePort) {
+        super(raftServer, stateMachineType, enableServicePort, enableReplicatePort);
     }
 
     protected abstract FiberFrame<Void> processInFiberGroup(ReqInfoEx<T> reqInfo);

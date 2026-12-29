@@ -53,7 +53,7 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
     private final PerfCallback perfCallback;
 
     public KvReadProcessor(RaftServer raftServer, PerfCallback perfCallback) {
-        super(raftServer, true, false);
+        super(raftServer, DtKV.class, true, false);
         Objects.requireNonNull(perfCallback);
         this.perfCallback = perfCallback;
     }
@@ -97,12 +97,7 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
 
     // run in io thread, shouldStop is checked in RaftProcessor.process()
     private void leaseRead(ReqInfo<KvReq> reqInfo, KvReq req) {
-        DtKV dtKV = KvServerUtil.getStateMachine(reqInfo);
-        if (dtKV == null) {
-            // response write in getStateMachine method, return null to indicate not write response
-            return;
-        }
-
+        DtKV dtKV = (DtKV) reqInfo.raftGroup.getStateMachine();
         long startTime = perfCallback.takeTime(PerfConsts.DTKV_LEASE_READ);
 
         if (dtKV.kvConfig.readInDtKvExecutor) {
