@@ -33,6 +33,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author huangli
@@ -118,6 +119,37 @@ public class ItUtil {
             throw new RuntimeException("can't find dongting-dist dir");
         }
         return result;
+    }
+
+    static boolean expectedExit(int code, boolean force) {
+        // ProcessImpl uses TerminateProcess(..., 1) on Windows, SIGTERM/SIGKILL on Unix.
+        if (File.separatorChar == '\\') {
+            return code == 1;
+        }
+        return force ? code == 137 : code == 0 || code == 143;
+    }
+
+    static boolean waitForExitUninterruptibly(Process process, long timeoutSeconds) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+            while (process.isAlive()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return false;
+                }
+                try {
+                    process.waitFor(remaining, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            return true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     public static void deleteDir(File dir) {

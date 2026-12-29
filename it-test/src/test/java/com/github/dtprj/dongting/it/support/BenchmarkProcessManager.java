@@ -38,8 +38,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class BenchmarkProcessManager {
     private static final Logger log = LoggerFactory.getLogger(BenchmarkProcessManager.class);
 
-    private static final long PROCESS_START_TIMEOUT_SECONDS = Tick.tick(10);
     private static final long GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = Tick.tick(5);
+    private final List<BenchmarkProcessInfo> processes = new ArrayList<>(2);
+    private boolean stopping;
+
+    public synchronized List<BenchmarkProcessInfo> getProcesses() {
+        return List.copyOf(processes);
+    }
+
+    public synchronized void forceStopAll() {
+        stopping = true;
+        for (BenchmarkProcessInfo info : processes) {
+            try {
+                info.process.destroyForcibly();
+            } catch (RuntimeException e) {
+                log.warn("Failed to force stop DtBenchmark {}", info.config.operation, e);
+            }
+        }
+    }
 
     public static class BenchmarkConfig {
         public final String operation;
@@ -85,7 +101,7 @@ public class BenchmarkProcessManager {
     /**
      * Start a DtBenchmark process
      */
-    public BenchmarkProcessInfo startBenchmark(BenchmarkConfig config) throws IOException, InterruptedException {
+    public void startBenchmark(BenchmarkConfig config) throws IOException, InterruptedException {
         log.info("Starting DtBenchmark {} process with max-pending={}, threads={}",
                 config.operation, config.maxPending, config.threads);
 
@@ -142,97 +158,61 @@ public class BenchmarkProcessManager {
         pb.directory(config.nodeDir);
         pb.redirectOutput(ProcessBuilder.Redirect.to(stdoutFile));
         pb.redirectError(ProcessBuilder.Redirect.to(stderrFile));
-        Process process = pb.start();
-
-        BenchmarkProcessInfo processInfo = new BenchmarkProcessInfo(process, config, stdoutFile, stderrFile);
-
-        // Wait for process to be ready
-        if (!waitForReady(processInfo, PROCESS_START_TIMEOUT_SECONDS)) {
-            StringBuilder logs = collectLogs(processInfo);
-            log.error("DtBenchmark {} startup logs:\n{}", config.operation, logs);
-            stopBenchmark(processInfo, 5);
-            throw new IOException("DtBenchmark " + config.operation + " failed to start within "
-                    + PROCESS_START_TIMEOUT_SECONDS + " seconds");
-        }
-
-        log.info("DtBenchmark {} is ready", config.operation);
-        return processInfo;
-    }
-
-    /**
-     * Wait for process to be ready
-     */
-    public boolean waitForReady(BenchmarkProcessInfo processInfo, long timeoutSeconds) throws InterruptedException {
-        long startTime = System.nanoTime();
-        long deadline = startTime + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-
-        long checkInterval = 100;
-        long readyWaitNanos = TimeUnit.SECONDS.toNanos(2); // Wait 2 seconds before considering ready
-
-        while (System.nanoTime() < deadline) {
-            if (!processInfo.process.isAlive()) {
-                log.error("DtBenchmark {} process died during startup", processInfo.config.operation);
-                return false;
+        BenchmarkProcessInfo info;
+        synchronized (this) {
+            if (stopping) {
+                throw new IllegalStateException("Benchmarks are shutting down");
             }
-
-            // Simple check: if process is alive after 2 seconds, assume ready
-            long elapsed = System.nanoTime() - startTime;
-            if (elapsed >= readyWaitNanos) {
-                log.info("DtBenchmark {} appears ready after {}ms",
-                        processInfo.config.operation, TimeUnit.NANOSECONDS.toMillis(elapsed));
-                return true;
-            }
-
-            Thread.sleep(checkInterval);
+            info = new BenchmarkProcessInfo(pb.start(), config, stdoutFile, stderrFile);
+            processes.add(info);
         }
-
-        return false;
-    }
-
-    public boolean stopBenchmark(BenchmarkProcessInfo processInfo) {
-        return stopBenchmark(processInfo, GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS);
-    }
-
-    /**
-     * Stop a benchmark process
-     */
-    private boolean stopBenchmark(BenchmarkProcessInfo processInfo, long timeoutSeconds) {
-        if (processInfo == null || !processInfo.process.isAlive()) {
-            return true;
-        }
-
-        log.info("Stopping DtBenchmark {}", processInfo.config.operation);
-
-        boolean graceful = false;
         try {
-            // Try graceful shutdown
-            processInfo.process.destroy();
-            boolean exited = processInfo.process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-
-            if (exited) {
-                graceful = true;
-                int exitCode = processInfo.process.exitValue();
-                log.info("DtBenchmark {} terminated with exit code {}", processInfo.config.operation, exitCode);
+            // Detect early exits during the first two seconds of warmup.
+            if (info.process.waitFor(2, TimeUnit.SECONDS)) {
+                throw new IOException("DtBenchmark " + config.operation + " exited during startup, exitCode="
+                        + info.process.exitValue() + "\n" + collectLogs(info));
             }
-        } catch (InterruptedException e) {
-            log.warn("Interrupted while stopping DtBenchmark {}", processInfo.config.operation, e);
-            Thread.currentThread().interrupt();
-        } finally {
-            if (processInfo.process.isAlive()) {
-                // Force kill
-                log.warn("DtBenchmark {} did not exit gracefully, forcing termination", processInfo.config.operation);
-                processInfo.process.destroyForcibly();
-                try {
-                    if (!processInfo.process.waitFor(5, TimeUnit.SECONDS)) {
-                        log.error("DtBenchmark {} still alive after force termination", processInfo.config.operation);
-                    }
-                } catch (InterruptedException e) {
-                    log.warn("Interrupted while force stopping DtBenchmark {}", processInfo.config.operation, e);
-                    Thread.currentThread().interrupt();
+            log.info("DtBenchmark {} is ready", config.operation);
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            try {
+                forceStop(info);
+                synchronized (this) {
+                    processes.remove(info);
                 }
+            } catch (RuntimeException cleanupError) {
+                e.addSuppressed(cleanupError);
+            }
+            throw e;
+        }
+    }
+
+    private static void forceStop(BenchmarkProcessInfo info) {
+        if (info.process.isAlive()) {
+            info.process.destroyForcibly();
+            if (!ItUtil.waitForExitUninterruptibly(info.process, Tick.tick(5))) {
+                throw new IllegalStateException("DtBenchmark still alive after force stop: " + info.config.operation);
             }
         }
-        return graceful;
+    }
+
+    public void stopBenchmark(BenchmarkProcessInfo info) {
+        Process process = info.process;
+        if (!process.isAlive()) {
+            throw new IllegalStateException("DtBenchmark " + info.config.operation
+                    + " already exited, exitCode=" + process.exitValue());
+        }
+        log.info("Stopping DtBenchmark {}", info.config.operation);
+        try {
+            process.destroy();
+            if (!ItUtil.waitForExitUninterruptibly(process, GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS)) {
+                log.warn("DtBenchmark {} required force stop", info.config.operation);
+            } else if (!ItUtil.expectedExit(process.exitValue(), false)) {
+                throw new IllegalStateException("DtBenchmark " + info.config.operation
+                        + " terminated with exit code " + process.exitValue());
+            }
+        } finally {
+            forceStop(info);
+        }
     }
 
     /**

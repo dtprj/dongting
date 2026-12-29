@@ -39,6 +39,7 @@ public class BootstrapProcessManager {
     private static final AtomicInteger LOG_DIR_SEQ = new AtomicInteger();
 
     private final List<ProcessInfo> processes = new CopyOnWriteArrayList<>();
+    private boolean stopping;
 
     public enum StopResult {
         GRACEFUL, FORCED, NOT_RUNNING
@@ -50,6 +51,7 @@ public class BootstrapProcessManager {
         public final File logDir;
         public final File stdoutFile;
         public final File stderrFile;
+        private volatile boolean stopRequested;
 
         public ProcessInfo(Process process, ProcessConfig config, File logDir,
                            File stdoutFile, File stderrFile) {
@@ -65,8 +67,14 @@ public class BootstrapProcessManager {
      * Start a Bootstrap node process
      */
     public boolean startNode(ProcessConfig config, long startTimeoutSeconds) throws IOException, InterruptedException {
-        ProcessInfo processInfo = launchNode(config);
-        processes.add(processInfo);
+        ProcessInfo processInfo;
+        synchronized (this) {
+            if (stopping) {
+                throw new IllegalStateException("Cluster is shutting down");
+            }
+            processInfo = launchNode(config);
+            processes.add(processInfo);
+        }
         try {
             if (waitForPortReady(processInfo, startTimeoutSeconds)) {
                 log.info("Node {} is ready on replicate port {}", config.nodeId, config.replicatePort);
@@ -152,7 +160,7 @@ public class BootstrapProcessManager {
     }
 
     private void cleanupFailedStart(ProcessInfo processInfo) {
-        forceStop0(processInfo, true);
+        forceStop0(processInfo);
     }
 
     /**
@@ -193,11 +201,7 @@ public class BootstrapProcessManager {
 
     public StopResult stopNode(ProcessInfo processInfo, long timeoutSeconds) throws InterruptedException {
         Process process = processInfo.process;
-        if (!process.isAlive()) {
-            log.warn("node {} is not alive", processInfo.config.nodeId);
-            processes.remove(processInfo);
-            return StopResult.NOT_RUNNING;
-        }
+        beginStop(processInfo);
 
         log.info("Stopping node {}", processInfo.config.nodeId);
 
@@ -207,39 +211,60 @@ public class BootstrapProcessManager {
                 int exitCode = process.exitValue();
                 log.info("Node {} terminated with exit code {}", processInfo.config.nodeId, exitCode);
                 processes.remove(processInfo);
+                if (!ItUtil.expectedExit(exitCode, false)) {
+                    throw unexpectedExit(processInfo, "during shutdown");
+                }
                 return StopResult.GRACEFUL;
             }
         } catch (InterruptedException e) {
-            forceStop0(processInfo, true);
+            forceStop0(processInfo);
             throw e;
         }
         log.warn("Node {} did not stop within {} seconds", processInfo.config.nodeId, timeoutSeconds);
-        if (!forceStop0(processInfo, true)) {
+        if (!forceStop0(processInfo)) {
             throw new IllegalStateException("Failed to stop node " + processInfo.config.nodeId);
         }
         return StopResult.FORCED;
     }
 
-    /**
-     * Stop a specific node
-     */
-    public boolean forceStopNode(ProcessInfo processInfo, boolean wait) throws InterruptedException {
-        return forceStop0(processInfo, wait);
+    public void checkForUnexpectedExits() {
+        for (ProcessInfo info : processes) {
+            if (!info.process.isAlive() && !info.stopRequested) {
+                throw unexpectedExit(info, "before shutdown");
+            }
+        }
     }
 
-    private boolean forceStop0(ProcessInfo processInfo, boolean wait) {
+    private void beginStop(ProcessInfo info) {
+        info.stopRequested = true;
+        if (!info.process.isAlive()) {
+            processes.remove(info);
+            throw unexpectedExit(info, "before shutdown");
+        }
+    }
+
+    private static IllegalStateException unexpectedExit(ProcessInfo info, String when) {
+        return new IllegalStateException("Node " + info.config.nodeId + " exited unexpectedly " + when
+                + ", exitCode=" + info.process.exitValue() + ", logs=" + info.logDir);
+    }
+
+    public void forceStopNode(ProcessInfo info) {
+        beginStop(info);
+        if (!forceStop0(info)) {
+            throw new IllegalStateException("Failed to force stop node " + info.config.nodeId);
+        }
+        if (!ItUtil.expectedExit(info.process.exitValue(), true)) {
+            throw unexpectedExit(info, "during force stop");
+        }
+    }
+
+    private boolean forceStop0(ProcessInfo processInfo) {
         Process process = processInfo.process;
-        if (!process.isAlive()) {
-            processes.remove(processInfo);
-            return true;
+        if (process.isAlive()) {
+            log.info("Force stopping node {}", processInfo.config.nodeId);
+            process.destroyForcibly();
         }
-        log.info("Force stopping node {}", processInfo.config.nodeId);
-        process.destroyForcibly();
-        if (!wait) {
-            // destroyForcibly() is asynchronous; keep tracking until exit is confirmed.
-            return true;
-        }
-        if (!waitForExitUninterruptibly(process, Tick.tick(30))) {
+        if (!ItUtil.waitForExitUninterruptibly(process, Tick.tick(30))) {
             log.error("Failed to force stop node {}", processInfo.config.nodeId);
             return false;
         }
@@ -247,48 +272,49 @@ public class BootstrapProcessManager {
         return true;
     }
 
-    private static boolean waitForExitUninterruptibly(Process process, long timeoutSeconds) {
-        boolean interrupted = Thread.interrupted();
-        try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-            while (process.isAlive()) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
-                    return false;
-                }
-                try {
-                    process.waitFor(remaining, TimeUnit.NANOSECONDS);
-                } catch (InterruptedException e) {
-                    interrupted = true;
-                }
-            }
-            return true;
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
+    public synchronized void forceStopAll() {
+        stopping = true;
+        for (ProcessInfo info : processes) {
+            try {
+                info.process.destroyForcibly();
+            } catch (RuntimeException e) {
+                log.warn("Failed to force stop node {}", info.config.nodeId, e);
             }
         }
     }
 
-    /**
-     * Stop all nodes
-     */
-    public List<Integer> stopAllNodes(long timeoutSeconds) throws InterruptedException {
+    public void stopAllNodes(long timeoutSeconds) {
+        synchronized (this) {
+            stopping = true;
+        }
         log.info("Stopping all {} nodes", processes.size());
-        List<Integer> forcedNodes = new ArrayList<>();
-        try {
-            for (ProcessInfo processInfo : processes) {
-                if (stopNode(processInfo, timeoutSeconds) == StopResult.FORCED) {
-                    forcedNodes.add(processInfo.config.nodeId);
+        IllegalStateException failure = null;
+        for (ProcessInfo info : processes) {
+            try {
+                if (stopNode(info, timeoutSeconds) != StopResult.GRACEFUL) {
+                    throw new IllegalStateException("Node " + info.config.nodeId + " required force stop");
+                }
+            } catch (InterruptedException | RuntimeException e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                if (failure == null) {
+                    failure = new IllegalStateException("Failed to stop cluster nodes gracefully", e);
+                } else {
+                    failure.addSuppressed(e);
+                }
+                if (info.process.isAlive()) {
+                    try {
+                        forceStop0(info);
+                    } catch (RuntimeException cleanupError) {
+                        failure.addSuppressed(cleanupError);
+                    }
                 }
             }
-        } catch (InterruptedException e) {
-            for (ProcessInfo processInfo : processes) {
-                forceStop0(processInfo, true);
-            }
-            throw e;
         }
-        return forcedNodes;
+        if (failure != null) {
+            throw failure;
+        }
     }
 
     /**

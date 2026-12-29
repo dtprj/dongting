@@ -107,8 +107,6 @@ public class StressIT {
     private BenchmarkProcessManager benchmarkManager;
     private ClusterValidator clusterValidator;
     private FaultInjector faultInjector;
-    private BenchmarkProcessInfo putProcess;
-    private BenchmarkProcessInfo getProcess;
     private final List<Thread> validatorThreads = new ArrayList<>();
     private ScheduledExecutorService scheduler;
     private Thread shutdownHook;
@@ -208,6 +206,7 @@ public class StressIT {
         shutdownHook = new Thread(() -> forceStopChildren("JVM shutdown"), "StressIT-ShutdownHook");
         Runtime.getRuntime().addShutdownHook(shutdownHook);
 
+        boolean interrupted = false;
         try {
             GroupDefinition kvGroup = ItUtil.withStressStorage(
                     new GroupDefinition(KV_GROUP_ID, DTKV, MEMBER_IDS, new int[0]), fullSize);
@@ -267,7 +266,7 @@ public class StressIT {
                         seconds == 0 ? "FOREVER" : seconds + "s");
             }
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            interrupted = true;
             state.fail("StressIT interrupted", e);
         } catch (Throwable e) {
             state.fail("StressIT failed", e);
@@ -289,6 +288,10 @@ public class StressIT {
                 }
             } catch (IllegalStateException ignored) {
                 // JVM shutdown is already running
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
 
@@ -349,21 +352,21 @@ public class StressIT {
         } else {
             benchDuration = (int) Math.min(Integer.MAX_VALUE, duration + BENCHMARK_DURATION_MARGIN_SECONDS);
         }
-        putProcess = startBenchmarkProcess("put", maxPending, servers, "benchmark-put", benchDuration);
-        getProcess = startBenchmarkProcess("get", maxPending, servers, "benchmark-get", benchDuration);
+        startBenchmarkProcess("put", maxPending, servers, "benchmark-put", benchDuration);
+        startBenchmarkProcess("get", maxPending, servers, "benchmark-get", benchDuration);
         benchmarkStartNanos = System.nanoTime();
         log.info("Benchmark processes started, maxPending={}, duration={}s", maxPending, benchDuration);
     }
 
-    private BenchmarkProcessInfo startBenchmarkProcess(String op, int maxPending, String servers,
-                                                       String dirName, int benchDuration) throws Exception {
+    private void startBenchmarkProcess(String op, int maxPending, String servers,
+                                       String dirName, int benchDuration) throws Exception {
         File benchDir = new File(baseDirFile, dirName);
         if (!benchDir.exists() && !benchDir.mkdirs()) {
             throw new IllegalStateException("Failed to create benchmark directory: " + benchDir);
         }
         BenchmarkConfig config = new BenchmarkConfig(op, maxPending, 1, servers, KV_GROUP_ID, benchDir,
                 benchDuration);
-        return benchmarkManager.startBenchmark(config);
+        benchmarkManager.startBenchmark(config);
     }
 
     private void startMonitor() {
@@ -389,6 +392,7 @@ public class StressIT {
             state.fail("Client BugLog: " + BugLog.getFirstError());
             return;
         }
+        processManager.checkForUnexpectedExits();
         for (Thread thread : validatorThreads) {
             if (!thread.isAlive()) {
                 state.fail("Validator thread exited: " + thread.getName());
@@ -495,12 +499,8 @@ public class StressIT {
         return null;
     }
 
-    private void monitorBenchmarks(long now) throws InterruptedException {
-        BenchmarkProcessInfo[] infos = {putProcess, getProcess};
-        for (BenchmarkProcessInfo info : infos) {
-            if (info == null) {
-                continue;
-            }
+    private void monitorBenchmarks(long now) {
+        for (BenchmarkProcessInfo info : benchmarkManager.getProcesses()) {
             if (!info.process.isAlive()) {
                 state.fail("Benchmark process exited unexpectedly: " + info.config.operation
                         + ", exitCode=" + info.process.exitValue());
@@ -627,19 +627,9 @@ public class StressIT {
     }
 
     private void stopBenchmarks() {
-        BenchmarkProcessInfo[] infos = {putProcess, getProcess};
-        for (BenchmarkProcessInfo info : infos) {
-            if (info == null) {
-                continue;
-            }
+        for (BenchmarkProcessInfo info : benchmarkManager.getProcesses()) {
             try {
-                boolean graceful = benchmarkManager.stopBenchmark(info);
-                if (!graceful) {
-                    log.warn("Benchmark {} required force stop", info.config.operation);
-                }
-                if (info.process.isAlive()) {
-                    state.fail("Benchmark process still alive: " + info.config.operation);
-                }
+                benchmarkManager.stopBenchmark(info);
             } catch (Throwable e) {
                 state.fail("Failed to stop benchmark process: " + info.config.operation, e);
             }
@@ -648,14 +638,7 @@ public class StressIT {
 
     private void stopNodes() {
         try {
-            List<Integer> forcedNodes = processManager.stopAllNodes(Tick.tick(NODE_STOP_TIMEOUT_SECONDS));
-            if (!forcedNodes.isEmpty()) {
-                state.fail("Nodes did not stop gracefully: " + forcedNodes);
-            }
-            for (ProcessInfo processInfo : new ArrayList<>(processManager.getProcesses())) {
-                processManager.forceStopNode(processInfo, true);
-                state.fail("Node process still alive after shutdown: " + processInfo.config.nodeId);
-            }
+            processManager.stopAllNodes(Tick.tick(NODE_STOP_TIMEOUT_SECONDS));
         } catch (Throwable e) {
             state.fail("Failed to stop cluster nodes", e);
         }
@@ -717,16 +700,11 @@ public class StressIT {
             if (faultInjector != null) {
                 faultInjector.interrupt();
             }
-            if (putProcess != null) {
-                putProcess.process.destroyForcibly();
-            }
-            if (getProcess != null) {
-                getProcess.process.destroyForcibly();
+            if (benchmarkManager != null) {
+                benchmarkManager.forceStopAll();
             }
             if (processManager != null) {
-                for (ProcessInfo processInfo : new ArrayList<>(processManager.getProcesses())) {
-                    processManager.forceStopNode(processInfo, false);
-                }
+                processManager.forceStopAll();
             }
         } catch (Throwable e) {
             log.warn("Force cleanup on JVM shutdown failed", e);
@@ -771,8 +749,11 @@ public class StressIT {
         assertTrue(stats.mqVerify.get() > 0, "No MQ message verified");
         assertTrue(stats.mqConfirmed.get() > 0, "No confirmed MQ message verified");
         if (benchmark) {
-            assertTrue(putProcess != null && putProcess.successCount > 0, "No successful put benchmark operation");
-            assertTrue(getProcess != null && getProcess.successCount > 0, "No successful get benchmark operation");
+            List<BenchmarkProcessInfo> processes = benchmarkManager.getProcesses();
+            for (String op : List.of("put", "get")) {
+                assertTrue(processes.stream().anyMatch(p -> op.equals(p.config.operation) && p.successCount > 0),
+                        "No successful " + op + " benchmark operation");
+            }
         }
         if (!mockFault) {
             assertEquals(0, stats.operationFailures.get(), "Unexpected tolerated operation failures without fault");
@@ -789,11 +770,9 @@ public class StressIT {
             log.error("Process {} logs:\n{}", processInfo.config.nodeId,
                     processManager.collectLogs(processInfo));
         }
-        for (BenchmarkProcessInfo info : new BenchmarkProcessInfo[]{putProcess, getProcess}) {
-            if (info != null) {
-                log.error("Benchmark {} alive: {}, stdout: {}, stderr: {}",
-                        info.config.operation, info.process.isAlive(), info.stdoutFile, info.stderrFile);
-            }
+        for (BenchmarkProcessInfo info : benchmarkManager.getProcesses()) {
+            log.error("Benchmark {} alive: {}, stdout: {}, stderr: {}",
+                    info.config.operation, info.process.isAlive(), info.stdoutFile, info.stderrFile);
         }
         log.error("=== End of failure diagnostics ===");
     }
@@ -834,13 +813,11 @@ public class StressIT {
         }
         if (benchmark) {
             sb.append("--- Benchmark Statistics ---\n");
-            for (BenchmarkProcessInfo info : new BenchmarkProcessInfo[]{putProcess, getProcess}) {
-                if (info != null) {
-                    sb.append("  - ").append(info.config.operation)
-                            .append(": success=").append(info.successCount)
-                            .append(", fail=").append(info.failCount)
-                            .append(", alive=").append(info.process.isAlive()).append('\n');
-                }
+            for (BenchmarkProcessInfo info : benchmarkManager.getProcesses()) {
+                sb.append("  - ").append(info.config.operation)
+                        .append(": success=").append(info.successCount)
+                        .append(", fail=").append(info.failCount)
+                        .append(", alive=").append(info.process.isAlive()).append('\n');
             }
         }
         sb.append("=== Test Report End ===");

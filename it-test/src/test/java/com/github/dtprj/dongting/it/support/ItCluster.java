@@ -106,15 +106,13 @@ public class ItCluster implements AutoCloseable {
         return processManager.stopNode(processInfo, timeoutSeconds);
     }
 
-    public void forceStopNode(int nodeId) throws InterruptedException {
+    public void forceStopNode(int nodeId) {
         requireConfig(nodeId);
         ProcessInfo processInfo = findNode(nodeId);
         if (processInfo == null) {
-            return;
+            throw new IllegalStateException("Node is not running: " + nodeId);
         }
-        if (!processManager.forceStopNode(processInfo, true)) {
-            throw new IllegalStateException("Failed to force stop node " + nodeId);
-        }
+        processManager.forceStopNode(processInfo);
     }
 
     public ProcessInfo restartNode(int nodeId, long timeoutSeconds) throws IOException, InterruptedException {
@@ -144,15 +142,9 @@ public class ItCluster implements AutoCloseable {
         }
         clients.clear();
 
-        List<Integer> forcedNodes;
         try {
-            forcedNodes = processManager.stopAllNodes(CLOSE_NODE_TIMEOUT_SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while stopping cluster", e);
-        }
-        if (!forcedNodes.isEmpty()) {
-            IllegalStateException e = new IllegalStateException("Nodes required force stop: " + forcedNodes);
+            processManager.stopAllNodes(CLOSE_NODE_TIMEOUT_SECONDS);
+        } catch (RuntimeException e) {
             if (clientError != null) {
                 e.addSuppressed(clientError);
             }

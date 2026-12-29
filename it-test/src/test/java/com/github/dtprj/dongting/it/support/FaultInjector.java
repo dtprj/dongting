@@ -188,8 +188,10 @@ public class FaultInjector extends Thread {
         clusterValidator.getAdminClient().clientAddNode(ItUtil.formatReplicateServers(
                 new int[]{OBSERVER_NODE_ID}));
         ProcessInfo observerProcess = findProcess(OBSERVER_NODE_ID);
-        if (observerProcess == null || !observerProcess.process.isAlive()) {
+        if (observerProcess == null) {
             startObserverProcess(statuses, new HashSet<>(observedGroups));
+        } else if (!observerProcess.process.isAlive()) {
+            throw new IllegalStateException("Observer exited unexpectedly: " + observerProcess.process.exitValue());
         }
         for (int groupId : observedGroups) {
             waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
@@ -418,9 +420,7 @@ public class FaultInjector extends Thread {
         ProcessConfig config = buildNodeConfig(nodeId, statuses);
         log.info("{} stopping node {}", force ? "Force" : "Graceful", nodeId);
         if (force) {
-            if (!processManager.forceStopNode(target, true) || target.process.isAlive()) {
-                throw new IllegalStateException("Failed to force stop node " + nodeId);
-            }
+            processManager.forceStopNode(target);
         } else {
             StopResult result = processManager.stopNode(target, Tick.tick(WAIT_READY_TIMEOUT_SECONDS));
             if (result != StopResult.GRACEFUL) {
@@ -738,7 +738,7 @@ public class FaultInjector extends Thread {
 
     private StopResult stopObserverProcess() throws InterruptedException {
         ProcessInfo processInfo = findProcess(OBSERVER_NODE_ID);
-        if (processInfo == null || !processInfo.process.isAlive()) {
+        if (processInfo == null) {
             return StopResult.NOT_RUNNING;
         }
         log.info("Stopping observer node {} process", OBSERVER_NODE_ID);
