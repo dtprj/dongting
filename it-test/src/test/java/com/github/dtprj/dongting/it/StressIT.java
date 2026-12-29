@@ -35,6 +35,7 @@ import com.github.dtprj.dongting.it.support.StressMqValidator;
 import com.github.dtprj.dongting.it.support.StressRwValidator;
 import com.github.dtprj.dongting.it.support.StressState;
 import com.github.dtprj.dongting.it.support.StressStats;
+import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.QueryStatusResp;
@@ -382,6 +383,10 @@ public class StressIT {
 
     private void monitorOnce() throws InterruptedException {
         if (state.isFailed()) {
+            return;
+        }
+        if (BugLog.getCount() != 0) {
+            state.fail("Client BugLog: " + BugLog.getFirstError());
             return;
         }
         for (Thread thread : validatorThreads) {

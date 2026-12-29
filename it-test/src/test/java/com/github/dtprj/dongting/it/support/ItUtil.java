@@ -15,6 +15,7 @@
  */
 package com.github.dtprj.dongting.it.support;
 
+import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.net.HostPort;
 import com.github.dtprj.dongting.raft.RaftNode;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -122,6 +123,9 @@ public class ItUtil {
     public static void deleteDir(File dir) {
         if (dir == null || !dir.exists()) {
             return;
+        }
+        if (BugLog.getCount() != 0) {
+            throw new AssertionError("Client BugLog recorded, keeping " + dir + ": " + BugLog.getFirstError());
         }
         try {
             Files.walkFileTree(dir.toPath(), new SimpleFileVisitor<>() {
