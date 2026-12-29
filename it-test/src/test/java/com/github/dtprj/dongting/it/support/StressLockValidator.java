@@ -43,6 +43,7 @@ import static com.github.dtprj.dongting.it.support.StressAdvancedValidator.clear
  *
  * @author huangli
  */
+@SuppressWarnings("BusyWait")
 public class StressLockValidator implements Runnable {
     private static final DtLog log = DtLogs.getLogger(StressLockValidator.class);
     public static final String PREFIX = "StressIT_Lock";
@@ -58,9 +59,6 @@ public class StressLockValidator implements Runnable {
     private final long autoRenewalLeaseMillis;
     private final StressState state;
     private final StressStats stats;
-
-    private final KvClient client1;
-    private final KvClient client2;
 
     private final AutoLockThread autoLockThread1;
     private final AutoLockThread autoLockThread2;
@@ -84,9 +82,6 @@ public class StressLockValidator implements Runnable {
 
         UUID uuid1 = clientUuid(validatorId, 1);
         UUID uuid2 = clientUuid(validatorId, 2);
-        this.client1 = client1;
-        this.client2 = client2;
-
         client1.mkdir(groupId, PREFIX.getBytes());
         byte[] autoRenewalKey = key("autoRenewalLock").getBytes();
         byte[] lockKey = key("generalLock").getBytes();

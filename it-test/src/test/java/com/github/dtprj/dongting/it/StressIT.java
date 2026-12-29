@@ -109,16 +109,13 @@ public class StressIT {
     private FaultInjector faultInjector;
     private final List<Thread> validatorThreads = new ArrayList<>();
     private ScheduledExecutorService scheduler;
-    private Thread shutdownHook;
     private final AtomicBoolean shutdownStarted = new AtomicBoolean();
 
     private File baseDirFile;
-    private boolean reuseTestDir;
     private boolean fullSize;
     private boolean mockFault;
     private boolean benchmark;
     private long duration;
-    private int saveSnapshotSeconds;
     private int mqRetentionMinutes;
     private long benchmarkStartNanos;
     private boolean clusterStarted;
@@ -129,7 +126,7 @@ public class StressIT {
     private long healthCheckCount;
 
     @Test
-    void test() throws Exception {
+    void test() {
         long duration = Long.parseLong(System.getProperty("duration", String.valueOf(DEFAULT_RUN_SECONDS)));
         if (duration < 0) {
             throw new IllegalArgumentException("duration must not be negative: " + duration);
@@ -174,13 +171,11 @@ public class StressIT {
 
     private void runStressTest(long seconds, boolean mockFault, boolean benchmark, boolean fullSize,
                                boolean reuseTestDir, int saveSnapshotSeconds, int mqRetentionMinutes,
-                               long seed) throws Exception {
+                               long seed) {
         this.duration = seconds;
         this.mockFault = mockFault;
         this.benchmark = benchmark;
         this.fullSize = fullSize;
-        this.reuseTestDir = reuseTestDir;
-        this.saveSnapshotSeconds = saveSnapshotSeconds;
         this.mqRetentionMinutes = mqRetentionMinutes;
         this.processManager = new BootstrapProcessManager();
         this.benchmarkManager = new BenchmarkProcessManager();
@@ -203,7 +198,7 @@ public class StressIT {
         log.info("Manual lock lease: {}ms, auto-renewal lease: {}ms, temp node TTL: {}ms",
                 MANUAL_LOCK_LEASE_MILLIS, AUTO_RENEWAL_LEASE_MILLIS, TEMP_NODE_TTL_MILLIS);
 
-        shutdownHook = new Thread(() -> forceStopChildren("JVM shutdown"), "StressIT-ShutdownHook");
+        Thread shutdownHook = new Thread(() -> forceStopChildren("JVM shutdown"), "StressIT-ShutdownHook");
         Runtime.getRuntime().addShutdownHook(shutdownHook);
 
         boolean interrupted = false;
@@ -283,9 +278,7 @@ public class StressIT {
                 scheduler.shutdownNow();
             }
             try {
-                if (shutdownHook != null) {
-                    Runtime.getRuntime().removeShutdownHook(shutdownHook);
-                }
+                Runtime.getRuntime().removeShutdownHook(shutdownHook);
             } catch (IllegalStateException ignored) {
                 // JVM shutdown is already running
             } finally {
@@ -751,7 +744,8 @@ public class StressIT {
         if (benchmark) {
             List<BenchmarkProcessInfo> processes = benchmarkManager.getProcesses();
             for (String op : List.of("put", "get")) {
-                assertTrue(processes.stream().anyMatch(p -> op.equals(p.config.operation) && p.successCount > 0),
+                assertTrue(processes.stream().anyMatch(p -> op.equals(p.config.operation)
+                                && p.successCount.get() > 0),
                         "No successful " + op + " benchmark operation");
             }
         }
@@ -815,8 +809,8 @@ public class StressIT {
             sb.append("--- Benchmark Statistics ---\n");
             for (BenchmarkProcessInfo info : benchmarkManager.getProcesses()) {
                 sb.append("  - ").append(info.config.operation)
-                        .append(": success=").append(info.successCount)
-                        .append(", fail=").append(info.failCount)
+                        .append(": success=").append(info.successCount.get())
+                        .append(", fail=").append(info.failCount.get())
                         .append(", alive=").append(info.process.isAlive()).append('\n');
             }
         }

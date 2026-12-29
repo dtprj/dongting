@@ -43,6 +43,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.extension.TestWatcher;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -92,7 +94,7 @@ public class DtKvIT {
     @RegisterExtension
     static final TestWatcher FAILURE_WATCHER = new TestWatcher() {
         @Override
-        public void testFailed(ExtensionContext context, Throwable cause) {
+        public void testFailed(@NonNull ExtensionContext context, @Nullable Throwable cause) {
             failed = true;
         }
     };
@@ -137,7 +139,7 @@ public class DtKvIT {
     }
 
     @Test
-    void testCrudAndDirectory() throws Exception {
+    void testCrudAndDirectory() {
         log.info("DtKvIT: CRUD and directory");
         client1.mkdir(GROUP_ID, bytes("crud"));
         byte[] key = key("crud", "key1");
@@ -170,7 +172,7 @@ public class DtKvIT {
     }
 
     @Test
-    void testBatchAndCas() throws Exception {
+    void testBatchAndCas() {
         log.info("DtKvIT: batch operations and CAS");
         client1.mkdir(GROUP_ID, bytes("batch"));
         List<byte[]> keys = List.of(key("batch", "k1"), key("batch", "k2"), key("batch", "k3"));
@@ -206,7 +208,7 @@ public class DtKvIT {
     }
 
     @Test
-    void testTemporaryNodeTtlUpdateAndExpiry() throws Exception {
+    void testTemporaryNodeTtlUpdateAndExpiry() {
         log.info("DtKvIT: temporary node TTL update and expiry");
         client1.mkdir(GROUP_ID, bytes("ttl"));
         byte[] key = key("ttl", "node");
@@ -320,7 +322,7 @@ public class DtKvIT {
     }
 
     @Test
-    void testLockRenewalExtendsLease() throws Exception {
+    void testLockRenewalExtendsLease() {
         log.info("DtKvIT: lock renewal extends the lease");
         client1.mkdir(GROUP_ID, bytes("lock"));
         byte[] key = key("lock", "renewal");

@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * @author huangli
  */
+@SuppressWarnings("BusyWait")
 public class StressMqValidator implements Runnable {
     private static final DtLog log = DtLogs.getLogger(StressMqValidator.class);
 
@@ -153,7 +154,7 @@ public class StressMqValidator implements Runnable {
             while (!state.isStopRequested()) {
                 boolean hasSlot = false;
                 while (!state.isStopRequested()) {
-                    synchronized (queue) {
+                    synchronized (queue.lock) {
                         if (queue.confirmedUnverified.size() < MAX_CONFIRMED_PENDING) {
                             hasSlot = true;
                             break;
@@ -165,7 +166,7 @@ public class StressMqValidator implements Runnable {
                     return;
                 }
                 long businessSeq;
-                synchronized (queue) {
+                synchronized (queue.lock) {
                     businessSeq = queue.attemptedCount++;
                     queue.inFlightSeq = businessSeq;
                     queue.inFlightObserved = false;
@@ -173,7 +174,7 @@ public class StressMqValidator implements Runnable {
                 DtMsg message = createMessage(queue.queueId, businessSeq);
                 try {
                     client.send(groupId, message);
-                    synchronized (queue) {
+                    synchronized (queue.lock) {
                         boolean observed = queue.inFlightObserved;
                         queue.inFlightSeq = -1;
                         queue.inFlightObserved = false;
@@ -191,11 +192,10 @@ public class StressMqValidator implements Runnable {
                     boolean observed;
                     boolean logUncertain;
                     long backoffMillis;
-                    synchronized (queue) {
+                    synchronized (queue.lock) {
                         observed = queue.inFlightObserved;
                         queue.inFlightSeq = -1;
                         queue.inFlightObserved = false;
-                        queue.uncertainSent++;
                         logUncertain = !queue.uncertainLogged;
                         queue.uncertainLogged = true;
                         if (tolerated) {
@@ -206,7 +206,6 @@ public class StressMqValidator implements Runnable {
                     }
                     stats.mqUncertainSent.incrementAndGet();
                     if (observed) {
-                        queue.uncertainObserved++;
                         stats.mqUncertainObserved.incrementAndGet();
                     }
                     if (logUncertain) {
@@ -308,7 +307,7 @@ public class StressMqValidator implements Runnable {
 
     private boolean handleVerified(QueueModel queue, long businessSeq) {
         String problem = null;
-        synchronized (queue) {
+        synchronized (queue.lock) {
             if (businessSeq <= queue.lastSeenBusinessSeq) {
                 problem = "duplicate or out-of-order MQ business seq " + businessSeq + ", lastSeen="
                         + queue.lastSeenBusinessSeq + ", queue=" + queue.queueId;
@@ -327,7 +326,6 @@ public class StressMqValidator implements Runnable {
                     } else if (queue.inFlightSeq == businessSeq) {
                         queue.inFlightObserved = true;
                     } else {
-                        queue.uncertainObserved++;
                         stats.mqUncertainObserved.incrementAndGet();
                     }
                     queue.lastSeenBusinessSeq = businessSeq;
@@ -399,7 +397,7 @@ public class StressMqValidator implements Runnable {
     }
 
     private static int bodyLength(long businessSeq) {
-        return 64 + (int) Math.floorMod(businessSeq, 1024);
+        return 64 + Math.floorMod(businessSeq, 1024);
     }
 
     private byte[] makeBody(long queueId, long businessSeq, int length) {
@@ -437,7 +435,7 @@ public class StressMqValidator implements Runnable {
         while (!state.isFailed()) {
             boolean drained = true;
             for (QueueModel queue : queues) {
-                synchronized (queue) {
+                synchronized (queue.lock) {
                     if (queue.inFlightSeq >= 0 || !queue.confirmedUnverified.isEmpty()) {
                         drained = false;
                         break;
@@ -487,9 +485,9 @@ public class StressMqValidator implements Runnable {
         }
     }
 
-    private boolean joinUninterruptibly(Thread thread, long timeoutNanos) {
+    private void joinUninterruptibly(Thread thread, long timeoutNanos) {
         if (!thread.isAlive()) {
-            return true;
+            return;
         }
         boolean interrupted = Thread.interrupted();
         long deadline = System.nanoTime() + timeoutNanos;
@@ -505,7 +503,6 @@ public class StressMqValidator implements Runnable {
                     interrupted = true;
                 }
             }
-            return !thread.isAlive();
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -515,14 +512,13 @@ public class StressMqValidator implements Runnable {
 
     private static final class QueueModel {
         final long queueId;
+        final Object lock = new Object();
         volatile long cursor;
         long attemptedCount;
         long inFlightSeq = -1;
         boolean inFlightObserved;
         final ArrayDeque<Long> confirmedUnverified = new ArrayDeque<>();
         long lastSeenBusinessSeq = -1;
-        long uncertainSent;
-        long uncertainObserved;
         long sendBackoffMillis;
         boolean uncertainLogged;
 

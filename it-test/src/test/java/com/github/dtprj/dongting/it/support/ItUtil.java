@@ -121,6 +121,7 @@ public class ItUtil {
         return result;
     }
 
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     static boolean expectedExit(int code, boolean force) {
         // ProcessImpl uses TerminateProcess(..., 1) on Windows, SIGTERM/SIGKILL on Unix.
         if (File.separatorChar == '\\') {
@@ -129,6 +130,7 @@ public class ItUtil {
         return force ? code == 137 : code == 0 || code == 143;
     }
 
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     static boolean waitForExitUninterruptibly(Process process, long timeoutSeconds) {
         boolean interrupted = Thread.interrupted();
         try {
@@ -152,6 +154,7 @@ public class ItUtil {
         }
     }
 
+    @SuppressWarnings("NullableProblems")
     public static void deleteDir(File dir) {
         if (dir == null || !dir.exists()) {
             return;

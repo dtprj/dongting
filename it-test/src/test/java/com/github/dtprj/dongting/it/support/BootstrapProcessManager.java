@@ -66,6 +66,7 @@ public class BootstrapProcessManager {
     /**
      * Start a Bootstrap node process
      */
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public boolean startNode(ProcessConfig config, long startTimeoutSeconds) throws IOException, InterruptedException {
         ProcessInfo processInfo;
         synchronized (this) {
@@ -80,10 +81,7 @@ public class BootstrapProcessManager {
                 log.info("Node {} is ready on replicate port {}", config.nodeId, config.replicatePort);
                 return true;
             }
-        } catch (InterruptedException e) {
-            cleanupFailedStart(processInfo);
-            throw e;
-        } catch (RuntimeException | Error e) {
+        } catch (InterruptedException | RuntimeException | Error e) {
             cleanupFailedStart(processInfo);
             throw e;
         }
@@ -166,6 +164,7 @@ public class BootstrapProcessManager {
     /**
      * Wait for process to be ready
      */
+    @SuppressWarnings("BusyWait")
     private boolean waitForPortReady(ProcessInfo processInfo, long timeoutSeconds) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
 
@@ -315,34 +314,6 @@ public class BootstrapProcessManager {
         if (failure != null) {
             throw failure;
         }
-    }
-
-    /**
-     * Restart a node gracefully (stop then start)
-     */
-    public boolean restartNode(ProcessInfo processInfo, long timeoutSeconds) throws IOException, InterruptedException {
-        if (processInfo == null) {
-            throw new IllegalArgumentException("ProcessInfo cannot be null");
-        }
-
-        int nodeId = processInfo.config.nodeId;
-        log.info("Restarting node {}", nodeId);
-
-        // Stop the node gracefully
-        StopResult stopResult = stopNode(processInfo, timeoutSeconds);
-        if (stopResult == StopResult.FORCED) {
-            log.error("Node {} did not stop gracefully before restart", nodeId);
-            throw new IllegalStateException("Node " + nodeId + " did not stop gracefully before restart");
-        }
-
-        // Start the node again with the same config
-        if (!startNode(processInfo.config, timeoutSeconds)) {
-            log.error("Failed to restart node {}", nodeId);
-            return false;
-        }
-
-        log.info("Node {} restarted successfully", nodeId);
-        return true;
     }
 
     /**

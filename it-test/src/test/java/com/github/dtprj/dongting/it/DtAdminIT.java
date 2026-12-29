@@ -109,7 +109,7 @@ public class DtAdminIT {
     }
 
     @AfterAll
-    static void cleanupCluster() throws Exception {
+    static void cleanupCluster() {
         if (validator != null) {
             try {
                 validator.close();
@@ -131,8 +131,8 @@ public class DtAdminIT {
         testListNodesAndGroups();
         int leader = testTransferLeader();
         int[] newMembers = leader == 1 ? new int[]{1, 2} : new int[]{2, 3};
-        changeGroupConfig(GROUP_ID, leader, newMembers, new int[]{});
-        changeGroupConfig(GROUP_ID, leader, MEMBER_IDS, OBSERVER_IDS);
+        changeGroupConfig(leader, newMembers, new int[]{});
+        changeGroupConfig(leader, MEMBER_IDS, OBSERVER_IDS);
         testAbortChange();
         testAddRemoveGroup();
         testRemoveNodeThenReAdd();
@@ -171,9 +171,9 @@ public class DtAdminIT {
         return newLeaderId;
     }
 
-    private static void changeGroupConfig(int groupId, int leader, int[] newMembers, int[] newObservers)
+    private static void changeGroupConfig(int leader, int[] newMembers, int[] newObservers)
             throws Exception {
-        QueryStatusResp status = validator.getAdminClient().queryRaftServerStatus(leader, groupId)
+        QueryStatusResp status = validator.getAdminClient().queryRaftServerStatus(leader, GROUP_ID)
                 .get(tick(10), TimeUnit.SECONDS);
         Set<Integer> oldMembers = status.members;
         Set<Integer> oldObservers = status.observers;
@@ -182,25 +182,25 @@ public class DtAdminIT {
 
         AdminResult prepareResult = DtAdminProcessManager.executeAndVerify(
                 tempDir, "prepare-change",
-                "--group-id", String.valueOf(groupId),
+                "--group-id", String.valueOf(GROUP_ID),
                 "--old-members", joinIds(oldMembers),
                 "--old-observers", joinIds(oldObservers),
                 "--new-members", joinIds(newMembers),
                 "--new-observers", joinIds(newObservers));
         long prepareIndex = extractIndex(prepareResult, "Prepare index:");
-        validator.waitForConfig(groupId, nodeIds(oldMembers, oldObservers), oldMembers, oldObservers,
+        validator.waitForConfig(GROUP_ID, nodeIds(oldMembers, oldObservers), oldMembers, oldObservers,
                 targetMembers, targetObservers, prepareIndex, tick(60));
         log.info("Group {} prepared change to members={}, observers={} at index {}",
-                groupId, targetMembers, targetObservers, prepareIndex);
+                GROUP_ID, targetMembers, targetObservers, prepareIndex);
 
         AdminResult commitResult = DtAdminProcessManager.executeAndVerify(
                 tempDir, "commit-change",
-                "--group-id", String.valueOf(groupId),
+                "--group-id", String.valueOf(GROUP_ID),
                 "--prepare-index", String.valueOf(prepareIndex));
         long commitIndex = extractIndex(commitResult, "Commit index:");
-        validator.waitForConfig(groupId, nodeIds(newMembers, newObservers), targetMembers, targetObservers,
+        validator.waitForConfig(GROUP_ID, nodeIds(newMembers, newObservers), targetMembers, targetObservers,
                 Set.of(), Set.of(), commitIndex, tick(60));
-        log.info("Group {} committed config change at index {}", groupId, commitIndex);
+        log.info("Group {} committed config change at index {}", GROUP_ID, commitIndex);
     }
 
     private void testAbortChange() throws Exception {
@@ -355,7 +355,7 @@ public class DtAdminIT {
             newMembers = new int[]{2, 3};
             nodeIdToRemove = new int[]{1, 4};
         }
-        changeGroupConfig(GROUP_ID, leader, newMembers, new int[]{});
+        changeGroupConfig(leader, newMembers, new int[]{});
 
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         for (int nodeId : nodeIdToRemove) {
@@ -391,7 +391,7 @@ public class DtAdminIT {
             }
         }
 
-        changeGroupConfig(GROUP_ID, leader, ALL_NODE_IDS, new int[]{});
+        changeGroupConfig(leader, ALL_NODE_IDS, new int[]{});
         validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(60));
         log.info("=== testRemoveNodeThenReAdd passed ===");
     }

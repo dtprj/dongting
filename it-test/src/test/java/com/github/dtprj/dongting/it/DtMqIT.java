@@ -126,11 +126,10 @@ public class DtMqIT {
             }
 
             log.info("Step 5: force kill MQ leader {} and wait for new leader", leaderId);
-            int oldLeaderId = leaderId;
-            int oldTerm = leaderStatus(validator, oldLeaderId).term;
-            cluster.forceStopNode(oldLeaderId);
-            int[] onlineNodes = IntStream.of(ALL_NODE_IDS).filter(n -> n != oldLeaderId).toArray();
-            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, oldLeaderId, oldTerm);
+            int oldTerm = leaderStatus(validator, leaderId).term;
+            cluster.forceStopNode(leaderId);
+            int[] onlineNodes = IntStream.of(ALL_NODE_IDS).filter(n -> n != leaderId).toArray();
+            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, leaderId, oldTerm);
             log.info("New MQ leader: {}", newLeaderId);
 
             log.info("Step 6: original client reads A after leader change");
@@ -145,23 +144,23 @@ public class DtMqIT {
             long checkpointB = leaderStatus(validator, newLeaderId).commitIndex;
             validator.waitForApplied(GROUP_ID, onlineNodes, checkpointB, tick(30));
 
-            log.info("Step 8: restart old leader {} and wait for catch-up", oldLeaderId);
-            assertNotNull(cluster.startNode(oldLeaderId, tick(30)));
+            log.info("Step 8: restart old leader {} and wait for catch-up", leaderId);
+            assertNotNull(cluster.startNode(leaderId, tick(30)));
             validator.waitForApplied(GROUP_ID, ALL_NODE_IDS, checkpointB, tick(30));
 
             log.info("Step 9: read A and B from the recovered node");
-            readFromReplica(oldLeaderId, model);
+            readFromReplica(leaderId, model);
 
-            log.info("Step 10: transfer leader to recovered node {}", oldLeaderId);
+            log.info("Step 10: transfer leader to recovered node {}", leaderId);
             int currentLeader = validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, tick(20));
-            validator.getAdminClient().transferLeader(GROUP_ID, currentLeader, oldLeaderId,
+            validator.getAdminClient().transferLeader(GROUP_ID, currentLeader, leaderId,
                     new DtTime(tick(20), TimeUnit.SECONDS)).get(tick(30), TimeUnit.SECONDS);
-            validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, oldLeaderId, tick(20));
+            validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, leaderId, tick(20));
 
             log.info("Step 11: original client writes C after leader transfer");
-            refreshLeader(client, oldLeaderId);
+            refreshLeader(client, leaderId);
             sendBatchC(client, model);
-            long checkpointC = leaderStatus(validator, oldLeaderId).commitIndex;
+            long checkpointC = leaderStatus(validator, leaderId).commitIndex;
             validator.waitForApplied(GROUP_ID, ALL_NODE_IDS, checkpointC, tick(30));
 
             log.info("Step 12: read all queues from the recovered leader");
@@ -212,7 +211,7 @@ public class DtMqIT {
         model.add(queueId, header, body);
     }
 
-    private static void readFromReplica(int nodeId, MqTestHelper model) throws Exception {
+    private static void readFromReplica(int nodeId, MqTestHelper model) {
         MqClientConfig config = new MqClientConfig();
         config.leaderOnly = false;
         MqClient client = new MqClient(config, new RaftClientConfig(), new NioClientConfig("MqReplica-" + nodeId));

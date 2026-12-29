@@ -87,74 +87,73 @@ public class RaftClusterIT {
             long checkpointA = waitApplied(validator, ALL_NODE_IDS, leaderId);
 
             log.info("Step 2: force kill leader {} and wait for a new leader", leaderId);
-            int oldLeaderId = leaderId;
-            int oldTerm = nodeStatus(validator, oldLeaderId).term;
-            cluster.forceStopNode(oldLeaderId);
-            int[] onlineNodes = IntStream.of(ALL_NODE_IDS).filter(n -> n != oldLeaderId).toArray();
+            int oldTerm = nodeStatus(validator, leaderId).term;
+            cluster.forceStopNode(leaderId);
+            int[] onlineNodes = IntStream.of(ALL_NODE_IDS).filter(n -> n != leaderId).toArray();
             long killNanos = System.nanoTime();
-            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, oldLeaderId, oldTerm);
+            int newLeaderId = validator.waitForNewLeader(GROUP_ID, onlineNodes, leaderId, oldTerm);
             log.info("New leader {} elected, {} ms after force kill", newLeaderId, elapsedMillis(killNanos));
 
             log.info("Step 3: original client reads A after failover");
             assertValue(client, "keyA", "valueA");
             assertCachedLeader(client, newLeaderId);
 
-            log.info("Step 4: original client writes B while old leader {} is offline", oldLeaderId);
+            log.info("Step 4: original client writes B while old leader {} is offline", leaderId);
             client.put(GROUP_ID, bytes("keyB"), bytes("valueB"));
             assertValue(client, "keyB", "valueB");
             long checkpointB = waitApplied(validator, onlineNodes, newLeaderId);
 
-            log.info("Step 5: restart old leader {} and wait for catch-up", oldLeaderId);
-            assertNotNull(cluster.startNode(oldLeaderId, tick(30)));
+            log.info("Step 5: restart old leader {} and wait for catch-up", leaderId);
+            assertNotNull(cluster.startNode(leaderId, tick(30)));
             validator.waitForApplied(GROUP_ID, ALL_NODE_IDS, checkpointB, tick(30));
             validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, newLeaderId, tick(30));
-            QueryStatusResp recovered = nodeStatus(validator, oldLeaderId);
+            QueryStatusResp recovered = nodeStatus(validator, leaderId);
             assertEquals(RaftRole.follower.code, recovered.role);
             assertEquals(newLeaderId, recovered.leaderId);
             assertTrue(recovered.lastApplied >= checkpointB);
 
-            log.info("Step 6: transfer leader to recovered node {} and verify A/B", oldLeaderId);
-            validator.getAdminClient().transferLeader(GROUP_ID, newLeaderId, oldLeaderId,
+            log.info("Step 6: transfer leader to recovered node {} and verify A/B", leaderId);
+            validator.getAdminClient().transferLeader(GROUP_ID, newLeaderId, leaderId,
                     new DtTime(tick(20), TimeUnit.SECONDS)).get(tick(30), TimeUnit.SECONDS);
-            validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, oldLeaderId, tick(30));
+            validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, leaderId, tick(30));
             assertValue(client, "keyA", "valueA");
             assertValue(client, "keyB", "valueB");
-            assertCachedLeader(client, oldLeaderId);
+            assertCachedLeader(client, leaderId);
 
             log.info("Step 7: original client writes C and waits for replication");
             client.put(GROUP_ID, bytes("keyC"), bytes("valueC"));
             assertValue(client, "keyC", "valueC");
-            long checkpointC = waitApplied(validator, ALL_NODE_IDS, oldLeaderId);
+            long checkpointC = waitApplied(validator, ALL_NODE_IDS, leaderId);
 
             log.info("Step 8: graceful follower stop/restart and catch-up");
-            int followerId = IntStream.of(MEMBER_IDS).filter(id -> id != oldLeaderId).findFirst().orElseThrow();
+            int followerId = IntStream.of(MEMBER_IDS).filter(id -> id != leaderId).findFirst().orElseThrow();
             QueryStatusResp followerBefore = nodeStatus(validator, followerId);
             assertEquals(RaftRole.follower.code, followerBefore.role);
-            assertEquals(oldLeaderId, followerBefore.leaderId);
+            assertEquals(leaderId, followerBefore.leaderId);
             assertEquals(StopResult.GRACEFUL, cluster.stopNode(followerId, tick(30)));
             int[] onlineWithoutFollower = IntStream.of(ALL_NODE_IDS).filter(n -> n != followerId).toArray();
-            validator.waitForLeader(GROUP_ID, onlineWithoutFollower, oldLeaderId, tick(30));
+            validator.waitForLeader(GROUP_ID, onlineWithoutFollower, leaderId, tick(30));
             client.put(GROUP_ID, bytes("keyD"), bytes("valueD"));
             assertValue(client, "keyD", "valueD");
-            long checkpointD = waitApplied(validator, onlineNodesWithoutFollower(followerId), oldLeaderId);
+            long checkpointD = waitApplied(validator, onlineNodesWithoutFollower(followerId), leaderId);
             assertNotNull(cluster.startNode(followerId, tick(30)));
             validator.waitForApplied(GROUP_ID, ALL_NODE_IDS, checkpointD, tick(30));
-            validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, oldLeaderId, tick(30));
+            validator.waitForLeader(GROUP_ID, ALL_NODE_IDS, leaderId, tick(30));
             QueryStatusResp followerAfter = nodeStatus(validator, followerId);
             assertEquals(RaftRole.follower.code, followerAfter.role);
-            assertEquals(oldLeaderId, followerAfter.leaderId);
+            assertEquals(leaderId, followerAfter.leaderId);
             assertTrue(followerAfter.lastApplied >= checkpointD);
             assertValue(client, "keyD", "valueD");
 
             log.info("Step 9: write E and verify observer {} catch-up", OBSERVER_ID);
             client.put(GROUP_ID, bytes("keyE"), bytes("valueE"));
             assertValue(client, "keyE", "valueE");
-            long checkpointE = waitApplied(validator, ALL_NODE_IDS, oldLeaderId);
+            long checkpointE = waitApplied(validator, ALL_NODE_IDS, leaderId);
             QueryStatusResp observer = nodeStatus(validator, OBSERVER_ID);
             assertEquals(RaftRole.observer.code, observer.role);
             assertTrue(observer.observers.contains(OBSERVER_ID));
             assertFalse(observer.members.contains(OBSERVER_ID));
-            assertEquals(oldLeaderId, observer.leaderId);
+            assertEquals(leaderId, observer.leaderId);
             assertTrue(observer.lastApplied >= checkpointE);
             assertValue(client, "keyE", "valueE");
 

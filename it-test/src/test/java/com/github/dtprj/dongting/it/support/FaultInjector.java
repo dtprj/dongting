@@ -194,7 +194,7 @@ public class FaultInjector extends Thread {
             throw new IllegalStateException("Observer exited unexpectedly: " + observerProcess.process.exitValue());
         }
         for (int groupId : observedGroups) {
-            waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
+            waitForConvergence(groupId);
             if (!waitForObserverCatchUp(groupId)) {
                 throw new AssertionError("Observer node " + OBSERVER_NODE_ID
                         + " did not catch up, group=" + groupId);
@@ -204,7 +204,7 @@ public class FaultInjector extends Thread {
 
     private void injectRandomFault() throws Exception {
         for (int groupId : groupIds) {
-            waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
+            waitForConvergence(groupId);
         }
         Map<Integer, QueryStatusResp> statuses = new LinkedHashMap<>();
         for (int groupId : groupIds) {
@@ -322,7 +322,7 @@ public class FaultInjector extends Thread {
         throw new AssertionError("No ready leader status for all groups within timeout");
     }
 
-    private QueryStatusResp getLeaderStatusOrThrow(int groupId) throws Exception {
+    private QueryStatusResp getLeaderStatusOrThrow(int groupId) {
         QueryStatusResp resp = getLeaderStatus(groupId);
         if (resp == null) {
             throw new IllegalStateException("No leader status for group " + groupId);
@@ -375,7 +375,7 @@ public class FaultInjector extends Thread {
                     + ", from=" + oldLeaderId + ", to=" + newLeaderId, e);
         }
         clusterValidator.waitForLeader(groupId, nodes, newLeaderId, Tick.tick(30));
-        waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
+        waitForConvergence(groupId);
         transferLeaderCount.incrementAndGet();
         log.info("Transfer leader completed, group={}, newLeader={}", groupId, newLeaderId);
     }
@@ -433,14 +433,14 @@ public class FaultInjector extends Thread {
         for (int groupId : groupIds) {
             QueryStatusResp status = statuses.get(groupId);
             if (status.members.contains(nodeId) || status.observers.contains(nodeId)) {
-                if (!checkServerGroupReady(nodeId, groupId, WAIT_READY_TIMEOUT_SECONDS)) {
+                if (!checkServerGroupReady(nodeId, groupId)) {
                     throw new IllegalStateException("Group " + groupId + " not ready on node " + nodeId
                             + " after restart");
                 }
             }
         }
         for (int groupId : groupIds) {
-            waitForConvergence(groupId, CONVERGENCE_TIMEOUT_SECONDS);
+            waitForConvergence(groupId);
         }
         if (force) {
             forceKillCount.incrementAndGet();
@@ -472,7 +472,7 @@ public class FaultInjector extends Thread {
             changeConfig(groupId, status, status.members, newObservers);
             for (int g : targetGroups) {
                 if (g != groupId) {
-                    waitForConvergence(g, CONVERGENCE_TIMEOUT_SECONDS);
+                    waitForConvergence(g);
                 }
                 if (!waitForObserverCatchUp(g)) {
                     throw new IllegalStateException("Observer node " + OBSERVER_NODE_ID
@@ -511,7 +511,7 @@ public class FaultInjector extends Thread {
         } else {
             startObserverProcess(buildObserverConfig(statuses, targetGroups));
             for (int g : targetGroups) {
-                waitForConvergence(g, CONVERGENCE_TIMEOUT_SECONDS);
+                waitForConvergence(g);
                 if (!waitForObserverCatchUp(g)) {
                     throw new IllegalStateException("Observer node " + OBSERVER_NODE_ID
                             + " failed to catch up, group=" + g);
@@ -596,16 +596,16 @@ public class FaultInjector extends Thread {
         clusterValidator.waitForClusterConsistency(groupId, nodes, Tick.tick(CONVERGENCE_TIMEOUT_SECONDS));
     }
 
-    private int waitForConvergence(int groupId, int timeoutSeconds) throws Exception {
-        log.info("Wait cluster convergence, group={}, timeout={}s", groupId, timeoutSeconds);
-        int leaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(groupId, Tick.tick(timeoutSeconds));
+    private void waitForConvergence(int groupId) throws Exception {
+        log.info("Wait cluster convergence, group={}, timeout={}s", groupId, CONVERGENCE_TIMEOUT_SECONDS);
+        int leaderId = clusterValidator.waitForClusterConsistencyAutoDiscover(groupId,
+                Tick.tick(CONVERGENCE_TIMEOUT_SECONDS));
         log.info("Cluster converged, group={}, leader={}", groupId, leaderId);
-        return leaderId;
     }
 
-    private boolean checkServerGroupReady(int nodeId, int groupId, int timeoutSeconds)
+    private boolean checkServerGroupReady(int nodeId, int groupId)
             throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Tick.tick(timeoutSeconds));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Tick.tick(WAIT_READY_TIMEOUT_SECONDS));
         while (System.nanoTime() - deadline < 0) {
             QueryStatusResp resp = null;
             try {
@@ -641,6 +641,7 @@ public class FaultInjector extends Thread {
         return false;
     }
 
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     private boolean waitForObserverCatchUp(int groupId) throws InterruptedException {
         AdminRaftClient adminClient = clusterValidator.getAdminClient();
         long deadline = System.nanoTime()

@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -85,8 +86,8 @@ public class BenchmarkProcessManager {
         public final File stderrFile;
         long stdoutOffset;
         final StringBuilder pendingLine = new StringBuilder();
-        public volatile long successCount;
-        public volatile long failCount;
+        public final AtomicLong successCount = new AtomicLong();
+        public final AtomicLong failCount = new AtomicLong();
         public volatile long lastSuccessNanos;
 
         public BenchmarkProcessInfo(Process process, BenchmarkConfig config,
@@ -254,8 +255,8 @@ public class BenchmarkProcessManager {
         }
         long success = parseStat(line, "Success: ");
         long fail = parseStat(line, "Fail: ");
-        info.successCount += success;
-        info.failCount += fail;
+        info.successCount.addAndGet(success);
+        info.failCount.addAndGet(fail);
         if (success > 0) {
             info.lastSuccessNanos = System.nanoTime();
         }

@@ -92,21 +92,15 @@ public class ClusterValidator implements AutoCloseable {
         return queryNodeStatus0(groupId, nodeIds, 0).statuses;
     }
 
-    public Map<Integer, QueryStatusResp> waitForHealthy(int groupId, int[] nodeIds,
-                                                        long timeoutSeconds) throws Exception {
-        return waitForCondition("health", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
-                this::healthProblem);
-    }
-
     public int waitForLeader(int groupId, int[] nodeIds, long timeoutSeconds) throws Exception {
         Map<Integer, QueryStatusResp> statuses = waitForCondition("leader election", groupId, nodeIds,
                 timeoutSeconds, deadlineNanos(timeoutSeconds), this::leaderProblem);
         return leaderId(statuses);
     }
 
-    public int waitForLeader(int groupId, int[] nodeIds, int expectedLeaderId,
-                             long timeoutSeconds) throws Exception {
-        Map<Integer, QueryStatusResp> statuses = waitForCondition("leader " + expectedLeaderId, groupId, nodeIds,
+    public void waitForLeader(int groupId, int[] nodeIds, int expectedLeaderId,
+                              long timeoutSeconds) throws Exception {
+        waitForCondition("leader " + expectedLeaderId, groupId, nodeIds,
                 timeoutSeconds, deadlineNanos(timeoutSeconds), poll -> {
                     String problem = leaderProblem(poll);
                     if (problem != null) {
@@ -116,7 +110,6 @@ public class ClusterValidator implements AutoCloseable {
                     return sample.leaderId == expectedLeaderId ? null
                             : "leaderId=" + sample.leaderId + ", expected " + expectedLeaderId;
                 });
-        return leaderId(statuses);
     }
 
     public int waitForNewLeader(int groupId, int[] nodeIds, int oldLeaderId, int oldTerm) throws Exception {
@@ -138,37 +131,36 @@ public class ClusterValidator implements AutoCloseable {
         return leaderId(statuses);
     }
 
-    public Map<Integer, QueryStatusResp> waitForConfig(int groupId, int[] nodeIds,
-                                                       Set<Integer> members, Set<Integer> observers,
-                                                       long timeoutSeconds) throws Exception {
-        return waitForCondition("group config", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
+    public void waitForConfig(int groupId, int[] nodeIds,
+                              Set<Integer> members, Set<Integer> observers,
+                              long timeoutSeconds) throws Exception {
+        waitForCondition("group config", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
                 poll -> configProblem(poll, members, observers, Set.of(), Set.of(), null));
     }
 
-    public Map<Integer, QueryStatusResp> waitForConfig(int groupId, int[] nodeIds,
-                                                       Set<Integer> members, Set<Integer> observers,
-                                                       Set<Integer> preparedMembers, Set<Integer> preparedObservers,
-                                                       long expectedLastConfigChangeIndex,
-                                                       long timeoutSeconds) throws Exception {
-        return waitForCondition("group config", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
+    public void waitForConfig(int groupId, int[] nodeIds,
+                              Set<Integer> members, Set<Integer> observers,
+                              Set<Integer> preparedMembers, Set<Integer> preparedObservers,
+                              long expectedLastConfigChangeIndex,
+                              long timeoutSeconds) throws Exception {
+        waitForCondition("group config", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
                 poll -> configProblem(poll, members, observers, preparedMembers, preparedObservers,
                         expectedLastConfigChangeIndex));
     }
 
-    public Map<Integer, QueryStatusResp> waitForApplied(int groupId, int[] nodeIds,
-                                                        long targetIndex, long timeoutSeconds) throws Exception {
-        return waitForCondition("apply progress", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
+    public void waitForApplied(int groupId, int[] nodeIds,
+                               long targetIndex, long timeoutSeconds) throws Exception {
+        waitForCondition("apply progress", groupId, nodeIds, timeoutSeconds, deadlineNanos(timeoutSeconds),
                 poll -> appliedProblem(poll, targetIndex));
     }
 
-    public int waitForClusterConsistency(int groupId, int[] nodeIds, long timeoutSeconds) throws Exception {
+    public void waitForClusterConsistency(int groupId, int[] nodeIds, long timeoutSeconds) throws Exception {
         log.info("Waiting for cluster consistency (timeout: {} seconds)", timeoutSeconds);
         Map<Integer, QueryStatusResp> statuses = waitForCondition("cluster consistency", groupId, nodeIds,
                 timeoutSeconds, deadlineNanos(timeoutSeconds), this::clusterConsistencyProblem);
         QueryStatusResp sample = statuses.values().iterator().next();
         log.info("Cluster consistency achieved: leaderId={}, term={}, members={}, observers={}",
                 sample.leaderId, sample.term, sample.members, sample.observers);
-        return sample.leaderId;
     }
 
     public int waitForClusterConsistencyAutoDiscover(int groupId, long timeoutSeconds) throws Exception {
@@ -195,26 +187,6 @@ public class ClusterValidator implements AutoCloseable {
         Map<Integer, QueryStatusResp> statuses = waitForCondition("cluster consistency", groupId, nodeIds,
                 timeoutSeconds, deadlineNanos, this::clusterConsistencyProblem);
         return leaderId(statuses);
-    }
-
-    public void assertHealthy(int groupId, int[] nodeIds) {
-        assertCondition("health", groupId, nodeIds, this::healthProblem);
-    }
-
-    public int assertLeader(int groupId, int[] nodeIds) {
-        return leaderId(assertCondition("leader election", groupId, nodeIds, this::leaderProblem));
-    }
-
-    public void assertConfig(int groupId, int[] nodeIds, Set<Integer> members, Set<Integer> observers,
-                             Set<Integer> preparedMembers, Set<Integer> preparedObservers,
-                             long expectedLastConfigChangeIndex) {
-        assertCondition("group config", groupId, nodeIds,
-                poll -> configProblem(poll, members, observers, preparedMembers, preparedObservers,
-                        expectedLastConfigChangeIndex));
-    }
-
-    public void assertApplied(int groupId, int[] nodeIds, long targetIndex) {
-        assertCondition("apply progress", groupId, nodeIds, poll -> appliedProblem(poll, targetIndex));
     }
 
     private Map<Integer, QueryStatusResp> waitForCondition(String description, int groupId, int[] nodeIds,
@@ -259,20 +231,6 @@ public class ClusterValidator implements AutoCloseable {
         }
         throw failure(message, diagnosticPoll(groupId, nodeIds, latestStatuses, lastPoll),
                 firstErrors, lastErrors, true);
-    }
-
-    private Map<Integer, QueryStatusResp> assertCondition(String description, int groupId, int[] nodeIds,
-                                                          Function<PollResult, String> condition) {
-        PollResult poll = queryNodeStatus0(groupId, nodeIds, 0);
-        String terminal = terminalProblem(poll);
-        if (terminal == null) {
-            terminal = condition.apply(poll);
-        }
-        if (terminal != null) {
-            throw failure(description + " failed for group " + groupId + ": " + terminal,
-                    poll, poll.errors, poll.errors, false);
-        }
-        return poll.statuses;
     }
 
     private String terminalProblem(PollResult poll) {
