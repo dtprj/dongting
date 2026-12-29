@@ -46,6 +46,7 @@ public class DtBenchmark {
     private static final int DEFAULT_KEY_COUNT = 10000;
     private static final int DEFAULT_MAX_PENDING = 2000;
     private static final int WARMUP_SECONDS = 3;
+    private static final long ERROR_LOG_INTERVAL_NANOS = 1_000_000_000L;
 
     private String serversFile;
     private int groupId;
@@ -74,6 +75,9 @@ public class DtBenchmark {
     private final LongAdder lastSecondFailCount = new LongAdder();
     private final LongAdder lastSecondTotalNanos = new LongAdder();
     private final AtomicLong lastSecondMaxNanos = new AtomicLong();
+    private final AtomicLong errorLogCount = new AtomicLong();
+    private final AtomicLong lastErrorLogNanos = new AtomicLong();
+    private final AtomicLong reportedErrorCount = new AtomicLong();
 
     private volatile boolean running = true;
     private final CountDownLatch startLatch = new CountDownLatch(1);
@@ -398,7 +402,7 @@ public class DtBenchmark {
         if (isPut) {
             client.put(groupId, key, value, (result, ex) -> {
                 if (ex != null) {
-                    System.err.println("Async put error: " + ex);
+                    logAsyncError("put", ex);
                 }
                 long elapsed = currentTime() - opStartTime;
                 updateStats(ex == null, elapsed);
@@ -406,12 +410,31 @@ public class DtBenchmark {
         } else {
             client.get(groupId, key, (result, ex) -> {
                 if (ex != null) {
-                    System.err.println("Async get error: " + ex);
+                    logAsyncError("get", ex);
                 }
                 long elapsed = currentTime() - opStartTime;
                 updateStats(ex == null, elapsed);
             });
         }
+    }
+
+    /**
+     * Error logging runs in the client callback. Printing every failure can be slower than the
+     * failure rate, which lets the client's callback queue grow without bound.
+     */
+    private void logAsyncError(String operation, Throwable ex) {
+        long count = errorLogCount.incrementAndGet();
+        long now = System.nanoTime();
+        long last = lastErrorLogNanos.get();
+        if (last != 0 && now - last < ERROR_LOG_INTERVAL_NANOS) {
+            return;
+        }
+        if (!lastErrorLogNanos.compareAndSet(last, now)) {
+            return;
+        }
+        long suppressed = count - reportedErrorCount.getAndSet(count) - 1;
+        System.err.println("Async " + operation + " error #" + count + " ("
+                + suppressed + " suppressed since last log): " + ex);
     }
 
     private void updateStats(boolean success, long elapsedNanos) {
