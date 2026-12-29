@@ -33,9 +33,11 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.net.DtChannel;
 import com.github.dtprj.dongting.net.NioConfig;
 import com.github.dtprj.dongting.net.NioNet;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
+import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.server.RaftGroup;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftInput;
@@ -285,6 +287,28 @@ public class DtMQ implements StateMachine {
     @Override
     public FiberFuture<Void> start() {
         mqIdxDir = new File(groupConfig.dataDir, MQ_IDX_DIR);
+        FiberFuture<Void> ready = groupConfig.fiberGroup.newFuture("initMqIdxDir");
+        groupConfig.blockIoExecutor.execute(() -> {
+            try {
+                if (mqIdxDir.isDirectory()) {
+                    // Persist all existing queue directory entries in one operation.
+                    FileUtil.forceDir(mqIdxDir);
+                } else {
+                    FileUtil.ensureDir(mqIdxDir);
+                }
+                ready.fireComplete(null);
+            } catch (Throwable e) {
+                ready.fireCompleteExceptionally(e);
+            }
+        });
+        return ready.convert("startMq", v -> {
+            RaftUtil.checkStop(groupConfig.fiberGroup);
+            startFibers();
+            return null;
+        });
+    }
+
+    private void startFibers() {
         manager = new MqIdxManager(groupConfig, mqIdxDir);
         manager.start();
         new Fiber("mqPullWatch" + groupConfig.groupId, groupConfig.fiberGroup,
@@ -300,7 +324,6 @@ public class DtMQ implements StateMachine {
             return Fiber.sleep(LOG_RETENTION_CHECK_MILLIS, frame);
         }));
         f.setDaemon(true).start();
-        return FiberFuture.completedFuture(groupConfig.fiberGroup, null);
     }
 
     @Override

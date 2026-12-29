@@ -22,7 +22,7 @@ $CONF_DIR = Join-Path $BASE_DIR "conf"
 $LIB_DIR = Join-Path $BASE_DIR "lib"
 $LOG_DIR = Join-Path $BASE_DIR "logs"
 $DATA_DIR = Join-Path $BASE_DIR "data"
-$PidFile = Join-Path $DATA_DIR "dongting.pid"
+$PidFile = Join-Path $LOG_DIR "dongting.pid"
 
 # Check for bundled JRE first, then JAVA_HOME, then system PATH
 $BundledJava = Join-Path $BASE_DIR "jre\bin\java.exe"
@@ -63,10 +63,6 @@ if ($JavaVersion -ge 25) {
     $JavaOpts = @("-Xms4g", "-Xmx4g", "-XX:MaxDirectMemorySize=2g", "-XX:+UseZGC")
 } else {
     $JavaOpts = @("-Xms4g", "-Xmx4g", "-XX:MaxDirectMemorySize=2g", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=15", "-XX:G1HeapRegionSize=2m", "-XX:+ParallelRefProcEnabled", "-XX:InitiatingHeapOccupancyPercent=30")
-}
-
-if (-not (Test-Path $DATA_DIR)) {
-    New-Item -ItemType Directory -Path $DATA_DIR -Force | Out-Null
 }
 
 if (-not (Test-Path $LOG_DIR)) {

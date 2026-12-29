@@ -37,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * @author huangli
@@ -77,6 +78,8 @@ public class StatusFileTest extends BaseFiberTest {
         RaftGroupConfigEx groupConfig = createGroupConfig();
         File dir = TestDir.createTestDir(StatusFileTest.class.getSimpleName());
         File file = new File(dir, "status");
+        doInFiber(new StatusFile(file, groupConfig).init());
+        assertFalse(file.exists());
         Map<String, String> props = new HashMap<>();
         props.put("1", "100");
         props.put("2", "200");

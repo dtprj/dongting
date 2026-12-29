@@ -24,10 +24,10 @@ import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 
 import java.io.File;
-import java.io.RandomAccessFile;
 
 /**
  * A FileQueue that allocates the next file ahead of time in a dedicated fiber,
@@ -172,10 +172,7 @@ abstract class AllocatingFileQueue<F extends QueueFile> extends FileQueue<F> {
             ioExecutor.execute(() -> {
                 long startTime = System.currentTimeMillis();
                 try {
-                    RandomAccessFile raf = new RandomAccessFile(file, "rw");
-                    raf.setLength(getFileSize());
-                    raf.getFD().sync();
-                    raf.close();
+                    FileUtil.preAllocate(file, getFileSize());
                     logFile = createFile(file, fileStartPos, System.currentTimeMillis());
                     // access in io thread, but happens-before use
                     logFile.syncOpen();

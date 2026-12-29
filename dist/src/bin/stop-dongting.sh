@@ -18,7 +18,7 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DATA_DIR="$BASE_DIR/data"
-PID_FILE="$DATA_DIR/dongting.pid"
+PID_FILE="$BASE_DIR/logs/dongting.pid"
 
 # allow advanced users to skip cmdline verification (not recommended)
 # set DONGTING_SKIP_CMDLINE_CHECK=1 to skip verification
@@ -30,7 +30,7 @@ if command -v realpath >/dev/null 2>&1; then
   EXPECT_DATA="$(realpath "$DATA_DIR" 2>/dev/null || echo "$DATA_DIR")"
 else
   EXPECT_BASE="$(cd "$BASE_DIR" 2>/dev/null && pwd)"
-  EXPECT_DATA="$(cd "$DATA_DIR" 2>/dev/null && pwd)"
+  EXPECT_DATA="$(cd "$DATA_DIR" 2>/dev/null && pwd || echo "$DATA_DIR")"
 fi
 
 get_cmdline() {

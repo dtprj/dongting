@@ -20,12 +20,19 @@ import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
+import java.util.Locale;
 
 /**
  * @author huangli
  */
 public class FileUtil {
     private static final DtLog log = DtLogs.getLogger(FileUtil.class);
+    private static final boolean SUPPORT_DIR_FORCE =
+            !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
     public static File ensureDir(String dataDir) {
         File dir = new File(dataDir);
@@ -38,13 +45,55 @@ public class FileUtil {
     }
 
     public static File ensureDir(File dir) {
-        if (!dir.exists()) {
-            if (!dir.mkdirs()) {
-                throw new RaftException("make dir failed: " + dir.getPath());
-            }
-            log.info("make dir: {}", dir.getPath());
+        if (dir.isDirectory()) {
+            return dir;
         }
+        File parent = dir.getAbsoluteFile().getParentFile();
+        if (parent != null) {
+            ensureDir(parent);
+        }
+        if (!dir.mkdir()) {
+            if (dir.isDirectory()) {
+                return dir;
+            }
+            throw new RaftException("make dir failed: " + dir.getPath());
+        }
+        try {
+            if (parent != null) {
+                forceDir(parent);
+            }
+        } catch (IOException e) {
+            // Don't let a retry mistake an unsynced mkdir for a completed one.
+            if (!dir.delete()) {
+                log.warn("failed to remove new directory: {}", dir);
+            }
+            throw new RaftException("force parent dir failed: " + dir.getPath(), e);
+        }
+        log.info("make dir: {}", dir.getPath());
         return dir;
+    }
+
+    public static void preAllocate(File file, long size) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+            raf.setLength(size);
+            raf.getFD().sync();
+        }
+        forceParentDir(file);
+    }
+
+    public static void forceParentDir(File file) throws IOException {
+        File parent = file.getAbsoluteFile().getParentFile();
+        if (parent != null) {
+            forceDir(parent);
+        }
+    }
+
+    public static void forceDir(File dir) throws IOException {
+        if (SUPPORT_DIR_FORCE) {
+            try (FileChannel ch = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) {
+                ch.force(true);
+            }
+        }
     }
 
     public static String baseName(File f) {

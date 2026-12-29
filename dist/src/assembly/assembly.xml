@@ -57,14 +57,6 @@
                 <exclude>**/*</exclude>
             </excludes>
         </fileSet>
-        <!-- create empty data directory -->
-        <fileSet>
-            <directory>${project.basedir}/src/assembly</directory>
-            <outputDirectory>data</outputDirectory>
-            <excludes>
-                <exclude>**/*</exclude>
-            </excludes>
-        </fileSet>
         <!-- copy docs directory -->
         <fileSet>
             <directory>${project.basedir}/../docs</directory>

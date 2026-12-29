@@ -26,6 +26,7 @@ import com.github.dtprj.dongting.fiber.FrameCallResult;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.server.ChecksumException;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -36,11 +37,10 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.OpenOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.CRC32C;
@@ -53,8 +53,6 @@ public class StatusFile {
 
     public static final int MAX_FILE_LEN = 4096;
     private static final int CRC_HEX_LENGTH = 8;
-    private static final boolean SUPPORT_DIR_FORCE =
-            !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
     private final File file;
     private final FiberGroup fiberGroup;
@@ -93,23 +91,24 @@ public class StatusFile {
             }
 
             @Override
-            public FrameCallResult execute(Void input) {
-                long l = file.length();
-                if (l > MAX_FILE_LEN || (file.exists() && l <= CRC_HEX_LENGTH)) {
+            public FrameCallResult execute(Void input) throws IOException {
+                long l;
+                try {
+                    l = Files.size(file.toPath());
+                } catch (NoSuchFileException e) {
+                    // Only publish a new status file by atomic rename in update().
+                    return Fiber.frameReturn();
+                }
+                if (l > MAX_FILE_LEN || l <= CRC_HEX_LENGTH) {
                     throw new RaftException("illegal file size");
                 }
                 fileLen = (int) l;
 
-                boolean needLoad = file.exists() && file.length() != 0;
-                Set<OpenOption> options = Set.of(StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
-                dtFile = new DtFile(file, fiberGroup, options, groupConfig.blockIoExecutor);
-                return dtFile.ensureOpen().await(v -> afterOpen(needLoad));
+                dtFile = new DtFile(file, fiberGroup, Set.of(StandardOpenOption.READ), groupConfig.blockIoExecutor);
+                return dtFile.ensureOpen().await(this::afterOpen);
             }
 
-            private FrameCallResult afterOpen(boolean needLoad) {
-                if (!needLoad) {
-                    return Fiber.frameReturn();
-                }
+            private FrameCallResult afterOpen(Void unused) {
                 AsyncIoTask task = new AsyncIoTask(fiberGroup, dtFile);
                 bufRef = fiberGroup.buffers.borrowLocal(fileLen);
                 ByteBuffer buf = bufRef.getBuffer();
@@ -214,7 +213,7 @@ public class StatusFile {
             fc.force(true);
             Files.move(tempFile.toPath(), file.toPath(),
                     StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            forceDir(file);
+            FileUtil.forceParentDir(file);
             f.fireComplete(null);
         } catch (Throwable e) {
             log.error("update status file", e);
@@ -223,21 +222,4 @@ public class StatusFile {
             DtUtil.close(fc);
         }
     }
-
-    public static void forceDir(File file) throws IOException {
-        if (!SUPPORT_DIR_FORCE) {
-            return;
-        }
-        File dir = file.getParentFile();
-        if (dir == null) {
-            return;
-        }
-        FileChannel ch = FileChannel.open(dir.toPath(), StandardOpenOption.READ);
-        try {
-            ch.force(true);
-        } finally {
-            DtUtil.close(ch);
-        }
-    }
-
 }

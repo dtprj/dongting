@@ -28,12 +28,12 @@ import com.github.dtprj.dongting.net.ReqProcessor;
 import com.github.dtprj.dongting.net.WritePacket;
 import com.github.dtprj.dongting.raft.RaftException;
 import com.github.dtprj.dongting.raft.RaftNode;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.impl.MembersInfo;
 import com.github.dtprj.dongting.raft.impl.NodeManager;
 import com.github.dtprj.dongting.raft.impl.RaftGroupImpl;
 import com.github.dtprj.dongting.raft.server.RaftProcessor;
 import com.github.dtprj.dongting.raft.server.RaftServer;
-import com.github.dtprj.dongting.raft.store.StatusFile;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -185,7 +185,7 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         // atomic move to replace original file
         Files.move(tempFile.toPath(), serversFile.toPath(),
                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        StatusFile.forceDir(serversFile);
+        FileUtil.forceParentDir(serversFile);
     }
 
     private boolean keepProperty(String key, Map<Integer, ?> groupInfoMap) {

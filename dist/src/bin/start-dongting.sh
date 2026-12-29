@@ -23,7 +23,7 @@ CONF_DIR="$BASE_DIR/conf"
 LIB_DIR="$BASE_DIR/lib"
 LOG_DIR="$BASE_DIR/logs"
 DATA_DIR="$BASE_DIR/data"
-PID_FILE="$DATA_DIR/dongting.pid"
+PID_FILE="$LOG_DIR/dongting.pid"
 
 # Check for bundled JRE first, then JAVA_HOME, then system PATH
 BUNDLED_JAVA="$BASE_DIR/jre/bin/java"
@@ -58,11 +58,6 @@ elif [ "$JAVA_VERSION" -ge 17 ]; then
 else
     JAVA_OPTS="-Xms4g -Xmx4g -XX:MaxDirectMemorySize=2g -XX:+UseG1GC -XX:MaxGCPauseMillis=15 -XX:G1HeapRegionSize=2m -XX:+ParallelRefProcEnabled -XX:InitiatingHeapOccupancyPercent=30"
 fi
-
-mkdir -p "$DATA_DIR" || {
-  echo "Failed to create data dir: $DATA_DIR" >&2
-  exit 1
-}
 
 # Check existing PID file
 if [ -f "$PID_FILE" ]; then

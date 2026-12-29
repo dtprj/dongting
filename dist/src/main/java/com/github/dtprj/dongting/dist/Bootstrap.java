@@ -24,6 +24,7 @@ import com.github.dtprj.dongting.net.NioClientConfig;
 import com.github.dtprj.dongting.net.NioServerConfig;
 import com.github.dtprj.dongting.perf.DefaultKvPerf;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.server.DefaultRaftFactory;
 import com.github.dtprj.dongting.raft.server.RaftFactory;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfig;
@@ -251,16 +252,7 @@ public class Bootstrap {
         groupConfig.dataDir += "/" + groupConfig.groupId;
         String dir = groupConfig.dataDir;
         try {
-            File dirFile = new File(dir);
-            if (!dirFile.exists()) {
-                if (!dirFile.mkdirs()) {
-                    return "Error: failed to create directory " + dir;
-                }
-            }
-            if (!dirFile.isDirectory()) {
-                return "Error: " + dir + " is not a directory";
-            }
-
+            File dirFile = FileUtil.ensureDir(dir);
             File checkFile = new File(dirFile, "check");
             if (!checkFile.exists()) {
                 if (!checkFile.createNewFile()) {

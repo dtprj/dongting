@@ -28,6 +28,7 @@ import com.github.dtprj.dongting.fiber.SimpleFrame;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 
@@ -138,10 +139,13 @@ public abstract class FileQueue<F extends QueueFile> {
         }
 
         if (queue.size() > 0) {
+            QueueFile last = queue.get(queue.size() - 1);
+            // Only the tail can be left by an interrupted pre-allocation.
+            last.forceDirOnOpen = true;
             queueStartPosition = queue.get(0).startPos;
-            queueEndPosition = queue.get(queue.size() - 1).endPos;
+            queueEndPosition = last.endPos;
             log.info("load {} files in {}, first={}, last={}", count, dir.getPath(),
-                    queue.get(0).getFile().getName(), queue.get(queue.size() - 1).getFile().getName());
+                    queue.get(0).getFile().getName(), last.getFile().getName());
         }
     }
 
@@ -344,6 +348,12 @@ public abstract class FileQueue<F extends QueueFile> {
                             deleteRecursively(file, true);
                         } else {
                             deleteFile(file);
+                        }
+                        // A retry must still sync the directory if the file is already gone.
+                        if (recursive && keepRootWhenRecursive) {
+                            FileUtil.forceDir(file);
+                        } else {
+                            FileUtil.forceParentDir(file);
                         }
                         deleteFuture.fireComplete(null);
                     } catch (Throwable e) {

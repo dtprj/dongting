@@ -18,8 +18,11 @@ package com.github.dtprj.dongting.raft.store;
 import com.github.dtprj.dongting.fiber.FiberCondition;
 import com.github.dtprj.dongting.fiber.FiberGroup;
 import com.github.dtprj.dongting.log.BugLog;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.OpenOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Set;
@@ -37,6 +40,7 @@ public class QueueFile extends DtFile {
     final long endPos;
 
     boolean deleted;
+    boolean forceDirOnOpen; // fsync parent dir on first open after recovery
 
     long lastAccessTime;
     private final Consumer<QueueFile> accessCallback;
@@ -56,6 +60,15 @@ public class QueueFile extends DtFile {
         this.startPos = startPos;
         this.endPos = endPos;
         this.noRwCond = group.newCondition("noRw-" + file.getName());
+    }
+
+    @Override
+    protected FileChannel doSyncOpen() throws IOException {
+        if (forceDirOnOpen) {
+            FileUtil.forceParentDir(file);
+            forceDirOnOpen = false;
+        }
+        return super.doSyncOpen();
     }
 
     public void close() {

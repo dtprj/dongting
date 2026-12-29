@@ -28,6 +28,7 @@ import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftException;
+import com.github.dtprj.dongting.raft.impl.FileUtil;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.store.AsyncIoTask;
@@ -35,7 +36,6 @@ import com.github.dtprj.dongting.raft.store.RetryFrame;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -361,14 +361,10 @@ class MqIdxFlusher {
 
     private MqIdxFile allocateFile(MqIdxQueue q, File file, long fileStart) throws IOException {
         File parent = file.getParentFile();
-        if (parent != null && !parent.isDirectory()
-                && !parent.mkdirs() && !parent.isDirectory()) {
-            throw new IOException("create queue dir fail: " + parent.getPath());
+        if (parent != null) {
+            FileUtil.ensureDir(parent);
         }
-        try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
-            raf.setLength(q.getFileSize());
-            raf.getFD().sync();
-        }
+        FileUtil.preAllocate(file, q.getFileSize());
         MqIdxFile lf = q.createFile(file, fileStart, System.currentTimeMillis());
         lf.syncOpen();
         return lf;

@@ -54,13 +54,6 @@
             </excludes>
         </fileSet>
         <fileSet>
-            <directory>${project.basedir}/src/assembly</directory>
-            <outputDirectory>data</outputDirectory>
-            <excludes>
-                <exclude>**/*</exclude>
-            </excludes>
-        </fileSet>
-        <fileSet>
             <directory>${project.basedir}/../docs</directory>
             <outputDirectory>docs</outputDirectory>
         </fileSet>

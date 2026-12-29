@@ -120,8 +120,7 @@ class DtMQTest extends BaseFiberTest {
 
             @Override
             public FrameCallResult execute(Void input) {
-                mq.start();
-                return Fiber.call(snapshotManager.init(), this::afterInit);
+                return mq.start().await(v -> Fiber.call(snapshotManager.init(), this::afterInit));
             }
 
             private FrameCallResult afterInit(Snapshot s) {
@@ -171,8 +170,7 @@ class DtMQTest extends BaseFiberTest {
             @Override
             public FrameCallResult execute(Void input) {
                 resetRaftStatusAndBiz();
-                mq.start();
-                return Fiber.call(snapshotManager.init(), this::afterInit);
+                return mq.start().await(v -> Fiber.call(snapshotManager.init(), this::afterInit));
             }
 
             private FrameCallResult afterInit(Snapshot s) {
@@ -235,9 +233,10 @@ class DtMQTest extends BaseFiberTest {
 
             @Override
             public FrameCallResult execute(Void input) {
-                mq.start();
-                snapshotManager.startFiber();
-                return Fiber.resume(null, this::nextPut);
+                return mq.start().await(v -> {
+                    snapshotManager.startFiber();
+                    return Fiber.resume(null, this::nextPut);
+                });
             }
 
             private FrameCallResult nextPut(Void v) {
@@ -337,8 +336,7 @@ class DtMQTest extends BaseFiberTest {
         doInFiber(new BaseFrame() {
             @Override
             public FrameCallResult execute(Void input) {
-                mq.start();
-                return mq.startInstall(true).await(this::afterFirstClean);
+                return mq.start().await(v -> mq.startInstall(true).await(this::afterFirstClean));
             }
 
             private FrameCallResult afterFirstClean(Void v) {

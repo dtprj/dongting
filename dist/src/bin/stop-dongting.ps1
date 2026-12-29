@@ -17,7 +17,7 @@
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BASE_DIR = Split-Path -Parent $ScriptDir
 $DATA_DIR = Join-Path $BASE_DIR "data"
-$PidFile = Join-Path $DATA_DIR "dongting.pid"
+$PidFile = Join-Path $BASE_DIR "logs/dongting.pid"
 
 # allow advanced users to skip cmdline verification (not recommended)
 # set DONGTING_SKIP_CMDLINE_CHECK=1 to skip verification
