@@ -926,10 +926,7 @@ class KvImpl {
     }
 
     public KvResult expire(long index, ByteArray key, long expectRaftIndex) {
-        int ck = checkKey(key, false, false);
-        if (ck != KvCodes.SUCCESS) {
-            return new KvResult(ck);
-        }
+        // The leader uses the stored key, which may exceed maxKeySize for lock owners and waiters.
         KvNodeHolder h = map.get(key);
         if (h == null || h.latest.removed) {
             if (log.isDebugEnabled()) {

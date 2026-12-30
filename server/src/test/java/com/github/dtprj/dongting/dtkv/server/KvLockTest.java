@@ -159,6 +159,7 @@ class KvLockTest {
 
     @Test
     void testUnlockWithWaitingQueue() {
+        kv.maxKeySize = key.length;
         assertEquals(KvCodes.SUCCESS, tryLock(owner1, 1, 5000, 1000));
         assertEquals(KvCodes.LOCK_BY_OTHER, tryLock(owner2, 1, 5000, 1000));
         KvNodeHolder waiter = kv.map.get(subKey(owner2));
@@ -188,6 +189,10 @@ class KvLockTest {
         assertEquals(KvCodes.SUCCESS, renew(owner2, 2));
         assertEquals(renewalIndex, waiter.latest.ttlInfo.raftIndex);
         assertEquals(6000, waiter.latest.ttlInfo.ttlMillis);
+
+        initOpContext(null, DtKV.BIZ_TYPE_EXPIRE, 0);
+        assertEquals(KvCodes.SUCCESS, kv.expire(index++, waiter.key, renewalIndex).getBizCode());
+        assertNull(kv.map.get(key));
     }
 
     @Test
