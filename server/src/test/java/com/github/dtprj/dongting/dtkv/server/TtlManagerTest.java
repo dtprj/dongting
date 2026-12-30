@@ -17,7 +17,6 @@ package com.github.dtprj.dongting.dtkv.server;
 
 import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.Timestamp;
-import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.raft.RaftRole;
 import com.github.dtprj.dongting.util.MockRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,8 +26,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 import static com.github.dtprj.dongting.dtkv.server.KvImplTest.ba;
 import static org.junit.jupiter.api.Assertions.*;
@@ -41,8 +38,6 @@ class TtlManagerTest {
     private TtlManager manager;
     private Timestamp ts;
     private List<TtlInfo> expiredList;
-    private AtomicInteger expireCallbackCount;
-    private RuntimeException expireCallbackEx;
     private long ver;
 
     @BeforeEach
@@ -50,18 +45,7 @@ class TtlManagerTest {
         ver = 1;
         ts = new Timestamp();
         expiredList = new ArrayList<>();
-        expireCallbackCount = new AtomicInteger(0);
-        expireCallbackEx = null;
-
-        Consumer<TtlInfo> expireCallback = ttlInfo -> {
-            expireCallbackCount.incrementAndGet();
-            expiredList.add(ttlInfo);
-            if (expireCallbackEx != null) {
-                throw expireCallbackEx;
-            }
-        };
-
-        manager = new TtlManager(ts, expireCallback);
+        manager = new TtlManager(ts, expiredList::add);
         manager.roleChange(RaftRole.leader);
     }
 
@@ -210,40 +194,28 @@ class TtlManagerTest {
         assertEquals(0, manager.pendingQueue.size());
     }
 
-
     @Test
     void testRetry() {
-        try {
-            ByteArray key = ba("test");
-            KvNodeEx node = createKvNode(key);
-            UUID owner = UUID.randomUUID();
-            KvImpl.OpContext ctx = createOpContext(owner, 3);
-
-            manager.initTtl(ver++, key, node, ctx);
-
-            expireCallbackEx = new MockRuntimeException();
-            ts.wallClockMillis += 2000;
-            ts.nanoTime += 2000 * 1000 * 1000;
-
-            assertEquals(manager.defaultDelayNanos, manager.task.execute());
-            assertEquals(1, expiredList.size());
-
-            manager.retry(expiredList.remove(0), expireCallbackEx);
-
-            ts.nanoTime += manager.retryDelayNanos / 2;
-            ts.wallClockMillis = ts.nanoTime / 1_000_000 / 2;
-            assertEquals(manager.defaultDelayNanos, manager.task.execute());
-            assertEquals(0, expiredList.size());
-
-            ts.nanoTime += manager.retryDelayNanos * 2;
-            ts.wallClockMillis = ts.nanoTime / 1_000_000 * 2;
-            assertEquals(manager.defaultDelayNanos, manager.task.execute());
-            assertEquals(1, expiredList.size());
-        } finally {
-            // the mock ex may trigger BugLog
-            BugLog.reset();
+        UUID owner = UUID.randomUUID();
+        for (int ttl : new int[]{1, 2, 3_600_000}) {
+            ByteArray key = ba("test" + ttl);
+            manager.initTtl(ver++, key, createKvNode(key), createOpContext(owner, ttl));
         }
+        ts.nanoTime += 2_000_000L;
+        long nextExpire = manager.task.execute();
+        assertTrue(nextExpire > manager.retryDelayNanos);
 
+        // The first request is still pending when the second fails.
+        TtlInfo failed = expiredList.get(1);
+        expiredList.clear();
+        manager.retry(failed, new MockRuntimeException());
+        ts.nanoTime += manager.retryDelayNanos / 2;
+        assertEquals(manager.retryDelayNanos / 2, manager.task.execute());
+        assertTrue(expiredList.isEmpty());
+
+        ts.nanoTime += manager.retryDelayNanos / 2;
+        assertEquals(nextExpire - manager.retryDelayNanos, manager.task.execute());
+        assertEquals(List.of(failed), expiredList);
     }
 
     @Test

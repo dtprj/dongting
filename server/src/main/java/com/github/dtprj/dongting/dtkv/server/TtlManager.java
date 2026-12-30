@@ -22,7 +22,9 @@ import com.github.dtprj.dongting.log.DtLog;
 import com.github.dtprj.dongting.log.DtLogs;
 import com.github.dtprj.dongting.raft.RaftRole;
 
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -36,7 +38,9 @@ class TtlManager {
     private final Consumer<TtlInfo> expireCallback;
 
     final TreeSet<TtlInfo> ttlQueue = new TreeSet<>();
-    final TreeSet<TtlInfo> pendingQueue = new TreeSet<>();
+    final HashSet<TtlInfo> pendingQueue = new HashSet<>();
+    // All retries have the same delay, so failure order is retry order.
+    private final LinkedHashSet<TtlInfo> retryQueue = new LinkedHashSet<>();
     final TtlTask task;
     boolean stop;
     private RaftRole role;
@@ -60,22 +64,19 @@ class TtlManager {
 
         @Override
         protected long execute() {
-            boolean yield = false;
-            if (!pendingQueue.isEmpty()) {
-                Iterator<TtlInfo> it = pendingQueue.iterator();
+            long nextRetry = Long.MAX_VALUE;
+            if (!retryQueue.isEmpty()) {
+                Iterator<TtlInfo> it = retryQueue.iterator();
                 int count = 0;
                 while (it.hasNext()) {
                     TtlInfo ttlInfo = it.next();
-                    if (ttlInfo.expireFailed && ts.nanoTime - ttlInfo.lastFailNanos > retryDelayNanos) {
-                        if (count++ >= MAX_RETRY_BATCH) {
-                            yield = true;
-                            break;
-                        }
-                        it.remove();
-                        ttlQueue.add(ttlInfo);
-                    } else {
+                    long delay = ttlInfo.retryNanos - ts.nanoTime;
+                    if (delay > 0 || count++ >= MAX_RETRY_BATCH) {
+                        nextRetry = Math.max(0, delay);
                         break;
                     }
+                    it.remove();
+                    ttlQueue.add(ttlInfo);
                 }
             }
             if (!ttlQueue.isEmpty()) {
@@ -83,29 +84,25 @@ class TtlManager {
                 int count = 0;
                 while (it.hasNext()) {
                     if (count++ >= MAX_EXPIRE_BATCH) {
-                        yield = true;
-                        break;
+                        return 0;
                     }
                     TtlInfo ttlInfo = it.next();
-                    if (ttlInfo.expireNanos - ts.nanoTime > 0) {
-                        return ttlInfo.expireNanos - ts.nanoTime;
+                    long delay = ttlInfo.expireNanos - ts.nanoTime;
+                    if (delay > 0) {
+                        return Math.min(nextRetry, delay);
                     }
                     it.remove();
                     pendingQueue.add(ttlInfo);
                     try {
-                        ttlInfo.expireFailed = false;
-                        ttlInfo.lastFailNanos = 0;
                         expireCallback.accept(ttlInfo);
                     } catch (Throwable e) {
-                        ttlInfo.expireFailed = true;
-                        ttlInfo.lastFailNanos = ts.nanoTime;
+                        retry(ttlInfo, e);
                         BugLog.log(e);
-                        return defaultDelayNanos();
+                        return Math.min(nextRetry, retryDelayNanos);
                     }
                 }
             }
-
-            return yield ? 0 : defaultDelayNanos();
+            return Math.min(nextRetry, defaultDelayNanos());
         }
 
         @Override
@@ -125,12 +122,14 @@ class TtlManager {
     }
 
     public void retry(TtlInfo ttlInfo, Throwable ex) {
-        if (stop) {
+        if (stop || !pendingQueue.remove(ttlInfo)) {
             return;
         }
-        ttlInfo.expireFailed = true;
-        ttlInfo.lastFailNanos = ts.nanoTime;
-        // if already in pending queue, no need to add again
+        ttlInfo.retryNanos = ts.nanoTime + retryDelayNanos;
+        retryQueue.add(ttlInfo);
+        if (retryQueue.size() == 1) {
+            task.signal();
+        }
         log.warn("expire failed: {}", ex.toString());
     }
 
@@ -179,8 +178,8 @@ class TtlManager {
         if (ti == null) {
             return;
         }
-        if (!ttlQueue.remove(ti)) {
-            pendingQueue.remove(ti);
+        if (!ttlQueue.remove(ti) && !pendingQueue.remove(ti)) {
+            retryQueue.remove(ti);
         }
     }
 
@@ -189,6 +188,8 @@ class TtlManager {
             role = newRole;
             ttlQueue.addAll(pendingQueue);
             pendingQueue.clear();
+            ttlQueue.addAll(retryQueue);
+            retryQueue.clear();
             task.signal();
         } catch (Throwable e) {
             BugLog.log(e);
@@ -198,6 +199,7 @@ class TtlManager {
     public void reset() {
         ttlQueue.clear();
         pendingQueue.clear();
+        retryQueue.clear();
     }
 }
 
@@ -212,8 +214,7 @@ final class TtlInfo implements Comparable<TtlInfo> {
     final long expireNanos;
     private final int ttlInfoIndex;
 
-    boolean expireFailed;
-    long lastFailNanos;
+    long retryNanos;
 
     TtlInfo(ByteArray key, long raftIndex, UUID owner, long leaderTtlStartMillis, long ttlMillis,
             long expireNanos, int ttlInfoIndex) {
