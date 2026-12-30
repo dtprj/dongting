@@ -29,9 +29,6 @@ final class KvNodeHolder {
 
     WatchHolder watchHolder;
 
-    long updateIndex;
-    boolean inUpdateQueue;
-
     int childHolderCount;
 
     // Doubly-linked list pointers for O(1) removal from KvMap

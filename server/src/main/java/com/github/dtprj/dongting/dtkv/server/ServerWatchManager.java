@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.codec.ParseUtil;
 import com.github.dtprj.dongting.codec.PbCallback;
 import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtTime;
+import com.github.dtprj.dongting.common.IndexedQueue;
 import com.github.dtprj.dongting.common.Pair;
 import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.dtkv.KvCodes;
@@ -40,6 +41,7 @@ import com.github.dtprj.dongting.net.SimpleWritePacket;
 import com.github.dtprj.dongting.raft.RaftServerEventPush;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -64,7 +66,7 @@ abstract class ServerWatchManager {
     ChannelInfo activeQueueHead;
     ChannelInfo activeQueueTail;
 
-    private final LinkedHashSet<WatchHolder> needDispatch = new LinkedHashSet<>();
+    private final IndexedQueue<WatchHolder> needDispatch = new IndexedQueue<>(32);
 
     private final int groupId;
     int selfNodeId;
@@ -155,45 +157,33 @@ abstract class ServerWatchManager {
         ci.next = null;
     }
 
-    public void afterUpdate(KvNodeHolder h) {
-        WatchHolder wh = h.watchHolder;
-        if (wh == null) {
-            return;
+    public void afterUpdate(WatchHolder wh) {
+        if (!wh.waitingDispatch && !wh.watches.isEmpty()) {
+            wh.waitingDispatch = true;
+            needDispatch.addLast(wh);
         }
-        if (wh.waitingDispatch) {
-            return;
-        }
-        wh.waitingDispatch = true;
-        needDispatch.add(wh);
     }
 
-    public void mountWatchToParent(KvNodeHolder h) {
-        WatchHolder wh = h.watchHolder;
+    public void mountWatchToParent(KvNodeHolder removedNodeHolder, long removeIndex) {
+        WatchHolder wh = removedNodeHolder.watchHolder;
         if (wh != null) {
-            wh.lastRemoveIndex = h.updateIndex;
-            KvNodeHolder parent = h.parent;
-            if (parent.watchHolder == null) {
-                parent.watchHolder = new WatchHolder(parent.key, parent, null);
-            }
-            parent.watchHolder.addChild(h.key, wh);
-            wh.parentWatchHolder = parent.watchHolder;
+            removedNodeHolder.watchHolder = null;
+            wh.lastRemoveIndex = removeIndex;
             wh.nodeHolder = null;
+            wh.parentWatchHolder = ensureWatchHolder(removedNodeHolder.parent);
+            wh.parentWatchHolder.addChild(removedNodeHolder.key, wh);
         }
     }
 
-    public void mountWatchToChild(KvNodeHolder h) {
-        WatchHolder parentWh = h.parent.watchHolder;
-        if (parentWh != null) {
-            HashMap<ByteArray, WatchHolder> children = parentWh.children;
-            if (children != null) {
-                WatchHolder wh = children.remove(h.key);
-                if (wh != null) {
-                    h.watchHolder = wh;
-                    wh.key = h.key;
-                    wh.nodeHolder = h;
-                    wh.parentWatchHolder = null;
-                }
-            }
+    public void mountWatchToChild(KvNodeHolder newNodeHolder) {
+        WatchHolder parentWh = newNodeHolder.parent.watchHolder;
+        WatchHolder wh = parentWh == null ? null : parentWh.removeChild(newNodeHolder.key);
+        if (wh != null) {
+            newNodeHolder.watchHolder = wh;
+            wh.key = newNodeHolder.key;
+            wh.nodeHolder = newNodeHolder;
+            wh.parentWatchHolder = null;
+            removeEmptyWatchHolders(parentWh);
         }
     }
 
@@ -204,8 +194,11 @@ abstract class ServerWatchManager {
         w.removed = true;
         WatchHolder h = w.watchHolder;
         h.watches.remove(w);
+        removeEmptyWatchHolders(h);
+    }
+
+    private void removeEmptyWatchHolders(WatchHolder h) {
         while (h.isNoUse()) {
-            // this key has no watches, remove watch holder from tree
             if (h.nodeHolder != null) {
                 h.nodeHolder.watchHolder = null;
                 break;
@@ -239,26 +232,22 @@ abstract class ServerWatchManager {
         int dispatchBatchSize = config.watchMaxBatchSize;
         try {
             int count = 0;
-            if (!needDispatch.isEmpty()) {
-                Iterator<WatchHolder> it = needDispatch.iterator();
-                while (it.hasNext()) {
-                    WatchHolder wh = it.next();
-                    if (++count > dispatchBatchSize) {
-                        result = false;
-                        break;
+            while (needDispatch.size() > 0) {
+                if (++count > dispatchBatchSize) {
+                    result = false;
+                    break;
+                }
+                WatchHolder wh = needDispatch.pollFirst();
+                wh.waitingDispatch = false;
+                for (ChannelWatch w : wh.watches) {
+                    if (w.removed || w.pending) {
+                        continue;
                     }
-                    for (ChannelWatch w : wh.watches) {
-                        if (w.removed || w.pending) {
-                            continue;
-                        }
-                        ChannelInfo ci = w.channelInfo;
-                        ci.addNeedNotify(w);
-                        if (ci.failCount == 0 && !ci.pending) {
-                            needNotifyChannels.add(ci);
-                        }
+                    ChannelInfo ci = w.channelInfo;
+                    ci.addNeedNotify(w);
+                    if (ci.failCount == 0 && !ci.pending) {
+                        needNotifyChannels.add(ci);
                     }
-                    wh.waitingDispatch = false;
-                    it.remove();
                 }
             }
 
@@ -315,11 +304,7 @@ abstract class ServerWatchManager {
                 removeByChannel(ci.channel);
                 return;
             }
-            if (ci.needNotify == null || ci.needNotify.isEmpty()) {
-                ci.pending = false;
-                return;
-            }
-            Iterator<ChannelWatch> it = ci.needNotify.iterator();
+            Iterator<ChannelWatch> it = ci.needNotify == null ? Collections.emptyIterator() : ci.needNotify.iterator();
             int bytes = 0;
             while (it.hasNext()) {
                 ChannelWatch w = it.next();
@@ -339,6 +324,7 @@ abstract class ServerWatchManager {
             }
             if (list.isEmpty()) {
                 ci.pending = false;
+                ci.failCount = 0;
             } else {
                 ci.pending = true;
                 ci.lastNotifyNanos = ts.nanoTime;
@@ -369,31 +355,21 @@ abstract class ServerWatchManager {
                                         int requestEpoch, boolean fireNext);
 
     private WatchNotify createNotify(ChannelWatch w) {
-        KvNodeHolder node = w.watchHolder.nodeHolder;
-        if (node != null) {
-            long updateIndex = node.latest.updateIndex;
-            if (w.notifiedIndex >= updateIndex) {
-                return null;
-            }
-            byte[] key = node.key.getData();
-            w.notifiedIndexPending = updateIndex;
-            // assert note.latest.removed == false
-            if ((node.latest.flag & KvNode.FLAG_DIR_MASK) != 0) {
-                return new WatchNotify(updateIndex, WatchEvent.STATE_DIRECTORY_EXISTS, key, null);
-            } else {
-                return new WatchNotify(updateIndex, WatchEvent.STATE_VALUE_EXISTS, key, node.latest.data);
-            }
+        WatchHolder wh = w.watchHolder;
+        KvNodeEx node = wh.nodeHolder == null ? null : wh.nodeHolder.latest;
+        long index = node == null ? wh.lastRemoveIndex : node.updateIndex;
+        if (w.notifiedIndex >= index) {
+            // TODO No initial notification for missing keys when the root index is zero.
+            return null;
+        }
+        w.notifiedIndexPending = index;
+        byte[] key = wh.key.getData();
+        if (node == null || node.removed) {
+            return new WatchNotify(index, WatchEvent.STATE_NOT_EXISTS, key, null);
+        } else if ((node.flag & KvNode.FLAG_DIR_MASK) != 0) {
+            return new WatchNotify(index, WatchEvent.STATE_DIRECTORY_EXISTS, key, null);
         } else {
-            long lastRemoveIndex = w.watchHolder.lastRemoveIndex;
-            if (w.notifiedIndex >= lastRemoveIndex) {
-                // TODO the first STATE_NOT_EXISTS notify will not be sent if watch added when kv map is empty (except for root node).
-                // lastRemoveIndex == 0 in this case
-                return null;
-            } else {
-                w.notifiedIndexPending = lastRemoveIndex;
-                return new WatchNotify(lastRemoveIndex, WatchEvent.STATE_NOT_EXISTS,
-                        w.watchHolder.key.getData(), null);
-            }
+            return new WatchNotify(index, WatchEvent.STATE_VALUE_EXISTS, key, node.data);
         }
     }
 
@@ -573,34 +549,25 @@ abstract class ServerWatchManager {
     }
 
     private ChannelWatch createWatch(KvImpl kv, ByteArray key, ChannelInfo ci, long notifiedIndex) {
-        KvNodeHolder nodeHolder = kv.map.get(key);
-        WatchHolder wh = ensureWatchHolder(kv, key, nodeHolder);
+        WatchHolder wh = ensureWatchHolder(kv, key);
         ChannelWatch w = new ChannelWatch(wh, ci, notifiedIndex);
         wh.watches.add(w);
         return w;
     }
 
-    private WatchHolder ensureWatchHolder(KvImpl kv, ByteArray key, KvNodeHolder nodeHolder) {
-        KvNodeHolder parent = null;
-        if (nodeHolder != null) {
-            if (!nodeHolder.latest.removed) {
-                if (nodeHolder.watchHolder == null) {
-                    nodeHolder.watchHolder = new WatchHolder(nodeHolder.key, nodeHolder, null);
-                }
-                // mount to node with same key
-                return nodeHolder.watchHolder;
-            }
-            parent = nodeHolder.parent;
+    private WatchHolder ensureWatchHolder(KvNodeHolder h) {
+        if (h.watchHolder == null) {
+            h.watchHolder = new WatchHolder(h.key, h, null);
         }
-        // mount to parent dir
-        ByteArray parentKey;
-        if (parent == null) {
-            parentKey = KvImpl.parentKey(key);
-            parent = kv.map.get(parentKey);
-        } else {
-            parentKey = parent.key;
+        return h.watchHolder;
+    }
+
+    private WatchHolder ensureWatchHolder(KvImpl kv, ByteArray key) {
+        KvNodeHolder h = kv.map.get(key);
+        if (h != null) {
+            return ensureWatchHolder(h);
         }
-        WatchHolder parentWatchHolder = ensureWatchHolder(kv, parentKey, parent);
+        WatchHolder parentWatchHolder = ensureWatchHolder(kv, KvImpl.parentKey(key));
         WatchHolder watchHolder = parentWatchHolder.getChild(key);
         if (watchHolder == null) {
             watchHolder = new WatchHolder(key, null, parentWatchHolder);
@@ -726,8 +693,6 @@ final class WatchHolder {
                 parentWatchHolder = parentWatchHolder.parentWatchHolder;
             }
             this.lastRemoveIndex = parentWatchHolder.nodeHolder.latest.updateIndex;
-        } else {
-            this.lastRemoveIndex = nodeHolder.latest.removed ? nodeHolder.latest.updateIndex : 0;
         }
     }
 
@@ -751,15 +716,15 @@ final class WatchHolder {
         }
     }
 
-    public void removeChild(ByteArray key) {
+    public WatchHolder removeChild(ByteArray key) {
         if (children == null) {
-            BugLog.log("assert children != null");
-            return;
+            return null;
         }
-        children.remove(key);
+        WatchHolder child = children.remove(key);
         if (children.isEmpty()) {
             children = null;
         }
+        return child;
     }
 }
 

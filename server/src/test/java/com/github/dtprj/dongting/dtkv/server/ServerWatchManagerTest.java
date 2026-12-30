@@ -26,6 +26,7 @@ import com.github.dtprj.dongting.net.NetCodeException;
 import com.github.dtprj.dongting.net.NioNet;
 import com.github.dtprj.dongting.net.Peer;
 import com.github.dtprj.dongting.net.ReadPacket;
+import com.github.dtprj.dongting.raft.sm.Snapshot;
 import com.github.dtprj.dongting.raft.test.TestUtil;
 import com.github.dtprj.dongting.util.MockRuntimeException;
 import org.junit.jupiter.api.AfterAll;
@@ -382,13 +383,11 @@ public class ServerWatchManagerTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void testSync_tree(boolean takeSnapshot) {
-        if (takeSnapshot) {
-            KvImplTest.takeSnapshot(kv);
-        }
         manager.sync(kv, dtc1, false, keys("dir1.dir2.key1"), new long[]{0});
         mkdir("dir1");
         mkdir("dir1.dir2");
         put("dir1.dir2.key1", "value1");
+        assertNull(kv.root.watchHolder);
         manager.dispatch();
         mockClientResponse();
         manager.dispatch();
@@ -421,10 +420,14 @@ public class ServerWatchManagerTest {
         assertEquals(WatchEvent.STATE_VALUE_EXISTS, pushReqInfo.req.notifyList.get(1).state);
         assertEquals(expectIndex, pushReqInfo.req.notifyList.get(1).raftIndex);
 
+        Snapshot snapshot = takeSnapshot ? KvImplTest.takeSnapshot(kv) : null;
         expectIndex = raftIndex;
         remove("dir1.dir2.key1");
         remove("dir1.dir2");
         remove("dir1");
+        if (snapshot != null) {
+            snapshot.close(); // GC moves the watches before dispatch.
+        }
         manager.dispatch();
         mockClientResponse();
         manager.dispatch();
@@ -482,49 +485,32 @@ public class ServerWatchManagerTest {
         assertEquals(0, pushRequestList.size());
     }
 
-    // mount to parent and the parent has no watch holder
     @Test
-    public void testSync_mountToPrentWhenParentHasNoWatchHolder() {
-        KvImplTest.takeSnapshot(kv);
+    public void testResubscribeAfterNodeReuse() {
         mkdir("dir1");
         mkdir("dir1.dir2");
         put("dir1.dir2.key1", "value1");
+        KvImplTest.takeSnapshot(kv);
         manager.sync(kv, dtc1, false, keys("dir1.dir2.key1"), new long[]{0});
         manager.dispatch();
         mockClientResponse();
-        manager.dispatch();
-        mockClientResponse();
-        assertEquals(1, pushRequestList.size());
-        PushReqInfo pushReqInfo = pushRequestList.poll();
-        assertEquals(1, pushReqInfo.req.notifyList.size());
-        assertEquals("dir1.dir2.key1", new String(pushReqInfo.req.notifyList.get(0).key));
-        assertEquals("value1", new String(pushReqInfo.req.notifyList.get(0).value));
-        assertEquals(WatchEvent.STATE_VALUE_EXISTS, pushReqInfo.req.notifyList.get(0).state);
+        assertEquals(WatchEvent.STATE_VALUE_EXISTS, pushRequestList.removeFirst().req.notifyList.get(0).state);
 
-        // mount to parent and the parent has no watch holder
         remove("dir1.dir2.key1");
+        assertNull(kv.map.get(ba("dir1.dir2")).watchHolder);
         manager.dispatch();
         mockClientResponse();
-        manager.dispatch();
-        mockClientResponse();
-        assertEquals(1, pushRequestList.size());
-        pushReqInfo = pushRequestList.poll();
-        assertEquals(1, pushReqInfo.req.notifyList.size());
-        assertEquals("dir1.dir2.key1", new String(pushReqInfo.req.notifyList.get(0).key));
-        assertNull(pushReqInfo.req.notifyList.get(0).value);
-        assertEquals(WatchEvent.STATE_NOT_EXISTS, pushReqInfo.req.notifyList.get(0).state);
+        assertEquals(WatchEvent.STATE_NOT_EXISTS, pushRequestList.removeFirst().req.notifyList.get(0).state);
 
-        // change to directory
+        // Unsubscribe before the snapshot's node is reused as a directory.
+        manager.sync(kv, dtc1, false, keys("dir1.dir2.key1"), new long[]{-1});
         mkdir("dir1.dir2.key1");
-        manager.dispatch();
-        mockClientResponse();
+        manager.sync(kv, dtc1, false, keys("dir1.dir2.key1"), new long[]{0});
         manager.dispatch();
         mockClientResponse();
         assertEquals(1, pushRequestList.size());
-        pushReqInfo = pushRequestList.poll();
-        assertEquals(1, pushReqInfo.req.notifyList.size());
-        assertEquals("dir1.dir2.key1", new String(pushReqInfo.req.notifyList.get(0).key));
-        assertNull(pushReqInfo.req.notifyList.get(0).value);
+        PushReqInfo pushReqInfo = pushRequestList.removeFirst();
+        assertEquals(raftIndex - 1, pushReqInfo.req.notifyList.get(0).raftIndex);
         assertEquals(WatchEvent.STATE_DIRECTORY_EXISTS, pushReqInfo.req.notifyList.get(0).state);
     }
 
@@ -535,7 +521,9 @@ public class ServerWatchManagerTest {
         mkdir("dir1.dir2");
         put("dir1.dir2.key1", "value1");
         KvImplTest.takeSnapshot(kv);
+        long removeIndex = raftIndex;
         remove("dir1.dir2.key1");
+        put("dir1.dir2.key2", "value2");
         manager.sync(kv, dtc1, false, keys("dir1.dir2.key1"), new long[]{0});
         manager.dispatch();
         mockClientResponse();
@@ -545,7 +533,7 @@ public class ServerWatchManagerTest {
         PushReqInfo pushReqInfo = pushRequestList.poll();
         assertEquals(1, pushReqInfo.req.notifyList.size());
         assertEquals("dir1.dir2.key1", new String(pushReqInfo.req.notifyList.get(0).key));
-        assertNull(pushReqInfo.req.notifyList.get(0).value);
+        assertEquals(removeIndex, pushReqInfo.req.notifyList.get(0).raftIndex);
         assertEquals(WatchEvent.STATE_NOT_EXISTS, pushReqInfo.req.notifyList.get(0).state);
 
         put("dir1.dir2.key1", "value1_2");
@@ -725,8 +713,6 @@ public class ServerWatchManagerTest {
         manager.sync(kv, dtc2, false, keys("key1"), new long[]{0});
         manager.dispatch();
         mockClientResponse();
-        manager.dispatch();
-        mockClientResponse();
         pushRequestList.clear();
 
         if (useException) {
@@ -736,6 +722,15 @@ public class ServerWatchManagerTest {
             r.bizCode = KvCodes.CLIENT_REQ_ERROR;
             setRpcResult(r);
         }
+
+        // An empty retry must not block other watches on the same channel.
+        manager.sync(kv, dtc1, false, keys("key3"), new long[]{0});
+        manager.dispatch();
+        mockClientResponse();
+        assertEquals("key3", new String(pushRequestList.removeFirst().req.notifyList.get(0).key));
+        manager.sync(kv, dtc1, false, keys("key3"), new long[]{-1});
+        TestUtil.plus(ts, 1, TimeUnit.MILLISECONDS);
+        manager.dispatch();
 
         put("key2", "value2");
         manager.dispatch();

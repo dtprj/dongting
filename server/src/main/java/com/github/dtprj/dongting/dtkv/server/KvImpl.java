@@ -17,7 +17,6 @@ package com.github.dtprj.dongting.dtkv.server;
 
 import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtUtil;
-import com.github.dtprj.dongting.common.IndexedQueue;
 import com.github.dtprj.dongting.common.Pair;
 import com.github.dtprj.dongting.common.Timestamp;
 import com.github.dtprj.dongting.dtkv.KvClient;
@@ -74,8 +73,6 @@ class KvImpl {
     private long minOpenSnapshotIndex = 0;
 
     private final ServerWatchManager watchManager;
-    private final IndexedQueue<KvNodeHolder> updateQueue = new IndexedQueue<>(32);
-
     private final TtlManager ttlManager;
 
     public KvImpl(ServerWatchManager watchManager, TtlManager ttlManager, Timestamp ts, int groupId,
@@ -185,31 +182,9 @@ class KvImpl {
         }
     }
 
-    private void addToUpdateQueue(long updateIndex, KvNodeHolder h) {
-        h.updateIndex = updateIndex;
-        if (h.watchHolder == null || h.watchHolder.watches.isEmpty()) {
-            return;
-        }
-        if (h.inUpdateQueue) {
-            return;
-        }
-        h.inUpdateQueue = true;
-        updateQueue.addLast(h);
-    }
-
-    private void afterUpdate() {
-        if (watchManager == null) {
-            return;
-        }
-        try {
-            IndexedQueue<KvNodeHolder> q = updateQueue;
-            for (int s = q.size(), i = 0; i < s; i++) {
-                KvNodeHolder h = q.pollFirst();
-                h.inUpdateQueue = false;
-                watchManager.afterUpdate(h);
-            }
-        } catch (Exception e) {
-            BugLog.log(e);
+    private void addToUpdateQueue(KvNodeHolder h) {
+        if (h.watchHolder != null) {
+            watchManager.afterUpdate(h.watchHolder);
         }
     }
 
@@ -379,7 +354,7 @@ class KvImpl {
         return checkAndPut(index, key, data, true);
     }
 
-    private KvResult checkAndPut(long index, ByteArray key, byte[] data, boolean lockAndFireUpdate) {
+    private KvResult checkAndPut(long index, ByteArray key, byte[] data, boolean acquireLock) {
         int ck = checkKey(key, false, false);
         if (ck != KvCodes.SUCCESS) {
             return new KvResult(ck);
@@ -401,17 +376,14 @@ class KvImpl {
         if (r != null) {
             return r;
         }
-        if (lockAndFireUpdate && readWriteLock != null) {
+        if (acquireLock && readWriteLock != null) {
             this.readWriteLock.writeLock().lock();
         }
         try {
             return doPutInLock(index, key, data, h, parent, lastIndexOfSep);
         } finally {
-            if (lockAndFireUpdate) {
-                if (readWriteLock != null) {
-                    this.readWriteLock.writeLock().unlock();
-                }
-                afterUpdate();
+            if (acquireLock && readWriteLock != null) {
+                this.readWriteLock.writeLock().unlock();
             }
         }
     }
@@ -435,6 +407,9 @@ class KvImpl {
                 current = new KvNodeHolder(key, key.sub(lastIndexOfSep + 1), newKvNode, parent);
                 map.put(key, current);
                 parent.childHolderCount++;
+                if (watchManager != null) {
+                    watchManager.mountWatchToChild(current);
+                }
             } else {
                 updateHolderAndGc(current, newKvNode, current.latest);
             }
@@ -449,10 +424,7 @@ class KvImpl {
                 }
             }
             ttlManager.initTtl(index, current.key, newKvNode, opContext);
-            if (watchManager != null) {
-                watchManager.mountWatchToChild(current);
-            }
-            addToUpdateQueue(index, current);
+            addToUpdateQueue(current);
             updateParent(index, opContext.leaderCreateTimeMillis, parent);
             lastPutNodeHolder = current;
             return r;
@@ -494,7 +466,7 @@ class KvImpl {
                         }
                         ttlManager.updateTtl(index, current.key, newKvNode, opContext);
                     }
-                    addToUpdateQueue(index, current);
+                    addToUpdateQueue(current);
                     updateParent(index, opContext.leaderCreateTimeMillis, parent);
                     lastPutNodeHolder = current;
                     return r;
@@ -534,14 +506,13 @@ class KvImpl {
             if (readWriteLock != null) {
                 readWriteLock.writeLock().unlock();
             }
-            afterUpdate();
         }
         return new Pair<>(KvCodes.SUCCESS, list);
     }
 
     private void updateParent(long index, long timestamp, KvNodeHolder parent) {
         while (parent != null) {
-            addToUpdateQueue(index, parent);
+            addToUpdateQueue(parent);
             KvNodeEx oldDirNode = parent.latest;
             parent.latest = new KvNodeEx(oldDirNode, index, timestamp, oldDirNode.data);
             if (maxOpenSnapshotIndex > 0) {
@@ -576,7 +547,7 @@ class KvImpl {
                     if (p == null) {
                         if (next == null) {
                             // only a removed node exists
-                            tryRemoveFromMap(h);
+                            tryRemoveFromMap(h, n.updateIndex);
                         } else {
                             // n is removed, so it is useless even any snapshot can see it
                             next.previous = null;
@@ -592,23 +563,28 @@ class KvImpl {
             }
         } else {
             if (n.removed) {
-                tryRemoveFromMap(h);
+                tryRemoveFromMap(h, n.updateIndex);
             } else {
                 n.previous = null;
             }
         }
     }
 
-    private void tryRemoveFromMap(KvNodeHolder h) {
+    private boolean tryRemoveFromMap(KvNodeHolder h, long removeIndex) {
         // the gc task may visit a node removed from map between gc batches
-        if (h.childHolderCount == 0 && map.remove(h.key, h)) {
-            int c = --h.parent.childHolderCount;
-            if (c < 0) {
-                BugLog.logAndThrow("childHolderCount < 0");
-            } else if (c == 0) {
-                gc(h.parent);
-            }
+        if (h.childHolderCount != 0 || !map.remove(h.key, h)) {
+            return false;
         }
+        if (watchManager != null) {
+            watchManager.mountWatchToParent(h, removeIndex);
+        }
+        int c = --h.parent.childHolderCount;
+        if (c < 0) {
+            BugLog.logAndThrow("childHolderCount < 0");
+        } else if (c == 0 && h.parent.latest.removed) {
+            gc(h.parent);
+        }
+        return true;
     }
 
     void installSnapshotPut(EncodeStatus encodeStatus) {
@@ -678,7 +654,7 @@ class KvImpl {
         return checkAndRemove(index, key, true);
     }
 
-    private KvResult checkAndRemove(long index, ByteArray key, boolean lockAndFireUpdate) {
+    private KvResult checkAndRemove(long index, ByteArray key, boolean acquireLock) {
         int ck = checkKey(key, false, false);
         if (ck != KvCodes.SUCCESS) {
             return new KvResult(ck);
@@ -692,17 +668,14 @@ class KvImpl {
         if (n.childCount() > 0) {
             return new KvResult(KvCodes.HAS_CHILDREN);
         }
-        if (lockAndFireUpdate && readWriteLock != null) {
+        if (acquireLock && readWriteLock != null) {
             this.readWriteLock.writeLock().lock();
         }
         try {
             return doRemoveInLock(index, h);
         } finally {
-            if (lockAndFireUpdate) {
-                if (readWriteLock != null) {
-                    this.readWriteLock.writeLock().unlock();
-                }
-                afterUpdate();
+            if (acquireLock && readWriteLock != null) {
+                this.readWriteLock.writeLock().unlock();
             }
         }
     }
@@ -715,7 +688,7 @@ class KvImpl {
             BugLog.logAndThrow("parent removed");
         }
         long logTime = opContext.leaderCreateTimeMillis;
-        addToUpdateQueue(index, h);
+        addToUpdateQueue(h);
 
         // The children list only used in list and remove check, and always read the latest data.
         // So we can remove it from children list safely even if there is a snapshot being reading.
@@ -729,20 +702,8 @@ class KvImpl {
             h.latest = newKvNode;
             newKvNode.previous = n;
             gc(h);
-        } else {
-            if (h.childHolderCount == 0) {
-                map.remove(h.key);
-                if (--h.parent.childHolderCount < 0) {
-                    BugLog.logAndThrow("childHolderCount < 0");
-                }
-            } else {
-                h.latest = new KvNodeEx(index, logTime, index, logTime);
-                // no previous
-            }
-        }
-
-        if (watchManager != null) {
-            watchManager.mountWatchToParent(h);
+        } else if (!tryRemoveFromMap(h, index)) {
+            h.latest = new KvNodeEx(index, logTime, index, logTime);
         }
 
         updateParent(index, logTime, h.parent);
@@ -767,7 +728,6 @@ class KvImpl {
             if (readWriteLock != null) {
                 readWriteLock.writeLock().unlock();
             }
-            afterUpdate();
         }
         return new Pair<>(KvCodes.SUCCESS, list);
     }
@@ -838,7 +798,6 @@ class KvImpl {
             if (readWriteLock != null) {
                 readWriteLock.writeLock().unlock();
             }
-            afterUpdate();
         }
     }
 
@@ -950,7 +909,6 @@ class KvImpl {
             if (readWriteLock != null) {
                 readWriteLock.writeLock().unlock();
             }
-            afterUpdate();
         }
     }
 
@@ -1101,7 +1059,6 @@ class KvImpl {
             if (readWriteLock != null) {
                 readWriteLock.writeLock().unlock();
             }
-            afterUpdate();
         }
     }
 
@@ -1151,7 +1108,6 @@ class KvImpl {
             if (readWriteLock != null) {
                 readWriteLock.writeLock().unlock();
             }
-            afterUpdate();
         }
     }
 }
