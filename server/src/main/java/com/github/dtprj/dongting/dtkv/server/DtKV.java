@@ -160,6 +160,10 @@ public class DtKV implements StateMachine {
             throw new IllegalArgumentException("maxBodySize too small: " + nioConfig.maxBodySize
                     + ", group=" + config.groupId);
         }
+        long maxWatchBytes = nioConfig.maxBodySize - NioNet.SIZE_DELTA;
+        if (kvConfig.watchMaxReqBytes <= 0 || kvConfig.watchMaxReqBytes > maxWatchBytes) {
+            throw new IllegalArgumentException("invalid watchMaxReqBytes: " + kvConfig.watchMaxReqBytes);
+        }
     }
 
     @Override
