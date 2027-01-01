@@ -220,7 +220,9 @@ public class DtKV implements StateMachine {
         KvReq req = (KvReq) input.bizBody;
         KvImpl kv = kvStatus.kvImpl;
         int bizType = input.reqData.bizType;
-        kv.opContext.init(bizType, req.ownerUuid, req.ttlMillis, leaderCreateTimeMillis, localCreateNanos);
+        boolean useTtl = bizType == BIZ_TYPE_PUT_TEMP_NODE || bizType == BIZ_MK_TEMP_DIR
+                || bizType == BIZ_TYPE_UPDATE_TTL || bizType == BIZ_TYPE_TRY_LOCK;
+        kv.opContext.init(bizType, req.ownerUuid, useTtl ? req.ttlMillis : 0, leaderCreateTimeMillis, localCreateNanos);
         ByteArray key = req.key == null ? null : new ByteArray(req.key);
         switch (bizType) {
             case BIZ_TYPE_PUT:
