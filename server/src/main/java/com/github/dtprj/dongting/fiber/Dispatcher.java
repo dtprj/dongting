@@ -277,6 +277,7 @@ public class Dispatcher extends AbstractLifeCircle {
             }
         } finally {
             thread.currentGroup = null;
+            fatalError = null;
         }
     }
 
@@ -287,6 +288,7 @@ public class Dispatcher extends AbstractLifeCircle {
             while (currentFrame != null) {
                 execFrame(fiber, currentFrame);
                 if (fatalError != null) {
+                    // fatal usage error: stop the fiber without unwinding, outer doFinally will not run
                     break;
                 }
                 if (!fiber.ready) {
@@ -376,6 +378,7 @@ public class Dispatcher extends AbstractLifeCircle {
             if (!currentFrame.finallyCalled) {
                 BugLog.log("usage fatal error: throw ex after fiber suspend", ex);
                 fatalError = ex;
+                currentFrame.fiber.group.requestShutdown(true);
                 return;
             }
         }
@@ -545,6 +548,10 @@ public class Dispatcher extends AbstractLifeCircle {
     private static void throwFatalError(FiberGroup g, String msg) {
         FiberException fe = new FiberException(msg);
         g.dispatcher.fatalError = fe;
+        // execFiber logs fatalError when there is a current fiber
+        if (g.currentFiber == null) {
+            log.error("fiber usage error, group={}", g.name, fe);
+        }
         g.requestShutdown(true);
         throw fe;
     }
