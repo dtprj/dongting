@@ -327,32 +327,40 @@ public class KvClient extends AbstractLifeCircle {
     }
 
     /**
-     * synchronously list operation from the kv store.
+     * Synchronously list up to {@code limit} children of a directory.
      *
      * @param groupId the raft group id
      * @param key     use '.' as path separator, null or empty indicates the root node
-     * @return the KvNode list contains value and meta information, return empty list if no child
+     * @param limit   maximum number of entries, from 1 to {@value KvClientConfig#MAX_LIST_SIZE}
+     * @return the first entries in the directory, or an empty list if it has no children
      * @throws KvException  if the key is not a directory, throws KvException with code PARENT_NOT_DIR.
      * @throws NetException any other exception such as network error, timeout, interrupted, etc.
      */
-    public List<KvResult> list(int groupId, byte[] key) throws KvException, NetException {
-        checkKey(key, true);
-        KvReq r = new KvReq(groupId, key, null);
+    public List<KvResult> list(int groupId, byte[] key, int limit) throws KvException, NetException {
+        KvReq r = createListReq(groupId, key, limit);
         return mapToKvResultList(sendSync(groupId, Commands.DTKV_LIST, r));
     }
 
     /**
-     * asynchronously list operation from the kv store.
-     * if the key is not a directory, the callback will complete with a KvException with code PARENT_NOT_DIR.
+     * Asynchronously list up to {@code limit} children of a directory.
+     * If the key is not a directory, the callback will complete with a KvException with code PARENT_NOT_DIR.
      *
      * @param groupId  the raft group id
      * @param key      use '.' as path separator, null or empty indicates the root node
+     * @param limit    maximum number of entries, from 1 to {@value KvClientConfig#MAX_LIST_SIZE}
      * @param callback receives the directory entries
      */
-    public void list(int groupId, byte[] key, FutureCallback<List<KvResult>> callback) {
-        checkKey(key, true);
-        KvReq r = new KvReq(groupId, key, null);
+    public void list(int groupId, byte[] key, int limit, FutureCallback<List<KvResult>> callback) {
+        KvReq r = createListReq(groupId, key, limit);
         sendAsync(groupId, Commands.DTKV_LIST, r, callback, KvClient::mapToKvResultList);
+    }
+
+    private KvReq createListReq(int groupId, byte[] key, int limit) {
+        checkKey(key, true);
+        if (limit <= 0 || limit > KvClientConfig.MAX_LIST_SIZE) {
+            throw new IllegalArgumentException("limit must be between 1 and " + KvClientConfig.MAX_LIST_SIZE);
+        }
+        return new KvReq(groupId, key, null, limit);
     }
 
     private static List<KvResult> mapToKvResultList(ReadPacket<KvResp> p) {

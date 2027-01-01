@@ -53,7 +53,7 @@ public class KvReq extends RaftRpcData implements Encodable {
     public List<byte[]> values;
     public byte[] expectValue;
     public UUID ownerUuid;
-    // BIZ_TYPE_EXPIRE use it as expectRaftIndex, DTKV_LOCK_PUSH use it as serverSideWaitNanos
+    // BIZ_TYPE_EXPIRE: expectRaftIndex; DTKV_LOCK_PUSH: serverSideWaitNanos; DTKV_LIST: limit
     public long ttlMillis;
 
     private int encodeSize;

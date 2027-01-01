@@ -73,7 +73,7 @@ public class SimpleDemo {
 
             // 4. list
             System.out.println("\n=== list demo ===");
-            kvClient.list(GROUP_ID, dirKey.getBytes()).forEach(result -> {
+            kvClient.list(GROUP_ID, dirKey.getBytes(), 10).forEach(result -> {
                 KvNode node = result.getNode();
                 String name = result.getKeyInDir().toString();
                 System.out.println("  " + name + " = " + new String(node.data));

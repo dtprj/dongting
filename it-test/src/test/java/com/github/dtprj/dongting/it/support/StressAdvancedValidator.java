@@ -18,6 +18,7 @@ package com.github.dtprj.dongting.it.support;
 import com.github.dtprj.dongting.codec.DecoderCallbackCreator;
 import com.github.dtprj.dongting.dtkv.DistributedLock;
 import com.github.dtprj.dongting.dtkv.KvClient;
+import com.github.dtprj.dongting.dtkv.KvClientConfig;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvException;
 import com.github.dtprj.dongting.dtkv.KvNode;
@@ -110,7 +111,7 @@ public class StressAdvancedValidator implements Runnable {
     private void clearDirRecursive(byte[] dirKey) {
         List<KvResult> children;
         try {
-            children = client.list(groupId, dirKey);
+            children = client.list(groupId, dirKey, KvClientConfig.MAX_LIST_SIZE);
         } catch (KvException e) {
             if (e.getCode() == KvCodes.NOT_FOUND || e.getCode() == KvCodes.PARENT_NOT_DIR) {
                 return;
@@ -239,7 +240,7 @@ public class StressAdvancedValidator implements Runnable {
                 assertTrue(n.isDir());
                 assertEquals(0, (n.flag & KvNode.FLAG_LOCK_MASK));
 
-                remoteList = client.list(groupId, dir.fullKey);
+                remoteList = client.list(groupId, dir.fullKey, KvClientConfig.MAX_LIST_SIZE);
 
                 subFullKeys = dir.children.stream().map(node -> node.fullKey).collect(toList());
                 batchGetResults = client.batchGet(groupId, subFullKeys);

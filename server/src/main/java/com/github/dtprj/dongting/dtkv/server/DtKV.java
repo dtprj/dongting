@@ -295,12 +295,12 @@ public class DtKV implements StateMachine {
      *
      * @see com.github.dtprj.dongting.raft.server.RaftGroup#leaseRestMillis(Timestamp, com.github.dtprj.dongting.raft.impl.RaftShareStatus)
      */
-    public Pair<Integer, List<KvResult>> list(ByteArray key) {
+    public Pair<Integer, List<KvResult>> list(ByteArray key, long limit) {
         KvStatus kvStatus = this.kvStatus;
         if (kvStatus.installSnapshot) {
             return new Pair<>(KvCodes.INSTALL_SNAPSHOT, null);
         }
-        return kvStatus.kvImpl.list(key);
+        return kvStatus.kvImpl.list(key, limit);
     }
 
     @Override

@@ -278,7 +278,10 @@ class KvImpl {
      * For simplification, this method reads the latest snapshot, rather than the one specified by
      * the raftIndex parameter, and this does not violate linearizability.
      */
-    public Pair<Integer, List<KvResult>> list(ByteArray key) {
+    public Pair<Integer, List<KvResult>> list(ByteArray key, long limit) {
+        if (limit <= 0 || limit > KvClientConfig.MAX_LIST_SIZE) {
+            return new Pair<>(KvCodes.CLIENT_REQ_ERROR, null);
+        }
         int ck = checkKey(key, true, false);
         if (ck != KvCodes.SUCCESS) {
             return new Pair<>(ck, null);
@@ -303,8 +306,7 @@ class KvImpl {
             if ((kvNode.flag & KvNode.FLAG_DIR_MASK) == 0) {
                 return new Pair<>(KvCodes.PARENT_NOT_DIR, null);
             }
-            ArrayList<KvResult> list = kvNode.list();
-            return new Pair<>(KvCodes.SUCCESS, list);
+            return new Pair<>(KvCodes.SUCCESS, kvNode.list((int) limit));
         } finally {
             if (readWriteLock != null) {
                 readWriteLock.readLock().unlock();

@@ -179,10 +179,10 @@ class DistributedLockImplTest extends ServerClientLockTest {
             // Wait for both contenders to queue on the server before releasing the lock.
             Future<Boolean> f1 = client1.getRaftClient().getNioClient().getBizExecutor()
                     .submit(() -> lock1.tryLock(60000, tick(1000)));
-            WaitUtil.waitUtil(2, () -> client2.list(groupId, key).size(), tick(500));
+            WaitUtil.waitUtil(2, () -> client2.list(groupId, key, 10).size(), tick(500));
             CallbackFuture<Boolean> f3 = new CallbackFuture<>();
             lock3.tryLock(60000, tick(1000), f3);
-            WaitUtil.waitUtil(3, () -> client2.list(groupId, key).size(), tick(500));
+            WaitUtil.waitUtil(3, () -> client2.list(groupId, key, 10).size(), tick(500));
 
             lock2.unlock();
             assertTrue(f1.get(tick(500), TimeUnit.MILLISECONDS));
@@ -267,7 +267,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
         byte[] key = "test-lock-11".getBytes();
         DistributedLock lock1 = client1.createLock(groupId, key);
         assertTrue(lock1.tryLock(60000, 0));
-        long version = KvImpl.readLockVersion(client1.list(groupId, key).get(0).getNode().data);
+        long version = KvImpl.readLockVersion(client1.list(groupId, key, 1).get(0).getNode().data);
         client1.dropNextRpc = true; // Leave the previous lease on the server.
         lock1.unlock(null);
         assertFalse(lock1.isHeldByCurrentClient());
@@ -278,7 +278,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
         try {
             assertNotSame(lock1, lock2, "should return a new instance");
             assertTrue(lock2.tryLock(60000, 0), "new lock instance should work");
-            assertTrue(KvImpl.readLockVersion(client1.list(groupId, key).get(0).getNode().data) > version);
+            assertTrue(KvImpl.readLockVersion(client1.list(groupId, key, 1).get(0).getNode().data) > version);
             client1.droppedRpc.run();
             lock2.renew();
         } finally {
@@ -336,7 +336,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
                 calls.incrementAndGet();
                 future.call(result, ex);
             });
-            WaitUtil.waitUtil(2, () -> client2.list(groupId, key).size(), tick(500));
+            WaitUtil.waitUtil(2, () -> client2.list(groupId, key, 10).size(), tick(500));
             lock2.unlock();
             Runnable push = client1.delayedPush.get(tick(500), TimeUnit.MILLISECONDS);
             assertFalse(future.get(tick(500), TimeUnit.MILLISECONDS));
@@ -413,7 +413,7 @@ class DistributedLockImplTest extends ServerClientLockTest {
             int releases = heldByOther && waitMillis == 0 ? 0 : 1;
             WaitUtil.waitUtil(releases, () -> client1.unlockCount, tick(500));
             if (heldByOther) {
-                WaitUtil.waitUtil(1, () -> client2.list(groupId, key).size(), tick(500));
+                WaitUtil.waitUtil(1, () -> client2.list(groupId, key, 10).size(), tick(500));
                 assertTrue(lock2.isHeldByCurrentClient());
             } else {
                 WaitUtil.waitUtil(() -> client2.get(groupId, key) == null, tick(500));

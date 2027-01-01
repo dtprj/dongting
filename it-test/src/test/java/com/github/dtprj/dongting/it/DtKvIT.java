@@ -158,14 +158,14 @@ public class DtKvIT {
 
         client1.mkdir(GROUP_ID, bytes("directory"));
         client1.mkdir(GROUP_ID, key("directory", "sub"));
-        List<KvResult> rootList = client1.list(GROUP_ID, bytes("directory"));
+        List<KvResult> rootList = client1.list(GROUP_ID, bytes("directory"), 10);
         assertTrue(rootList.stream().anyMatch(r -> Arrays.equals(r.getKeyInDir().getData(), bytes("sub"))),
                 "Directory should contain sub");
         byte[] dirKey1 = key("directory", "sub.key1");
         byte[] dirKey2 = key("directory", "sub.key2");
         client1.put(GROUP_ID, dirKey1, bytes("value1"));
         client1.put(GROUP_ID, dirKey2, bytes("value2"));
-        List<KvResult> subList = client1.list(GROUP_ID, key("directory", "sub"));
+        List<KvResult> subList = client1.list(GROUP_ID, key("directory", "sub"), 10);
         assertEquals(2, subList.size());
         assertTrue(subList.stream().anyMatch(r -> Arrays.equals(r.getKeyInDir().getData(), bytes("key1"))));
         assertTrue(subList.stream().anyMatch(r -> Arrays.equals(r.getKeyInDir().getData(), bytes("key2"))));

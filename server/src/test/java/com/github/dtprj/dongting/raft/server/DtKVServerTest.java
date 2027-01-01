@@ -137,7 +137,7 @@ public class DtKVServerTest extends ServerTestBase {
         KvNode result = client.get(groupId, "dir1.k1".getBytes());
         assertEquals("v1", new String(result.data));
 
-        List<KvResult> listResult = client.list(groupId, "".getBytes());
+        List<KvResult> listResult = client.list(groupId, "".getBytes(), 10);
         assertEquals(groupId, listResult.size());
         assertEquals(KvCodes.SUCCESS, listResult.get(0).getBizCode());
         assertEquals("dir1", listResult.get(0).getKeyInDir().toString());
@@ -259,7 +259,7 @@ public class DtKVServerTest extends ServerTestBase {
 
     private void checkType(KvClient client, String parentKey, String sub1Key, String sub2Key,
                            String sub3Key, String sub4Key, String sub5Key) {
-        List<KvResult> list = client.list(groupId, parentKey.getBytes());
+        List<KvResult> list = client.list(groupId, parentKey.getBytes(), 10);
         assertEquals(5, list.size());
         List<KvNode> getList = client.batchGet(groupId, Arrays.asList(sub1Key.getBytes(),
                 sub2Key.getBytes(), sub3Key.getBytes(), sub4Key.getBytes(), sub5Key.getBytes()));

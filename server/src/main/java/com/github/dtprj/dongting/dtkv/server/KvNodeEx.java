@@ -79,11 +79,13 @@ final class KvNodeEx extends KvNode {
         this.childCount = old.childCount;
     }
 
-    ArrayList<KvResult> list() {
-        ArrayList<KvResult> list = new ArrayList<>(childCount);
-        KvNodeHolder sentinel = children;
-        for (KvNodeHolder child = sentinel.childNext; child != sentinel; child = child.childNext) {
+    ArrayList<KvResult> list(int limit) {
+        int size = Math.min(childCount, limit);
+        ArrayList<KvResult> list = new ArrayList<>(size);
+        KvNodeHolder child = children.childNext;
+        for (int i = 0; i < size; i++) {
             list.add(new KvResult(KvCodes.SUCCESS, child.latest, child.keyInDir));
+            child = child.childNext;
         }
         return list;
     }

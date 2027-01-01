@@ -121,7 +121,7 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
         lock1.start();
         WaitUtil.waitUtil(1, listener1.acquiredCount::get);
         lock2.start();
-        WaitUtil.waitUtil(2, () -> client1.list(groupId, key).size(), tick(500));
+        WaitUtil.waitUtil(2, () -> client1.list(groupId, key, 10).size(), tick(500));
 
         // Keep client1 offline until client2 takes over, then let client1 rejoin the queue.
         client1.offline = true;
@@ -129,7 +129,7 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
         WaitUtil.waitUtil(1, listener2.acquiredCount::get);
         assertFalse(lock1.isHeldByCurrentClient());
         client1.offline = false;
-        WaitUtil.waitUtil(2, () -> client2.list(groupId, key).size(), tick(500));
+        WaitUtil.waitUtil(2, () -> client2.list(groupId, key, 10).size(), tick(500));
 
         lock2.stop(new DtTime(1, TimeUnit.SECONDS));
         WaitUtil.waitUtil(2, listener1.acquiredCount::get);
@@ -152,9 +152,9 @@ class AutoRenewalLockImplTest extends ServerClientLockTest {
         // Second client tries to get the same lock (will wait)
         AutoRenewalLock lock2 = client2.createAutoRenewalLock(groupId, key, 1000, listener2);
         lock2.start();
-        WaitUtil.waitUtil(2, () -> client1.list(groupId, key).size(), tick(500));
+        WaitUtil.waitUtil(2, () -> client1.list(groupId, key, 10).size(), tick(500));
         lock2.stop(new DtTime(1, TimeUnit.SECONDS));
-        WaitUtil.waitUtil(1, () -> client1.list(groupId, key).size(), tick(500));
+        WaitUtil.waitUtil(1, () -> client1.list(groupId, key, 10).size(), tick(500));
 
         assertEquals(0, listener2.acquiredCount.get());
         assertEquals(0, listener2.lostCount.get());

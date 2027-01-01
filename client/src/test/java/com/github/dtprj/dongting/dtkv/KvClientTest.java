@@ -386,7 +386,7 @@ class KvClientTest {
         KvResult r2 = new KvResult(KvCodes.SUCCESS, new KvNode(2, 2, 2, 2, 0, bs("d2")), null);
         c.setSyncResponse(createKvResultListResp(r1, r2));
 
-        List<KvResult> results = c.list(GROUP_ID, bs("k"));
+        List<KvResult> results = c.list(GROUP_ID, bs("k"), KvClientConfig.MAX_LIST_SIZE);
 
         assertEquals(Commands.DTKV_LIST, c.capturedCmd);
         assertEquals(2, results.size());
@@ -399,7 +399,7 @@ class KvClientTest {
         MockKvClient c = createClient();
         c.setSyncResponse(createResponse(KvCodes.SUCCESS, null));
 
-        List<KvResult> results = c.list(GROUP_ID, bs("k"));
+        List<KvResult> results = c.list(GROUP_ID, bs("k"), 1);
         assertNotNull(results);
         assertTrue(results.isEmpty());
     }
@@ -599,7 +599,7 @@ class KvClientTest {
         c.setAsyncResponse(createKvResultListResp(r));
 
         CallbackFuture<List<KvResult>> future = new CallbackFuture<>();
-        c.list(GROUP_ID, bs("k"), future);
+        c.list(GROUP_ID, bs("k"), 1, future);
 
         List<KvResult> results = future.join();
         assertEquals(1, results.size());

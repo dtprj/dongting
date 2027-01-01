@@ -165,7 +165,8 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
             case Commands.DTKV_BATCH_GET:
                 return convertMultiResult(raftIndex, dtKV.batchGet(req.keys));
             case Commands.DTKV_LIST:
-                return convertMultiResult(raftIndex, dtKV.list(req.key == null ? null : new ByteArray(req.key)));
+                ByteArray key = req.key == null ? null : new ByteArray(req.key);
+                return convertMultiResult(raftIndex, dtKV.list(key, req.ttlMillis));
             default:
                 throw new RaftException("unknown command: " + reqInfo.reqFrame.command);
         }

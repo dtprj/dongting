@@ -168,7 +168,7 @@ public class DtKVTest extends BaseFiberTest {
     }
 
     private Pair<Integer, List<KvResult>> list(String key) {
-        return kv.list(new ByteArray(key.getBytes()));
+        return kv.list(new ByteArray(key.getBytes()), 10);
     }
 
     @ParameterizedTest

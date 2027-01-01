@@ -24,6 +24,7 @@ public class KvClientConfig {
     public static final byte SEPARATOR = '.';
     public static final int MAX_KEY_SIZE = 8 * 1024;
     public static final int MAX_VALUE_SIZE = 1024 * 1024;
+    public static final int MAX_LIST_SIZE = 4096;
 
     public long watchHeartbeatMillis = 60_000; // should be less than KvServerConfig.watchTimeoutMillis
 

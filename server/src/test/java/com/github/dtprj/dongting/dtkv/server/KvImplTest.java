@@ -196,27 +196,27 @@ class KvImplTest {
         put(1, ba("key1"), "a".getBytes());
         put(2, ba("key2"), "b".getBytes());
         mkdir(3, ba("dir1"));
-        Pair<Integer, List<KvResult>> list = kv.list(ba(""));
+        Pair<Integer, List<KvResult>> list = kv.list(ba(""), 10);
         assertEquals(KvCodes.SUCCESS, list.getLeft());
         assertEquals(3, list.getRight().size());
         remove(4, ba("key1"));
-        list = kv.list(ba(""));
+        list = kv.list(ba(""), 10);
         assertEquals(2, list.getRight().size());
     }
 
     @Test
     void testList2() {
-        assertEquals(KvCodes.INVALID_KEY, kv.list(ba("..")).getLeft());
-        assertEquals(KvCodes.NOT_FOUND, kv.list(ba("aaa")).getLeft());
+        assertEquals(KvCodes.INVALID_KEY, kv.list(ba(".."), 10).getLeft());
+        assertEquals(KvCodes.NOT_FOUND, kv.list(ba("aaa"), 10).getLeft());
         mkdir(1, ba("dir1"));
         remove(2, ba("dir1"));
-        assertEquals(KvCodes.NOT_FOUND, kv.list(ba("dir1")).getLeft());
+        assertEquals(KvCodes.NOT_FOUND, kv.list(ba("dir1"), 10).getLeft());
         mkdir(3, ba("dir1"));
         takeSnapshot();
         remove(4, ba("dir1"));
-        assertEquals(KvCodes.NOT_FOUND, kv.list(ba("dir1")).getLeft());
+        assertEquals(KvCodes.NOT_FOUND, kv.list(ba("dir1"), 10).getLeft());
         put(5, ba("dir1"), "a".getBytes());
-        assertEquals(KvCodes.PARENT_NOT_DIR, kv.list(ba("dir1")).getLeft());
+        assertEquals(KvCodes.PARENT_NOT_DIR, kv.list(ba("dir1"), 10).getLeft());
     }
 
     @Test
@@ -224,9 +224,9 @@ class KvImplTest {
         for (int i = 0; i < 11; i++) {
             put(i, ba("key" + i), ("value" + i).getBytes());
         }
-        Pair<Integer, List<KvResult>> list = kv.list(ba(""));
+        Pair<Integer, List<KvResult>> list = kv.list(ba(""), 10);
         assertEquals(KvCodes.SUCCESS, list.getLeft());
-        assertEquals(11, list.getRight().size());
+        assertEquals(10, list.getRight().size());
     }
 
     @Test
@@ -234,7 +234,7 @@ class KvImplTest {
         mkdir(1, ba("parent"));
         put(2, ba("parent.key1"), "a".getBytes());
         mkdir(3, ba("parent.dir1"));
-        Pair<Integer, List<KvResult>> list = kv.list(ba("parent"));
+        Pair<Integer, List<KvResult>> list = kv.list(ba("parent"), 10);
         assertEquals(KvCodes.SUCCESS, list.getLeft());
         assertEquals(2, list.getRight().size());
     }
