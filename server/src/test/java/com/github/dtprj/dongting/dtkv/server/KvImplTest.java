@@ -277,7 +277,14 @@ class KvImplTest {
         kv.maxKeySize = 5;
         kv.maxValueSize = 5;
         assertEquals(KvCodes.KEY_TOO_LONG, put(1, ba("123456"), "a".getBytes()).getBizCode());
-        assertEquals(KvCodes.VALUE_TOO_LONG, put(1, ba("key1"), "123456".getBytes()).getBizCode());
+        byte[] tooLong = "123456".getBytes();
+        assertEquals(KvCodes.VALUE_TOO_LONG, put(1, ba("key1"), tooLong).getBizCode());
+        assertEquals(KvCodes.VALUE_TOO_LONG, compareAndSet(2, ba("key1"), null, tooLong).getBizCode());
+        List<KvResult> results = batchPut(3, List.of("key1".getBytes(), "key2".getBytes(), "key3".getBytes()),
+                List.of(tooLong, new byte[0], "a".getBytes())).getRight();
+        assertEquals(KvCodes.VALUE_TOO_LONG, results.get(0).getBizCode());
+        assertEquals(KvCodes.INVALID_VALUE, results.get(1).getBizCode());
+        assertEquals(KvCodes.SUCCESS, results.get(2).getBizCode());
     }
 
     private Snapshot takeSnapshot() {

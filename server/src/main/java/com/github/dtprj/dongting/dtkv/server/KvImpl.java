@@ -345,13 +345,19 @@ class KvImpl {
     public final OpContext opContext = new OpContext();
 
     public KvResult put(long index, ByteArray key, byte[] data) {
+        return put(index, key, data, true);
+    }
+
+    private KvResult put(long index, ByteArray key, byte[] data, boolean acquireLock) {
+        KvResult r = checkValue(data, false);
+        return r == null ? checkAndPut(index, key, data, acquireLock) : r;
+    }
+
+    private KvResult checkValue(byte[] data, boolean allowEmpty) {
         if (data == null || data.length == 0) {
-            return new KvResult(KvCodes.INVALID_VALUE);
+            return allowEmpty ? null : new KvResult(KvCodes.INVALID_VALUE);
         }
-        if (data.length > maxValueSize) {
-            return new KvResult(KvCodes.VALUE_TOO_LONG);
-        }
-        return checkAndPut(index, key, data, true);
+        return data.length > maxValueSize ? new KvResult(KvCodes.VALUE_TOO_LONG) : null;
     }
 
     private KvResult checkAndPut(long index, ByteArray key, byte[] data, boolean acquireLock) {
@@ -388,14 +394,11 @@ class KvImpl {
         }
     }
 
-    private KvNodeHolder lastPutNodeHolder = null;
-
     private KvResult doPutInLock(long index, ByteArray key, byte[] data, KvNodeHolder current,
                                  KvNodeHolder parent, int lastIndexOfSep) {
         if (current != null && current.parent != parent) {
             BugLog.logAndThrow("current.parent != parent");
         }
-        lastPutNodeHolder = null;
         if (current == null || current.latest.removed) {
             int flag = (data == null || data.length == 0 ? KvNode.FLAG_DIR_MASK : 0)
                     | (opContext.bizType == DtKV.BIZ_TYPE_TRY_LOCK ? KvNode.FLAG_LOCK_MASK : 0)
@@ -426,7 +429,6 @@ class KvImpl {
             ttlManager.initTtl(index, current.key, newKvNode, opContext);
             addToUpdateQueue(current);
             updateParent(index, opContext.leaderCreateTimeMillis, parent);
-            lastPutNodeHolder = current;
             return r;
         } else {
             // has existing node
@@ -441,7 +443,6 @@ class KvImpl {
                     if (opContext.bizType == DtKV.BIZ_MK_TEMP_DIR) {
                         ttlManager.updateTtl(index, current.key, oldNode, opContext);
                     }
-                    lastPutNodeHolder = current;
                     return new KvResult(KvCodes.DIR_EXISTS);
                 }
             } else {
@@ -468,7 +469,6 @@ class KvImpl {
                     }
                     addToUpdateQueue(current);
                     updateParent(index, opContext.leaderCreateTimeMillis, parent);
-                    lastPutNodeHolder = current;
                     return r;
                 }
             }
@@ -500,7 +500,7 @@ class KvImpl {
         try {
             for (int i = 0; i < size; i++) {
                 byte[] k = keys.get(i);
-                list.add(checkAndPut(index, k == null ? null : new ByteArray(k), values.get(i), false));
+                list.add(put(index, k == null ? null : new ByteArray(k), values.get(i), false));
             }
         } finally {
             if (readWriteLock != null) {
@@ -737,11 +737,10 @@ class KvImpl {
         if (ck != KvCodes.SUCCESS) {
             return new KvResult(ck);
         }
-        if (expectedValue == null || expectedValue.length == 0) {
-            if (newValue == null || newValue.length == 0) {
-                // don't mkdir
-                return new KvResult(KvCodes.INVALID_VALUE);
-            }
+        boolean hasExpectedValue = expectedValue != null && expectedValue.length > 0;
+        KvResult error = checkValue(newValue, hasExpectedValue);
+        if (error != null) {
+            return error;
         }
         KvNodeHolder parent;
         int lastIndexOfSep = key.lastIndexOf(KvClientConfig.SEPARATOR);
@@ -764,7 +763,7 @@ class KvImpl {
             readWriteLock.writeLock().lock();
         }
         try {
-            if (expectedValue == null || expectedValue.length == 0) {
+            if (!hasExpectedValue) {
                 if (h == null || h.latest.removed) {
                     return doPutInLock(index, key, newValue, h, parent, lastIndexOfSep);
                 } else {
@@ -1035,7 +1034,7 @@ class KvImpl {
                 return r;
             }
             opContext.ttlMillis = ttlMillis; // restore ttl
-            KvNodeHolder parent = lastPutNodeHolder;
+            KvNodeHolder parent = map.get(key);
             ByteArray fullKey = KvServerUtil.buildLockKey(parent.key,
                     opContext.operator.getMostSignificantBits(), opContext.operator.getLeastSignificantBits());
             KvNodeHolder sub = map.get(fullKey);
