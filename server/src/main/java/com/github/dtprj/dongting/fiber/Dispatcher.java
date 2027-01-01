@@ -112,6 +112,10 @@ public class Dispatcher extends AbstractLifeCircle {
         boolean b = shareQueue.offer(new FiberQueueTask(fiberGroup) {
             @Override
             protected void run() {
+                if (isShouldStopPlain()) {
+                    future.completeExceptionally(new FiberException("dispatcher already stopped"));
+                    return;
+                }
                 groups.add(fiberGroup);
                 fiberGroup.startGroupRunnerFiber();
                 future.complete(null);
