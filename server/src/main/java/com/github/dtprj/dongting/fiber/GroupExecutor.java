@@ -158,6 +158,9 @@ class GroupExecutor implements ScheduledExecutorService {
             Timestamp ts = fiber.group.dispatcher.ts;
             long n = ts.nanoTime;
             run();
+            if (state != INIT) {
+                return Fiber.frameReturn();
+            }
             if (delayNanos > 0) {
                 ts.refresh(1);
                 if (fixedRate) {
@@ -178,8 +181,9 @@ class GroupExecutor implements ScheduledExecutorService {
 
         @Override
         protected FrameCallResult handle(Throwable ex) throws Throwable {
-            if (state != CANCEL) {
+            if (state == INIT) {
                 this.ex = ex;
+                finish(false);
             }
             return Fiber.frameReturn();
         }
@@ -199,29 +203,21 @@ class GroupExecutor implements ScheduledExecutorService {
                 }
             } catch (Throwable e) {
                 ex = e;
+                finish(false);
             }
         }
 
         private boolean finish(boolean cancel) {
-            if (state != INIT) {
-                return false;
-            }
             lock.lock();
             try {
-                if (state == INIT) {
-                    if (cancel) {
-                        ex = new CancellationException();
-                        state = CANCEL;
-                    } else {
-                        state = FINISHED;
-                    }
-                    if (condition != null) {
-                        condition.signalAll();
-                    }
-                    return true;
-                } else {
+                if (state != INIT) {
                     return false;
                 }
+                state = cancel ? CANCEL : FINISHED;
+                if (condition != null) {
+                    condition.signalAll();
+                }
+                return true;
             } finally {
                 lock.unlock();
             }
@@ -273,6 +269,9 @@ class GroupExecutor implements ScheduledExecutorService {
                 while (state == INIT) {
                     condition.await();
                 }
+                if (state == CANCEL) {
+                    throw new CancellationException();
+                }
                 if (ex != null) {
                     throw new ExecutionException(ex);
                 } else {
@@ -296,6 +295,9 @@ class GroupExecutor implements ScheduledExecutorService {
                         throw new TimeoutException();
                     }
                     nanos = condition.awaitNanos(nanos);
+                }
+                if (state == CANCEL) {
+                    throw new CancellationException();
                 }
                 if (ex != null) {
                     throw new ExecutionException(ex);

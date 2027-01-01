@@ -102,6 +102,12 @@ class GroupExecutorTest extends AbstractFiberTest {
         }
     }
 
+    private void assertCancelled(Future<?> f) {
+        assertTrue(f.isCancelled());
+        assertTrue(f.isDone());
+        assertThrows(CancellationException.class, f::get);
+    }
+
 
     @Test
     public void testSchedule() throws Exception {
@@ -134,7 +140,7 @@ class GroupExecutorTest extends AbstractFiberTest {
             throw new ArrayStoreException();
         }, 10000, TimeUnit.MILLISECONDS);
         f1.cancel(true);
-        assertFutureFail(f1, CancellationException.class);
+        assertCancelled(f1);
 
         // schedule Callable
         ScheduledFuture<Integer> f2 = e.schedule(() -> 1, 0, TimeUnit.MILLISECONDS);
@@ -161,7 +167,7 @@ class GroupExecutorTest extends AbstractFiberTest {
             throw new ArrayStoreException();
         }, 10000, TimeUnit.MILLISECONDS);
         f2.cancel(true);
-        assertFutureFail(f2, CancellationException.class);
+        assertCancelled(f2);
     }
 
     @ParameterizedTest
@@ -195,8 +201,7 @@ class GroupExecutorTest extends AbstractFiberTest {
 
         assertFalse(f.isDone());
         f.cancel(true);
-        assertTrue(f.isCancelled());
-        assertFutureFail(f, CancellationException.class);
+        assertCancelled(f);
     }
 
     @Test
@@ -226,8 +231,7 @@ class GroupExecutorTest extends AbstractFiberTest {
 
         assertFalse(f.isDone());
         f.cancel(true);
-        assertTrue(f.isCancelled());
-        assertFutureFail(f, CancellationException.class);
+        assertCancelled(f);
     }
 
     private void waitUtil(Supplier<Boolean> cond) {
