@@ -40,10 +40,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 /**
- * All write operations run in same thread (in DtkvExecutor).
- * If readInDtKvExecutor is true (default), all read/write operations run in same thread and not need lock.
- * If readInDtKvExecutor is false, there are multiple read threads and one write thread, but the writer
- * do not need to acquire lock if it only read data or update fields that read threads will not access.
+ * All writes run on the DtKV executor. By default, reads run there too, without locks.
+ * If readInDtKvExecutor is false, reads can run on any thread. The writer only needs to lock
+ * when changing data visible to readers.
  *
  * @author huangli
  */
@@ -197,12 +196,6 @@ class KvImpl {
         return KvClient.checkKey(bs, maxKeySize, allowEmpty, fullCheck);
     }
 
-    /**
-     * This method may be called in other threads.
-     * <p>
-     * For simplification, this method reads the latest snapshot, rather than the one specified by
-     * the raftIndex parameter, and this does not violate linearizability.
-     */
     public KvResult get(ByteArray key) {
         int ck = checkKey(key, true, false);
         if (ck != KvCodes.SUCCESS) {
@@ -238,12 +231,6 @@ class KvImpl {
         return new KvResult(KvCodes.SUCCESS, kvNode, null);
     }
 
-    /**
-     * This method may be called in other threads.
-     * <p>
-     * For simplification, this method reads the latest snapshot, rather than the one specified by
-     * the raftIndex parameter, and this does not violate linearizability.
-     */
     public Pair<Integer, List<KvResult>> batchGet(List<byte[]> keys) {
         if (keys == null || keys.isEmpty()) {
             return new Pair<>(KvCodes.INVALID_KEY, null);
@@ -275,12 +262,6 @@ class KvImpl {
         return new Pair<>(KvCodes.SUCCESS, list);
     }
 
-    /**
-     * This method may be called in other threads.
-     * <p>
-     * For simplification, this method reads the latest snapshot, rather than the one specified by
-     * the raftIndex parameter, and this does not violate linearizability.
-     */
     public Pair<Integer, List<KvResult>> list(ByteArray key, long limit) {
         if (limit <= 0 || limit > KvClientConfig.MAX_BATCH_ITEMS) {
             return new Pair<>(KvCodes.ITEM_COUNT_OUT_OF_RANGE, null);

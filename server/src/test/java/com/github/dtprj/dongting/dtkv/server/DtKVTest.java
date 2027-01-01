@@ -80,6 +80,7 @@ public class DtKVTest extends BaseFiberTest {
         groupConfig.ts = ts;
         KvServerConfig kvConfig = new KvServerConfig();
         kvConfig.useSeparateExecutor = useSeparateExecutor;
+        kvConfig.readInDtKvExecutor = false; // Read from the test thread too.
         kvConfig.initMapCapacity = 16;
         DtKV kv = new DtKV(groupConfig, kvConfig);
         doInFiber(new FiberFrame<>() {
@@ -156,15 +157,15 @@ public class DtKVTest extends BaseFiberTest {
     }
 
     private KvResult get(String key) {
-        return kv.get(new ByteArray(key.getBytes()));
+        return get(kv, key);
     }
 
-    private KvResult get(DtKV dtkv, String key) {
+    public static KvResult get(DtKV dtkv, String key) {
         return dtkv.get(new ByteArray(key.getBytes()));
     }
 
     private String getStr(DtKV dtkv, String key) {
-        return new String(dtkv.get(new ByteArray(key.getBytes())).getNode().data);
+        return new String(get(dtkv, key).getNode().data);
     }
 
     private Pair<Integer, List<KvResult>> list(String key) {

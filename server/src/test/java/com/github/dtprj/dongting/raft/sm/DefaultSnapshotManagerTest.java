@@ -16,12 +16,12 @@
 package com.github.dtprj.dongting.raft.sm;
 
 import com.github.dtprj.dongting.buf.DefaultPoolFactory;
-import com.github.dtprj.dongting.common.ByteArray;
 import com.github.dtprj.dongting.common.DtTime;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.KvResult;
 import com.github.dtprj.dongting.dtkv.server.DtKV;
+import com.github.dtprj.dongting.dtkv.server.DtKVTest;
 import com.github.dtprj.dongting.dtkv.server.KvServerConfig;
 import com.github.dtprj.dongting.fiber.BaseFiberTest;
 import com.github.dtprj.dongting.fiber.Fiber;
@@ -104,6 +104,7 @@ public class DefaultSnapshotManagerTest extends BaseFiberTest {
         groupConfig.raftServer = RAFT_SERVER;
         KvServerConfig kvConfig = new KvServerConfig();
         kvConfig.useSeparateExecutor = separateExecutor;
+        kvConfig.readInDtKvExecutor = !separateExecutor; // Read from the Raft thread.
         kvConfig.initMapCapacity = 16;
         kv = new DtKV(groupConfig, kvConfig) {
             @Override
@@ -206,8 +207,7 @@ public class DefaultSnapshotManagerTest extends BaseFiberTest {
 
             private FrameCallResult afterRecover(Void v) {
                 for (index = 1; index <= LOOP; index++) {
-                    ByteArray key = new ByteArray(("key" + index).getBytes());
-                    KvResult r = kv.get(key);
+                    KvResult r = DtKVTest.get(kv, "key" + index);
                     assertEquals(KvCodes.SUCCESS, r.getBizCode());
                     assertEquals("value" + index, new String(r.getNode().data));
                 }

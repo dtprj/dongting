@@ -257,15 +257,8 @@ public class DtKV implements StateMachine {
         }
     }
 
-    /**
-     * raft lease read, can read in any threads.
-     * <p>
-     * For simplification, this method reads the latest snapshot, rather than the one specified by
-     * the raftIndex parameter, and this does not violate linearizability.
-     *
-     * @see com.github.dtprj.dongting.raft.server.RaftGroup#leaseRestMillis(Timestamp, com.github.dtprj.dongting.raft.impl.RaftShareStatus)
-     */
-    public KvResult get(ByteArray key) {
+    // get, batchGet and list must run on the DtKV executor unless readInDtKvExecutor is false.
+    KvResult get(ByteArray key) {
         KvStatus kvStatus = this.kvStatus;
         if (kvStatus.installSnapshot) {
             return new KvResult(KvCodes.INSTALL_SNAPSHOT);
@@ -273,15 +266,7 @@ public class DtKV implements StateMachine {
         return kvStatus.kvImpl.get(key);
     }
 
-    /**
-     * raft lease read, can read in any threads.
-     * <p>
-     * For simplification, this method reads the latest snapshot, rather than the one specified by
-     * the raftIndex parameter, and this does not violate linearizability.
-     *
-     * @see com.github.dtprj.dongting.raft.server.RaftGroup#leaseRestMillis(Timestamp, com.github.dtprj.dongting.raft.impl.RaftShareStatus)
-     */
-    public Pair<Integer, List<KvResult>> batchGet(List<byte[]> keys) {
+    Pair<Integer, List<KvResult>> batchGet(List<byte[]> keys) {
         KvStatus kvStatus = this.kvStatus;
         if (kvStatus.installSnapshot) {
             return new Pair<>(KvCodes.INSTALL_SNAPSHOT, null);
@@ -289,15 +274,7 @@ public class DtKV implements StateMachine {
         return kvStatus.kvImpl.batchGet(keys);
     }
 
-    /**
-     * raft lease read, can read in any threads.
-     * <p>
-     * For simplification, this method reads the latest snapshot, rather than the one specified by
-     * the raftIndex parameter, and this does not violate linearizability.
-     *
-     * @see com.github.dtprj.dongting.raft.server.RaftGroup#leaseRestMillis(Timestamp, com.github.dtprj.dongting.raft.impl.RaftShareStatus)
-     */
-    public Pair<Integer, List<KvResult>> list(ByteArray key, long limit) {
+    Pair<Integer, List<KvResult>> list(ByteArray key, long limit) {
         KvStatus kvStatus = this.kvStatus;
         if (kvStatus.installSnapshot) {
             return new Pair<>(KvCodes.INSTALL_SNAPSHOT, null);
