@@ -23,6 +23,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * This queue is unbound and only block consumer.
+ * Single consumer only.
  *
  * @author huangli
  */
