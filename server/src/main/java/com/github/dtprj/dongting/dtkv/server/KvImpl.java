@@ -249,6 +249,9 @@ class KvImpl {
             return new Pair<>(KvCodes.INVALID_KEY, null);
         }
         int s = keys.size();
+        if (s > KvClientConfig.MAX_BATCH_ITEMS) {
+            return new Pair<>(KvCodes.ITEM_COUNT_OUT_OF_RANGE, null);
+        }
         ArrayList<KvResult> list = new ArrayList<>(s);
         if (readWriteLock != null) {
             readWriteLock.readLock().lock();
@@ -279,8 +282,8 @@ class KvImpl {
      * the raftIndex parameter, and this does not violate linearizability.
      */
     public Pair<Integer, List<KvResult>> list(ByteArray key, long limit) {
-        if (limit <= 0 || limit > KvClientConfig.MAX_LIST_SIZE) {
-            return new Pair<>(KvCodes.CLIENT_REQ_ERROR, null);
+        if (limit <= 0 || limit > KvClientConfig.MAX_BATCH_ITEMS) {
+            return new Pair<>(KvCodes.ITEM_COUNT_OUT_OF_RANGE, null);
         }
         int ck = checkKey(key, true, false);
         if (ck != KvCodes.SUCCESS) {

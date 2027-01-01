@@ -111,7 +111,7 @@ public class StressAdvancedValidator implements Runnable {
     private void clearDirRecursive(byte[] dirKey) {
         List<KvResult> children;
         try {
-            children = client.list(groupId, dirKey, KvClientConfig.MAX_LIST_SIZE);
+            children = client.list(groupId, dirKey, KvClientConfig.MAX_BATCH_ITEMS);
         } catch (KvException e) {
             if (e.getCode() == KvCodes.NOT_FOUND || e.getCode() == KvCodes.PARENT_NOT_DIR) {
                 return;
@@ -240,7 +240,7 @@ public class StressAdvancedValidator implements Runnable {
                 assertTrue(n.isDir());
                 assertEquals(0, (n.flag & KvNode.FLAG_LOCK_MASK));
 
-                remoteList = client.list(groupId, dir.fullKey, KvClientConfig.MAX_LIST_SIZE);
+                remoteList = client.list(groupId, dir.fullKey, KvClientConfig.MAX_BATCH_ITEMS);
 
                 subFullKeys = dir.children.stream().map(node -> node.fullKey).collect(toList());
                 batchGetResults = client.batchGet(groupId, subFullKeys);

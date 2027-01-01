@@ -49,6 +49,8 @@ public interface KvCodes {
     int IS_LOCK_NODE = 26;
     int LOCK_BY_SELF = 27;
     int LOCK_BY_OTHER = 28;
+    int RESP_TOO_LARGE = 29;
+    int ITEM_COUNT_OUT_OF_RANGE = 30;
 
 
     static String toStr(int code) {
@@ -111,6 +113,10 @@ public interface KvCodes {
                 return "LOCK_BY_SELF";
             case LOCK_BY_OTHER:
                 return "LOCK_BY_OTHER";
+            case RESP_TOO_LARGE:
+                return "RESP_TOO_LARGE";
+            case ITEM_COUNT_OUT_OF_RANGE:
+                return "ITEM_COUNT_OUT_OF_RANGE";
             default:
                 return "UNKNOWN_CODE_" + code;
         }

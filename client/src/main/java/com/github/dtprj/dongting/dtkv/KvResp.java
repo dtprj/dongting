@@ -50,9 +50,14 @@ public class KvResp implements Encodable {
     @Override
     public int actualSize() {
         if (encodeSize == 0) {
-            this.encodeSize = PbUtil.sizeOfFix64Field(IDX_RAFT_INDEX, raftIndex)
-                    + PbUtil.sizeOfInt32Field(IDX_RESULTS_SIZE, results == null ? 0 : results.size())
-                    + EncodeUtil.sizeOfList(IDX_RESULTS, results);
+            int count = results == null ? 0 : results.size();
+            long size = PbUtil.sizeOfFix64Field(IDX_RAFT_INDEX, raftIndex)
+                    + PbUtil.sizeOfInt32Field(IDX_RESULTS_SIZE, count);
+            for (int i = 0; i < count; i++) {
+                KvResult r = results.get(i);
+                size += PbUtil.sizeOfLenField(IDX_RESULTS, r == null ? 0 : r.actualSize());
+            }
+            encodeSize = (int) Math.min(size, Integer.MAX_VALUE);
         }
         return encodeSize;
     }

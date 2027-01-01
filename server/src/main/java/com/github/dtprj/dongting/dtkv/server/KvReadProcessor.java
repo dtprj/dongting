@@ -22,6 +22,7 @@ import com.github.dtprj.dongting.common.Pair;
 import com.github.dtprj.dongting.common.PerfCallback;
 import com.github.dtprj.dongting.common.PerfConsts;
 import com.github.dtprj.dongting.common.Timestamp;
+import com.github.dtprj.dongting.dtkv.KvClientConfig;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.KvResp;
@@ -174,12 +175,12 @@ final class KvReadProcessor extends RaftProcessor<KvReq> {
 
     private WritePacket convertMultiResult(long raftIndex, Pair<Integer, List<KvResult>> r) {
         List<KvResult> results = r.getRight();
-        if (results == null) {
+        KvResp resp = results == null ? null : new KvResp(raftIndex, results);
+        if (resp == null || resp.actualSize() > KvClientConfig.MAX_BATCH_SIZE) {
             EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS);
-            p.bizCode = r.getLeft();
+            p.bizCode = resp == null ? r.getLeft() : KvCodes.RESP_TOO_LARGE;
             return p;
         } else {
-            KvResp resp = new KvResp(raftIndex, results);
             EncodableBodyWritePacket p = new EncodableBodyWritePacket(resp);
             p.respCode = CmdCodes.SUCCESS;
             p.bizCode = KvCodes.SUCCESS;

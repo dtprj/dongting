@@ -386,7 +386,7 @@ class KvClientTest {
         KvResult r2 = new KvResult(KvCodes.SUCCESS, new KvNode(2, 2, 2, 2, 0, bs("d2")), null);
         c.setSyncResponse(createKvResultListResp(r1, r2));
 
-        List<KvResult> results = c.list(GROUP_ID, bs("k"), KvClientConfig.MAX_LIST_SIZE);
+        List<KvResult> results = c.list(GROUP_ID, bs("k"), KvClientConfig.MAX_BATCH_ITEMS);
 
         assertEquals(Commands.DTKV_LIST, c.capturedCmd);
         assertEquals(2, results.size());

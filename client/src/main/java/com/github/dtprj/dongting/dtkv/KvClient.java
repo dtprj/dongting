@@ -331,9 +331,10 @@ public class KvClient extends AbstractLifeCircle {
      *
      * @param groupId the raft group id
      * @param key     use '.' as path separator, null or empty indicates the root node
-     * @param limit   maximum number of entries, from 1 to {@value KvClientConfig#MAX_LIST_SIZE}
+     * @param limit   maximum number of entries, from 1 to {@value KvClientConfig#MAX_BATCH_ITEMS}
      * @return the first entries in the directory, or an empty list if it has no children
-     * @throws KvException  if the key is not a directory, throws KvException with code PARENT_NOT_DIR.
+     * @throws KvException  PARENT_NOT_DIR if the key is not a directory, or RESP_TOO_LARGE if the encoded
+     *                      response exceeds {@value KvClientConfig#MAX_BATCH_SIZE} bytes
      * @throws NetException any other exception such as network error, timeout, interrupted, etc.
      */
     public List<KvResult> list(int groupId, byte[] key, int limit) throws KvException, NetException {
@@ -343,11 +344,11 @@ public class KvClient extends AbstractLifeCircle {
 
     /**
      * Asynchronously list up to {@code limit} children of a directory.
-     * If the key is not a directory, the callback will complete with a KvException with code PARENT_NOT_DIR.
+     * The callback receives the same errors as {@link #list(int, byte[], int)}.
      *
      * @param groupId  the raft group id
      * @param key      use '.' as path separator, null or empty indicates the root node
-     * @param limit    maximum number of entries, from 1 to {@value KvClientConfig#MAX_LIST_SIZE}
+     * @param limit    maximum number of entries, from 1 to {@value KvClientConfig#MAX_BATCH_ITEMS}
      * @param callback receives the directory entries
      */
     public void list(int groupId, byte[] key, int limit, FutureCallback<List<KvResult>> callback) {
@@ -357,8 +358,8 @@ public class KvClient extends AbstractLifeCircle {
 
     private KvReq createListReq(int groupId, byte[] key, int limit) {
         checkKey(key, true);
-        if (limit <= 0 || limit > KvClientConfig.MAX_LIST_SIZE) {
-            throw new IllegalArgumentException("limit must be between 1 and " + KvClientConfig.MAX_LIST_SIZE);
+        if (limit <= 0 || limit > KvClientConfig.MAX_BATCH_ITEMS) {
+            throw new IllegalArgumentException("limit must be between 1 and " + KvClientConfig.MAX_BATCH_ITEMS);
         }
         return new KvReq(groupId, key, null, limit);
     }
@@ -483,8 +484,9 @@ public class KvClient extends AbstractLifeCircle {
      * synchronously batch put operation.
      *
      * @param groupId the raft group id
-     * @param keys    list of keys, key should not null or empty, use '.' as path separator
-     * @param values  list of values, not null or empty
+     * @param keys    1 to {@value KvClientConfig#MAX_BATCH_ITEMS} keys, use '.' as path separator
+     * @param values  same size as keys, not null or empty; total bytes of keys and values must not exceed
+     *                {@value KvClientConfig#MAX_BATCH_SIZE}
      * @return list of KvResult, you may check bizCode of each KvResult
      * @throws KvException  any biz exception
      * @throws NetException any other exception such as network error, timeout, interrupted, etc.
@@ -500,8 +502,9 @@ public class KvClient extends AbstractLifeCircle {
      * asynchronously batch put operation.
      *
      * @param groupId  the raft group id
-     * @param keys     list of keys, key should not null or empty, use '.' as path separator
-     * @param values   list of values, not null or empty
+     * @param keys     1 to {@value KvClientConfig#MAX_BATCH_ITEMS} keys, use '.' as path separator
+     * @param values   same size as keys, not null or empty; total bytes of keys and values must not exceed
+     *                 {@value KvClientConfig#MAX_BATCH_SIZE}
      * @param callback receives the result for each key
      * @see KvCodes
      */
@@ -514,25 +517,33 @@ public class KvClient extends AbstractLifeCircle {
     private void checkBatchPut(List<byte[]> keys, List<byte[]> values) {
         Objects.requireNonNull(keys);
         Objects.requireNonNull(values);
-        if (keys.isEmpty() || keys.size() != values.size()) {
-            throw new IllegalArgumentException("keys and values must be same size and not empty");
+        if (keys.isEmpty() || keys.size() > KvClientConfig.MAX_BATCH_ITEMS) {
+            throw new IllegalArgumentException("key count must be between 1 and " + KvClientConfig.MAX_BATCH_ITEMS);
         }
+        if (keys.size() != values.size()) {
+            throw new IllegalArgumentException("keys and values must be same size");
+        }
+        long bytes = 0;
         for (byte[] key : keys) {
             checkKey(key, false);
+            bytes += key.length;
         }
         for (byte[] value : values) {
             notNullOrEmpty(value, "value");
+            bytes += value.length;
+        }
+        if (bytes > KvClientConfig.MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException("batch size exceeds " + KvClientConfig.MAX_BATCH_SIZE);
         }
     }
 
     /**
-     * synchronously batch get operation.
+     * Synchronously get a batch of nodes.
      *
      * @param groupId the raft group id
-     * @param keys    list of keys, use '.' as path separator
-     * @return list of KvNode contains values and meta information, if a key not found,
-     * the corresponding KvNode will be null.
-     * @throws KvException  any biz exception
+     * @param keys    1 to {@value KvClientConfig#MAX_BATCH_ITEMS} keys, use '.' as path separator
+     * @return nodes in key order, with null for missing keys
+     * @throws KvException  RESP_TOO_LARGE if the encoded response exceeds {@value KvClientConfig#MAX_BATCH_SIZE} bytes
      * @throws NetException any other exception such as network error, timeout, interrupted, etc.
      */
     public List<KvNode> batchGet(int groupId, List<byte[]> keys) throws KvException, NetException {
@@ -543,9 +554,10 @@ public class KvClient extends AbstractLifeCircle {
 
     /**
      * Asynchronously get a batch of nodes.
+     * The callback receives the same errors as {@link #batchGet(int, List)}.
      *
      * @param groupId  the raft group id
-     * @param keys     list of keys, use '.' as path separator
+     * @param keys     1 to {@value KvClientConfig#MAX_BATCH_ITEMS} keys, use '.' as path separator
      * @param callback receives the nodes in key order, with null for missing keys
      */
     public void batchGet(int groupId, List<byte[]> keys, FutureCallback<List<KvNode>> callback) {
@@ -565,8 +577,8 @@ public class KvClient extends AbstractLifeCircle {
 
     private void checkBatchKeys(List<byte[]> keys) {
         Objects.requireNonNull(keys);
-        if (keys.isEmpty()) {
-            throw new IllegalArgumentException("keys must not be empty");
+        if (keys.isEmpty() || keys.size() > KvClientConfig.MAX_BATCH_ITEMS) {
+            throw new IllegalArgumentException("key count must be between 1 and " + KvClientConfig.MAX_BATCH_ITEMS);
         }
         for (byte[] key : keys) {
             checkKey(key, false);
@@ -577,7 +589,7 @@ public class KvClient extends AbstractLifeCircle {
      * synchronously batch remove operation.
      *
      * @param groupId the raft group id
-     * @param keys    list of keys, key should not null or empty, use '.' as path separator
+     * @param keys    1 to {@value KvClientConfig#MAX_BATCH_ITEMS} keys, use '.' as path separator
      * @return list of KvResult, you may check bizCode of each KvResult
      * @throws KvException  any biz exception
      * @throws NetException any other exception such as network error, timeout, interrupted, etc.
@@ -593,7 +605,7 @@ public class KvClient extends AbstractLifeCircle {
      * asynchronously batch remove operation.
      *
      * @param groupId  the raft group id
-     * @param keys     list of keys, key should not null or empty, use '.' as path separator
+     * @param keys     1 to {@value KvClientConfig#MAX_BATCH_ITEMS} keys, use '.' as path separator
      * @param callback receives the result for each key
      * @see KvCodes
      */

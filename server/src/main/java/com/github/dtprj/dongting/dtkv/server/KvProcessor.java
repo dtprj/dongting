@@ -22,6 +22,7 @@ import com.github.dtprj.dongting.common.DtThread;
 import com.github.dtprj.dongting.common.Pair;
 import com.github.dtprj.dongting.common.PerfCallback;
 import com.github.dtprj.dongting.common.PerfConsts;
+import com.github.dtprj.dongting.dtkv.KvClientConfig;
 import com.github.dtprj.dongting.dtkv.KvCodes;
 import com.github.dtprj.dongting.dtkv.KvReq;
 import com.github.dtprj.dongting.dtkv.KvResp;
@@ -90,10 +91,10 @@ final class KvProcessor extends RaftProcessor<KvReq> {
                     submitWriteTask(reqInfo, DtKV.BIZ_TYPE_MKDIR, req);
                     break;
                 case Commands.DTKV_BATCH_PUT:
-                    submitWriteTask(reqInfo, DtKV.BIZ_TYPE_BATCH_PUT, req);
+                    checkBatchAndSubmit(reqInfo, DtKV.BIZ_TYPE_BATCH_PUT, req);
                     break;
                 case Commands.DTKV_BATCH_REMOVE:
-                    submitWriteTask(reqInfo, DtKV.BIZ_TYPE_BATCH_REMOVE, req);
+                    checkBatchAndSubmit(reqInfo, DtKV.BIZ_TYPE_BATCH_REMOVE, req);
                     break;
                 case Commands.DTKV_CAS:
                     submitWriteTask(reqInfo, DtKV.BIZ_TYPE_CAS, req);
@@ -123,6 +124,16 @@ final class KvProcessor extends RaftProcessor<KvReq> {
             writeErrorResp(reqInfo, e);
         }
         return null;
+    }
+
+    private void checkBatchAndSubmit(ReqInfo<KvReq> reqInfo, int bizType, KvReq req) {
+        if (req.keys != null && req.keys.size() > KvClientConfig.MAX_BATCH_ITEMS) {
+            EmptyBodyRespPacket p = new EmptyBodyRespPacket(CmdCodes.SUCCESS);
+            p.bizCode = KvCodes.ITEM_COUNT_OUT_OF_RANGE;
+            reqInfo.reqContext.writeRespInBizThreads(p);
+        } else {
+            submitWriteTask(reqInfo, bizType, req);
+        }
     }
 
     private void checkLockAndSubmit(ReqInfo<KvReq> reqInfo, int bizType, KvReq req) {
