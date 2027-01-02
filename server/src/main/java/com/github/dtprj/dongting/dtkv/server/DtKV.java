@@ -70,8 +70,6 @@ public class DtKV implements StateMachine {
 
     private static final DtLog log = DtLogs.getLogger(DtKV.class);
 
-    private static final long LOG_DELETE_CHECK_MILLIS = 60_000;
-
     // since we not implements raft log-read, all read biz type of read operation are reserved and not used
     public static final int BIZ_TYPE_PUT = 0;
     // public static final int BIZ_TYPE_GET = 1;
@@ -407,7 +405,7 @@ public class DtKV implements StateMachine {
                 raftGroup.markTruncateByIndex(rs.reservedSnapshotIndex,
                         config.autoDeleteLogDelaySeconds * 1000L);
             }
-            return Fiber.sleep(LOG_DELETE_CHECK_MILLIS, frame);
+            return Fiber.sleep(config.autoDeleteLogMarkIntervalSeconds * 1000L, frame);
         }));
         markDeleteFiber.setDaemon(true).start();
         return FiberFuture.completedFuture(mainFiberGroup, null);

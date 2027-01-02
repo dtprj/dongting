@@ -315,7 +315,7 @@ This file configures cluster topology and Raft group:
   ```properties
   group.1.stateMachine = dtkv
   group.2.stateMachine = dtmq
-  group.2.logRetentionMinutes = 2880
+  group.2.logRetentionSeconds = 172800
   ```
 
 - **Raft group member configuration**: Format is `group.<groupId>.nodeIdOfMembers = nodeId1,nodeId2,...`. Node IDs must be defined in the `servers` property.

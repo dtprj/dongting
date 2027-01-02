@@ -72,7 +72,7 @@ public class FaultInjector extends Thread {
     private final Path baseDir;
     private final boolean fullSize;
     private final int saveSnapshotSeconds;
-    private final int mqRetentionMinutes;
+    private final long mqRetentionSeconds;
     private final AtomicBoolean stopScheduling = new AtomicBoolean();
     private final Random random;
 
@@ -89,7 +89,7 @@ public class FaultInjector extends Thread {
     public FaultInjector(int[] groupIds, String[] stateMachines, int[] memberIds,
                          BootstrapProcessManager processManager, ClusterValidator clusterValidator,
                          StressState state, Path baseDir, boolean fullSize, int saveSnapshotSeconds,
-                         int mqRetentionMinutes, long seed) {
+                         long mqRetentionSeconds, long seed) {
         super("FaultInjector");
         if (groupIds.length == 0 || groupIds.length != stateMachines.length) {
             throw new IllegalArgumentException("invalid group ids/state machines");
@@ -103,7 +103,7 @@ public class FaultInjector extends Thread {
         this.baseDir = baseDir;
         this.fullSize = fullSize;
         this.saveSnapshotSeconds = saveSnapshotSeconds;
-        this.mqRetentionMinutes = mqRetentionMinutes;
+        this.mqRetentionSeconds = mqRetentionSeconds;
         this.intervalSeconds = Integer.parseInt(System.getProperty("faultInterval", "60"));
         if (intervalSeconds < 0) {
             throw new IllegalArgumentException("faultInterval must not be negative: " + intervalSeconds);
@@ -732,7 +732,7 @@ public class FaultInjector extends Thread {
         group = ItUtil.withStressStorage(group, fullSize);
         group = ItUtil.withSnapshotSeconds(group, saveSnapshotSeconds);
         if (DTMQ.equalsIgnoreCase(stateMachines[index])) {
-            group.override("logRetentionMinutes", mqRetentionMinutes);
+            group.override("logRetentionSeconds", mqRetentionSeconds);
         }
         return group;
     }

@@ -65,8 +65,6 @@ public class DtMQ implements StateMachine {
 
     private static final String MQ_IDX_DIR = "mqIdx";
 
-    private static final long LOG_RETENTION_CHECK_MILLIS = 60_000;
-
     final RaftGroupConfigEx groupConfig;
     final MqServerConfig serverConfig;
     final RaftStatusImpl raftStatus;
@@ -317,11 +315,11 @@ public class DtMQ implements StateMachine {
         Fiber f = new Fiber(fiberName, groupConfig.fiberGroup,
                 new SimpleFrame<>(fiberName, frame -> {
             if (raftStatus.isInitFinished() && !raftStatus.installSnapshot) {
-                long bound = groupConfig.ts.wallClockMillis - serverConfig.logRetentionMinutes * 60_000L;
+                long bound = groupConfig.ts.wallClockMillis - serverConfig.logRetentionSeconds * 1000L;
                 raftGroup.markTruncateByTimestamp(bound,
                         groupConfig.autoDeleteLogDelaySeconds * 1000L);
             }
-            return Fiber.sleep(LOG_RETENTION_CHECK_MILLIS, frame);
+            return Fiber.sleep(groupConfig.autoDeleteLogMarkIntervalSeconds * 1000L, frame);
         }));
         f.setDaemon(true).start();
     }

@@ -312,7 +312,7 @@ try {
   ```properties
   group.1.stateMachine = dtkv
   group.2.stateMachine = dtmq
-  group.2.logRetentionMinutes = 2880
+  group.2.logRetentionSeconds = 172800
   ```
 
 - **Raft group member 配置**：格式为 `group.<groupId>.nodeIdOfMembers = nodeId1,nodeId2,...`。node ID 必须在 `servers` 属性中定义。

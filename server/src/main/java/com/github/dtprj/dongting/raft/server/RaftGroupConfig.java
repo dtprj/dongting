@@ -68,6 +68,8 @@ public class RaftGroupConfig {
     public int maxKeepSnapshots = 2;
     public boolean saveSnapshotWhenClose = true;
     public int autoDeleteLogDelaySeconds = 60;
+    public int autoDeleteLogMarkIntervalSeconds = 60;
+    public int autoDeleteLogDeleteIntervalSeconds = 10;
     public int keepOpenFiles = 5;
     public boolean installOldestSnapshot = false;
 

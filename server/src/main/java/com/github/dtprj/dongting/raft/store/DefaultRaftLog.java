@@ -54,8 +54,6 @@ public final class DefaultRaftLog implements RaftLog {
     LogFileQueue logFiles;
     RaftIdxFileQueue idxFiles;
 
-    private static final long DEFAULT_DELETE_INTERVAL_MILLIS = 10 * 1000;
-
     private QueueDeleteFiberFrame deleteFrame;
 
     DefaultRaftLog(RaftGroupConfigEx groupConfig, StatusManager statusManager, RaftCodecFactory raftCodecFactory,
@@ -70,7 +68,7 @@ public final class DefaultRaftLog implements RaftLog {
     }
 
     public DefaultRaftLog(RaftGroupConfigEx groupConfig, StatusManager statusManager, RaftCodecFactory raftCodecFactory) {
-        this(groupConfig, statusManager, raftCodecFactory, DEFAULT_DELETE_INTERVAL_MILLIS);
+        this(groupConfig, statusManager, raftCodecFactory, groupConfig.autoDeleteLogDeleteIntervalSeconds * 1000L);
     }
 
     private void createFiles() {

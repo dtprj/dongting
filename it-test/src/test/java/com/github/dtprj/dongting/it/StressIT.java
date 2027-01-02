@@ -97,7 +97,7 @@ public class StressIT {
     private static final int MQ_GROUP_ID = 2;
     private static final int[] GROUP_IDS = {KV_GROUP_ID, MQ_GROUP_ID};
     private static final String[] GROUP_STATE_MACHINES = {DTKV, DTMQ};
-    private static final int DEFAULT_MQ_RETENTION_MINUTES = 10;
+    private static final long DEFAULT_MQ_RETENTION_SECONDS = 600;
     private static final int[] MEMBER_IDS = {1, 2, 3};
     public static final int[] ALL_NODE_IDS = {1, 2, 3, 4};
     public static final int OBSERVER_ID = 4;
@@ -118,7 +118,7 @@ public class StressIT {
     private boolean mockFault;
     private boolean benchmark;
     private long duration;
-    private int mqRetentionMinutes;
+    private long mqRetentionSeconds;
     private boolean clusterStarted;
     private Thread testThread;
     private Thread lifecycleWatchdog;
@@ -142,10 +142,10 @@ public class StressIT {
         if (saveSnapshotSeconds == 0 || saveSnapshotSeconds < -1) {
             throw new IllegalArgumentException("saveSnapshotSeconds must be positive: " + saveSnapshotSeconds);
         }
-        int mqRetentionMinutes = Integer.parseInt(System.getProperty("mqRetentionMinutes",
-                String.valueOf(DEFAULT_MQ_RETENTION_MINUTES)));
-        if (mqRetentionMinutes <= 0) {
-            throw new IllegalArgumentException("mqRetentionMinutes must be positive: " + mqRetentionMinutes);
+        long mqRetentionSeconds = Long.parseLong(System.getProperty("mqRetentionSeconds",
+                String.valueOf(DEFAULT_MQ_RETENTION_SECONDS)));
+        if (mqRetentionSeconds <= 0) {
+            throw new IllegalArgumentException("mqRetentionSeconds must be positive: " + mqRetentionSeconds);
         }
         this.state = new StressState(seed);
         this.testThread = Thread.currentThread();
@@ -155,7 +155,7 @@ public class StressIT {
         }
         try {
             runStressTest(duration, mockFault, benchmark, fullSize, reuseTestDir, saveSnapshotSeconds,
-                    mqRetentionMinutes, seed);
+                    mqRetentionSeconds, seed);
         } finally {
             stopLifecycleWatchdog();
         }
@@ -171,13 +171,13 @@ public class StressIT {
     }
 
     private void runStressTest(long seconds, boolean mockFault, boolean benchmark, boolean fullSize,
-                               boolean reuseTestDir, int saveSnapshotSeconds, int mqRetentionMinutes,
+                               boolean reuseTestDir, int saveSnapshotSeconds, long mqRetentionSeconds,
                                long seed) {
         this.duration = seconds;
         this.mockFault = mockFault;
         this.benchmark = benchmark;
         this.fullSize = fullSize;
-        this.mqRetentionMinutes = mqRetentionMinutes;
+        this.mqRetentionSeconds = mqRetentionSeconds;
         this.processManager = new BootstrapProcessManager();
         this.benchmarkManager = new BenchmarkProcessManager();
         this.clusterValidator = new ClusterValidator();
@@ -192,7 +192,7 @@ public class StressIT {
         log.info("Temp directory: {}", baseDirPath);
         log.info("Reuse test directory: {}, fullSize storage: {}, seed: {}", reuseTestDir, fullSize, seed);
         log.info("saveSnapshotSeconds override: {}", saveSnapshotSeconds > 0 ? saveSnapshotSeconds : "default");
-        log.info("MQ retention minutes: {}", mqRetentionMinutes);
+        log.info("MQ retention seconds: {}", mqRetentionSeconds);
         log.info("Test duration: {}, mockFault: {}, benchmark: {}", seconds == 0 ? "FOREVER" : seconds + " seconds",
                 mockFault, benchmark);
         log.info("Write-Read validators: {}, lock validators: {}", WRITE_READ_VALIDATOR_THREADS, LOCK_VALIDATORS);
@@ -210,7 +210,7 @@ public class StressIT {
             GroupDefinition mqGroup = ItUtil.withStressStorage(
                     new GroupDefinition(MQ_GROUP_ID, DTMQ, MEMBER_IDS, new int[0]), fullSize);
             mqGroup = ItUtil.withSnapshotSeconds(mqGroup, saveSnapshotSeconds)
-                    .override("logRetentionMinutes", mqRetentionMinutes);
+                    .override("logRetentionSeconds", mqRetentionSeconds);
             List<ProcessConfig> configs = new ConfigFileGenerator.ClusterConfigBuilder(
                     ALL_NODE_IDS, MEMBER_IDS, baseDirPath, kvGroup, mqGroup).build();
             for (ProcessConfig config : configs) {
@@ -223,7 +223,7 @@ public class StressIT {
             clusterValidator.addGroupInfo(MQ_GROUP_ID, MEMBER_IDS);
             faultInjector = new FaultInjector(GROUP_IDS, GROUP_STATE_MACHINES, MEMBER_IDS,
                     processManager, clusterValidator, state, baseDirPath, fullSize,
-                    saveSnapshotSeconds, mqRetentionMinutes, seed);
+                    saveSnapshotSeconds, mqRetentionSeconds, seed);
             log.info("Fault injection interval: {} seconds", faultInjector.intervalSeconds());
             faultInjector.detectObserverStatus();
 
@@ -802,7 +802,7 @@ public class StressIT {
         sb.append("Duration: ").append(duration == 0 ? "FOREVER" : duration + "s")
                 .append(", seed: ").append(state.getSeed())
                 .append(", fullSize: ").append(fullSize)
-                .append(", mqRetentionMinutes: ").append(mqRetentionMinutes)
+                .append(", mqRetentionSeconds: ").append(mqRetentionSeconds)
                 .append(", mockFault: ").append(mockFault)
                 .append(", benchmark: ").append(benchmark)
                 .append(", periodicHealthChecks: ").append(healthCheckCount).append('\n');
