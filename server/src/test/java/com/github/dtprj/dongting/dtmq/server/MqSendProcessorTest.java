@@ -68,16 +68,12 @@ class MqSendProcessorTest extends ServerTestBase {
     private static final ByteString HEADER = ByteString.copyFrom(new byte[]{7, 0, -1, 3});
 
     @Override
-    protected void config(RaftGroupConfig config) {
-        config.mqIdxItemsPerFile = 256;
-    }
-
-    @Override
     protected StateMachine createStateMachine(RaftGroupConfigEx config) {
         if (config.groupId == KV_GROUP_ID) {
             return super.createStateMachine(config);
         }
         MqServerConfig mqConfig = new MqServerConfig();
+        mqConfig.mqIdxItemsPerFile = 256;
         mqConfig.maxBodySize = MAX_BODY;
         return new DtMQ(config, mqConfig);
     }

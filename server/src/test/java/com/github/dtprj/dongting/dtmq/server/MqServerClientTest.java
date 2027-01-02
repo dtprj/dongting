@@ -19,7 +19,6 @@ import com.github.dtprj.dongting.common.CallbackFuture;
 import com.github.dtprj.dongting.dtmq.DtMsg;
 import com.github.dtprj.dongting.dtmq.MqClient;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
-import com.github.dtprj.dongting.raft.server.RaftGroupConfig;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.ServerTestBase;
 import com.github.dtprj.dongting.raft.sm.StateMachine;
@@ -33,13 +32,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MqServerClientTest extends ServerTestBase {
     @Override
-    protected void config(RaftGroupConfig config) {
-        config.mqIdxItemsPerFile = 256;
-    }
-
-    @Override
     protected StateMachine createStateMachine(RaftGroupConfigEx config) {
-        return new DtMQ(config, new MqServerConfig());
+        MqServerConfig mqConfig = new MqServerConfig();
+        mqConfig.mqIdxItemsPerFile = 256;
+        return new DtMQ(config, mqConfig);
     }
 
     @Test

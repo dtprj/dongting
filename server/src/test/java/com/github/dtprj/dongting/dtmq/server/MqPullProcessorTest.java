@@ -36,7 +36,6 @@ import com.github.dtprj.dongting.net.RpcFuture;
 import com.github.dtprj.dongting.raft.RaftClient;
 import com.github.dtprj.dongting.raft.RaftClientConfig;
 import com.github.dtprj.dongting.raft.server.RaftCallback;
-import com.github.dtprj.dongting.raft.server.RaftGroupConfig;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
 import com.github.dtprj.dongting.raft.server.RaftInput;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
@@ -59,13 +58,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MqPullProcessorTest extends ServerTestBase {
     @Override
-    protected void config(RaftGroupConfig config) {
-        config.mqIdxItemsPerFile = 256;
-    }
-
-    @Override
     protected StateMachine createStateMachine(RaftGroupConfigEx config) {
         MqServerConfig mqConfig = new MqServerConfig();
+        mqConfig.mqIdxItemsPerFile = 256;
         mqConfig.maxPullLimit = 1;
         mqConfig.maxPullBytesLimit = 100;
         return new DtMQ(config, mqConfig);

@@ -50,6 +50,7 @@ class DtMQTest extends BaseFiberTest {
 
     private File dataDir;
     private RaftGroupConfigEx config;
+    private MqServerConfig serverConfig;
     private RaftStatusImpl raftStatus;
     private DtMQ mq;
     private DefaultSnapshotManager snapshotManager;
@@ -61,12 +62,14 @@ class DtMQTest extends BaseFiberTest {
         c.ts = dispatcher.ts;
         c.dataDir = dataDir.getAbsolutePath();
         c.blockIoExecutor = MockExecutors.ioExecutor();
-        c.mqIdxItemsPerFile = 256;
-        c.mqIdxCacheBlocks = 64;
-        c.mqIdxFlushThreshold = 64;
-        c.mqIdxFlushBatchItems = 128;
-        c.mqIdxFlushIntervalMillis = 60_000;
         config = c;
+        MqServerConfig mc = new MqServerConfig();
+        mc.mqIdxItemsPerFile = 256;
+        mc.mqIdxCacheBlocks = 64;
+        mc.mqIdxFlushThreshold = 64;
+        mc.mqIdxFlushBatchItems = 128;
+        mc.mqIdxFlushIntervalMillis = 60_000;
+        serverConfig = mc;
         resetRaftStatusAndBiz();
     }
 
@@ -78,7 +81,7 @@ class DtMQTest extends BaseFiberTest {
         rs.nodeIdOfPreparedObservers = Set.of();
         rs.lastAppliedTerm = 1;
         config.raftStatus = rs;
-        DtMQ m = new DtMQ(config, new MqServerConfig());
+        DtMQ m = new DtMQ(config, serverConfig);
         GroupComponents components = new GroupComponents();
         components.groupConfig = config;
         components.raftStatus = rs;

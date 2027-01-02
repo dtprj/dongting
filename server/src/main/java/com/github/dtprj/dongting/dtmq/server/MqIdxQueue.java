@@ -91,7 +91,7 @@ final class MqIdxQueue extends FileQueue<MqIdxFile> {
 
     MqIdxQueue(MqIdxManager manager, long queueId, long nextSeq) {
         super(new File(manager.dir, String.valueOf(queueId)), manager.groupConfig,
-                (long) MqIdxBlock.ITEM_LEN * manager.groupConfig.mqIdxItemsPerFile, false);
+                (long) MqIdxBlock.ITEM_LEN * manager.serverConfig.mqIdxItemsPerFile, false);
         this.manager = manager;
         this.queueId = DtUtil.checkPositive(queueId, "queueId");
         this.nextSeq = DtUtil.checkNotNegative(nextSeq, "nextSeq");
@@ -270,7 +270,7 @@ final class MqIdxQueue extends FileQueue<MqIdxFile> {
         long startPos = seqToPos(startSeq);
         long fileLastItemSeq = fileLastItemSeq(startPos);
         long batchEnd = Math.min(flushTargetSeq, Math.min(fileLastItemSeq,
-                startSeq + groupConfig.mqIdxFlushBatchItems - 1));
+                startSeq + manager.serverConfig.mqIdxFlushBatchItems - 1));
 
         int from = blockIndexOf(startSeq);
         int to = blockIndexOf(batchEnd);

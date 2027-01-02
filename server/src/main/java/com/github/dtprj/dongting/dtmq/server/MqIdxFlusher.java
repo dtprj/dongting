@@ -59,6 +59,7 @@ class MqIdxFlusher {
 
     private final MqIdxManager manager;
     private final RaftGroupConfigEx groupConfig;
+    private final MqServerConfig serverConfig;
     private final RaftStatusImpl raftStatus;
 
     private final Fiber loopFiber;
@@ -84,6 +85,7 @@ class MqIdxFlusher {
         this.manager = manager;
         this.cancelRetryIndicator = () -> manager.markClose || error;
         this.groupConfig = manager.groupConfig;
+        this.serverConfig = manager.serverConfig;
         this.raftStatus = (RaftStatusImpl) groupConfig.raftStatus;
         this.loopFiber = new Fiber("mqIdxFlushLoop-" + groupConfig.groupId,
                 groupConfig.fiberGroup, new IdxLoopFrame());
@@ -104,7 +106,7 @@ class MqIdxFlusher {
     }
 
     private boolean pendingReachesThreshold(MqIdxQueue q) {
-        return q.nextSeq - 1 - q.writeFinishSeq >= groupConfig.mqIdxFlushThreshold;
+        return q.nextSeq - 1 - q.writeFinishSeq >= serverConfig.mqIdxFlushThreshold;
     }
 
     private void startRound(MqIdxQueue q, boolean force, long targetSeq) {
@@ -387,7 +389,7 @@ class MqIdxFlusher {
             finishFlushAllRound();
             long now = groupConfig.ts.nanoTime;
             boolean needStartFlush = roundVersion == -1 && ((now - lastFlushTickNanos >=
-                    groupConfig.mqIdxFlushIntervalMillis * 1_000_000L) || requestVersion > finishedVersion);
+                    serverConfig.mqIdxFlushIntervalMillis * 1_000_000L) || requestVersion > finishedVersion);
             boolean needStartClean = now - lastCleanStartNanos >= cleanIntervalMillis
                     * 1_000_000L && cleanQueue.isEmpty();
             if (needStartFlush || needStartClean) {
@@ -418,7 +420,7 @@ class MqIdxFlusher {
                 }
             }
             // always process flush first
-            while (activeRounds < groupConfig.mqIdxFlushAllConcurrency) {
+            while (activeRounds < serverConfig.mqIdxFlushAllConcurrency) {
                 MqIdxQueue q = flushQueue.pollFirst();
                 if (q == null) {
                     q = flushAllQueue.pollFirst();
@@ -450,7 +452,7 @@ class MqIdxFlusher {
                 }
             }
             if (cleanQueue.isEmpty()) {
-                long idleWaitMillis = Math.min(groupConfig.mqIdxFlushIntervalMillis,
+                long idleWaitMillis = Math.min(serverConfig.mqIdxFlushIntervalMillis,
                         cleanIntervalMillis);
                 idleWaitMillis = Math.min(idleWaitMillis, 3000);
                 return roundCond.await(idleWaitMillis, this);

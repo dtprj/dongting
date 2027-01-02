@@ -48,6 +48,7 @@ class MqIdxManager {
     private static final DtLog log = DtLogs.getLogger(MqIdxManager.class);
 
     final RaftGroupConfigEx groupConfig;
+    final MqServerConfig serverConfig;
     final File dir;
     final MqIdxFlusher flusher;
 
@@ -70,30 +71,31 @@ class MqIdxManager {
 
     private FiberFuture<Void> closeFuture;
 
-    MqIdxManager(RaftGroupConfigEx groupConfig, File dir) {
+    MqIdxManager(RaftGroupConfigEx groupConfig, MqServerConfig serverConfig, File dir) {
         this.groupConfig = groupConfig;
+        this.serverConfig = serverConfig;
         this.dir = dir;
-        DtUtil.checkPositive(groupConfig.mqIdxItemsPerFile, "mqIdxItemsPerFile");
-        if (groupConfig.mqIdxItemsPerFile % MqIdxBlock.BLOCK_ITEMS != 0) {
+        DtUtil.checkPositive(serverConfig.mqIdxItemsPerFile, "mqIdxItemsPerFile");
+        if (serverConfig.mqIdxItemsPerFile % MqIdxBlock.BLOCK_ITEMS != 0) {
             // flushes write whole blocks, so file boundaries must align to block boundaries
             throw new IllegalArgumentException("mqIdxItemsPerFile must be a multiple of "
-                    + MqIdxBlock.BLOCK_ITEMS + ": " + groupConfig.mqIdxItemsPerFile);
+                    + MqIdxBlock.BLOCK_ITEMS + ": " + serverConfig.mqIdxItemsPerFile);
         }
-        if (Integer.bitCount(groupConfig.mqIdxItemsPerFile) != 1) {
+        if (Integer.bitCount(serverConfig.mqIdxItemsPerFile) != 1) {
             throw new IllegalArgumentException("mqIdxItemsPerFile must be power of 2: "
-                    + groupConfig.mqIdxItemsPerFile);
+                    + serverConfig.mqIdxItemsPerFile);
         }
-        if (groupConfig.mqIdxFlushBatchItems < MqIdxBlock.BLOCK_ITEMS) {
+        if (serverConfig.mqIdxFlushBatchItems < MqIdxBlock.BLOCK_ITEMS) {
             // a batch starts at the block-aligned writeFinishSeq+1, so a smaller cap
             // could not advance past a mid-block writeFinishSeq
             throw new IllegalArgumentException("mqIdxFlushBatchItems must be at least "
-                    + MqIdxBlock.BLOCK_ITEMS + ": " + groupConfig.mqIdxFlushBatchItems);
+                    + MqIdxBlock.BLOCK_ITEMS + ": " + serverConfig.mqIdxFlushBatchItems);
         }
-        DtUtil.checkPositive(groupConfig.mqIdxFlushIntervalMillis, "mqIdxFlushIntervalMillis");
-        DtUtil.checkPositive(groupConfig.mqIdxFlushAllConcurrency, "mqIdxFlushAllConcurrency");
-        DtUtil.checkPositive(groupConfig.mqIdxFlushThreshold, "mqIdxFlushThreshold");
-        DtUtil.checkPositive(groupConfig.mqIdxCacheBlocks, "mqIdxCacheBlocks");
-        this.maxCachedBlocks = groupConfig.mqIdxCacheBlocks;
+        DtUtil.checkPositive(serverConfig.mqIdxFlushIntervalMillis, "mqIdxFlushIntervalMillis");
+        DtUtil.checkPositive(serverConfig.mqIdxFlushAllConcurrency, "mqIdxFlushAllConcurrency");
+        DtUtil.checkPositive(serverConfig.mqIdxFlushThreshold, "mqIdxFlushThreshold");
+        DtUtil.checkPositive(serverConfig.mqIdxCacheBlocks, "mqIdxCacheBlocks");
+        this.maxCachedBlocks = serverConfig.mqIdxCacheBlocks;
         this.fifo = new IndexedQueue<>(maxCachedBlocks);
         this.flusher = new MqIdxFlusher(this);
         this.cachedNullFuture = FiberFuture.completedFuture(groupConfig.fiberGroup, null);

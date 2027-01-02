@@ -43,12 +43,14 @@ class MqIdxManagerTest extends BaseFiberTest {
 
     private File dir;
     private RaftGroupConfigEx config;
+    private MqServerConfig mqConfig;
     private MqIdxManager manager;
 
     @BeforeEach
     void setup() throws Exception {
         dir = TestDir.createTestDir(MqIdxManagerTest.class.getSimpleName());
         config = newConfig();
+        mqConfig = newMqConfig();
         manager = createManager(config);
     }
 
@@ -59,6 +61,11 @@ class MqIdxManagerTest extends BaseFiberTest {
         c.raftStatus = raftStatus;
         c.ts = raftStatus.ts;
         c.fiberGroup = fiberGroup;
+        return c;
+    }
+
+    private MqServerConfig newMqConfig() {
+        MqServerConfig c = new MqServerConfig();
         c.mqIdxItemsPerFile = 256;
         c.mqIdxCacheBlocks = 64;
         // never trigger flush in memory-only tests
@@ -69,7 +76,7 @@ class MqIdxManagerTest extends BaseFiberTest {
 
     private MqIdxManager createManager(RaftGroupConfigEx c) throws Exception {
         AtomicReference<MqIdxManager> ref = new AtomicReference<>();
-        doInFiber(() -> ref.set(new MqIdxManager(c, dir)));
+        doInFiber(() -> ref.set(new MqIdxManager(c, mqConfig, dir)));
         return ref.get();
     }
 
@@ -114,11 +121,11 @@ class MqIdxManagerTest extends BaseFiberTest {
         assertInvalid(c -> c.mqIdxCacheBlocks = 0);
     }
 
-    private void assertInvalid(Consumer<RaftGroupConfigEx> mutator) {
-        RaftGroupConfigEx c = newConfig();
+    private void assertInvalid(Consumer<MqServerConfig> mutator) {
+        MqServerConfig c = newMqConfig();
         mutator.accept(c);
         // invalid configs are rejected before the flusher (and its fibers) is created
-        assertThrows(IllegalArgumentException.class, () -> new MqIdxManager(c, dir));
+        assertThrows(IllegalArgumentException.class, () -> new MqIdxManager(config, c, dir));
     }
 
     @Test
@@ -236,7 +243,7 @@ class MqIdxManagerTest extends BaseFiberTest {
 
     @Test
     void testEviction() throws Exception {
-        config.mqIdxCacheBlocks = 2;
+        mqConfig.mqIdxCacheBlocks = 2;
         manager = createManager(config);
         // in fiber: the flow control branch of appendAsync needs the dispatcher thread
         doInFiber(() -> {
@@ -266,7 +273,7 @@ class MqIdxManagerTest extends BaseFiberTest {
 
     @Test
     void testEvictionCrossQueue() throws Exception {
-        config.mqIdxCacheBlocks = 1;
+        mqConfig.mqIdxCacheBlocks = 1;
         manager = createManager(config);
         doInFiber(() -> {
             for (int i = 0; i < 128; i++) {
@@ -291,7 +298,7 @@ class MqIdxManagerTest extends BaseFiberTest {
 
     @Test
     void testFlowControl() throws Exception {
-        config.mqIdxCacheBlocks = 2;
+        mqConfig.mqIdxCacheBlocks = 2;
         manager = createManager(config);
         doInFiber(new FiberFrame<>() {
             private FiberFuture<Void> blocked;
@@ -338,7 +345,7 @@ class MqIdxManagerTest extends BaseFiberTest {
 
     @Test
     void testFlowControlReleaseOnClose() throws Exception {
-        config.mqIdxCacheBlocks = 2;
+        mqConfig.mqIdxCacheBlocks = 2;
         manager = createManager(config);
         doInFiber(new FiberFrame<>() {
             private FiberFuture<Void> blocked;

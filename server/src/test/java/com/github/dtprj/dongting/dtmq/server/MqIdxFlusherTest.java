@@ -51,6 +51,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     private File dir;
     private RaftGroupConfigEx config;
+    private MqServerConfig mqConfig;
     private RaftStatusImpl raftStatus;
     private MqIdxManager manager;
 
@@ -63,18 +64,20 @@ class MqIdxFlusherTest extends BaseFiberTest {
         c.raftStatus = rs;
         c.ts = rs.ts;
         c.fiberGroup = fiberGroup;
-        c.mqIdxItemsPerFile = 256; // 2 blocks per file
-        c.mqIdxCacheBlocks = 64;
-        c.mqIdxFlushThreshold = 64;
-        c.mqIdxFlushBatchItems = 128;
-        c.mqIdxFlushIntervalMillis = 60_000;
         config = c;
+        MqServerConfig mc = new MqServerConfig();
+        mc.mqIdxItemsPerFile = 256; // 2 blocks per file
+        mc.mqIdxCacheBlocks = 64;
+        mc.mqIdxFlushThreshold = 64;
+        mc.mqIdxFlushBatchItems = 128;
+        mc.mqIdxFlushIntervalMillis = 60_000;
+        mqConfig = mc;
         raftStatus = rs;
     }
 
     private MqIdxManager createManager() throws Exception {
         AtomicReference<MqIdxManager> ref = new AtomicReference<>();
-        doInFiber(() -> ref.set(new MqIdxManager(config, dir)));
+        doInFiber(() -> ref.set(new MqIdxManager(config, mqConfig, dir)));
         return ref.get();
     }
 
@@ -330,7 +333,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     @Test
     void testPeriodicFlush() throws Exception {
-        config.mqIdxFlushIntervalMillis = 1;
+        mqConfig.mqIdxFlushIntervalMillis = 1;
         manager = createManager();
         doInFiber(new FiberFrame<>() {
             @Override
@@ -351,7 +354,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     @Test
     void testEvictionAfterFlush() throws Exception {
-        config.mqIdxCacheBlocks = 1;
+        mqConfig.mqIdxCacheBlocks = 1;
         manager = createManager();
         doInFiber(new FiberFrame<>() {
             @Override
@@ -456,7 +459,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     @Test
     void testBelowThresholdNoFlush() throws Exception {
-        config.mqIdxFlushThreshold = 200;
+        mqConfig.mqIdxFlushThreshold = 200;
         manager = createManager();
         doInFiber(new FiberFrame<>() {
             @Override
@@ -475,7 +478,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     @Test
     void testFlushAllConcurrencyCap() throws Exception {
-        config.mqIdxFlushAllConcurrency = 1;
+        mqConfig.mqIdxFlushAllConcurrency = 1;
         manager = createManager();
         doInFiber(new FiberFrame<>() {
             @Override
@@ -497,7 +500,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     @Test
     void testThresholdRoundConcurrencyCap() throws Exception {
-        config.mqIdxFlushAllConcurrency = 1;
+        mqConfig.mqIdxFlushAllConcurrency = 1;
         config.ioRetryInterval = new int[]{20, 20, 20, 20, 20, 20, 20, 20};
         manager = createManager();
         doInFiber(new FiberFrame<>() {
@@ -568,7 +571,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
         FiberGroup g = new FiberGroup("mqFlushFail", dispatcher);
         dispatcher.startGroup(g).get();
         config.fiberGroup = g;
-        manager = new MqIdxManager(config, dir);
+        manager = new MqIdxManager(config, mqConfig, dir);
         CompletableFuture<Void> testDone = new CompletableFuture<>();
         g.fireFiber("test", new FiberFrame<>() {
             FiberFuture<Void> flushFut;
@@ -609,7 +612,7 @@ class MqIdxFlusherTest extends BaseFiberTest {
 
     @Test
     void testFlowControl() throws Exception {
-        config.mqIdxCacheBlocks = 1;
+        mqConfig.mqIdxCacheBlocks = 1;
         manager = createManager();
         doInFiber(new FiberFrame<>() {
             private final ArrayList<FiberFuture<Void>> futures = new ArrayList<>();

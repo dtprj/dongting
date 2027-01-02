@@ -259,7 +259,7 @@ public class DtMQ implements StateMachine {
             f = manager.close();
         }
         return f.convert("dtmqStartInstall", v -> {
-            manager = new MqIdxManager(groupConfig, mqIdxDir);
+            manager = new MqIdxManager(groupConfig, serverConfig, mqIdxDir);
             return null;
         });
     }
@@ -307,7 +307,7 @@ public class DtMQ implements StateMachine {
     }
 
     private void startFibers() {
-        manager = new MqIdxManager(groupConfig, mqIdxDir);
+        manager = new MqIdxManager(groupConfig, serverConfig, mqIdxDir);
         manager.start();
         new Fiber("mqPullWatch" + groupConfig.groupId, groupConfig.fiberGroup,
                 new PullWatchFrame()).setDaemon(true).start();
