@@ -27,6 +27,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.zip.CRC32C;
 
 /**
  * @author huangli
@@ -81,6 +82,40 @@ public class Java11Ops extends JdkOps {
     @Override
     public NioStatus newNioStatus() {
         return new Java11NioStatus();
+    }
+
+    @Override
+    public Crc32cChecker newCrc32cChecker() {
+        return new Crc32cChecker() {
+            private final CRC32C crc = new CRC32C();
+
+            @Override
+            public void reset() {
+                crc.reset();
+            }
+
+            @Override
+            public void update(byte[] data, int offset, int len) {
+                crc.update(data, offset, len);
+            }
+
+            @Override
+            public void update(ByteBuffer buf, int len) {
+                int pos = buf.position();
+                int limit = buf.limit();
+                try {
+                    buf.limit(pos + len);
+                    crc.update(buf);
+                } finally {
+                    buf.limit(limit).position(pos);
+                }
+            }
+
+            @Override
+            public boolean check(int expected) {
+                return (int) crc.getValue() == expected;
+            }
+        };
     }
 
     @Override

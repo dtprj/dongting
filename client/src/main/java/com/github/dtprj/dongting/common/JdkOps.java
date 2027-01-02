@@ -43,6 +43,29 @@ public abstract class JdkOps {
 
     public abstract NioStatus newNioStatus();
 
+    private static final Crc32cChecker NO_CRC32C = new Crc32cChecker();
+
+    /** Java 8 skips CRC32C checks. */
+    public Crc32cChecker newCrc32cChecker() {
+        return NO_CRC32C;
+    }
+
+    public static class Crc32cChecker {
+        public void reset() {
+        }
+
+        public void update(byte[] data, int offset, int len) {
+        }
+
+        /** Include the next len bytes without moving the buffer position. */
+        public void update(ByteBuffer buf, int len) {
+        }
+
+        public boolean check(int expected) {
+            return true;
+        }
+    }
+
     /**
      * Reads a big-endian int from the byte array.
      */

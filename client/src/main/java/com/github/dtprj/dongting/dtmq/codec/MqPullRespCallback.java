@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.codec.ParseUtil;
 import com.github.dtprj.dongting.codec.PbCallback;
 import com.github.dtprj.dongting.codec.PbException;
 import com.github.dtprj.dongting.common.DtUtil;
+import com.github.dtprj.dongting.common.JdkOps.Crc32cChecker;
 import com.github.dtprj.dongting.dtmq.DtMsg;
 import com.github.dtprj.dongting.dtmq.MqPullResp;
 
@@ -50,20 +51,19 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
     private static final int STATE_BODY = 5;
     private static final int STATE_BODY_CRC = 6;
 
+    private Crc32cChecker crc;
     private boolean emptyBody;
     private int recordState = STATE_HEAD;
     private byte[] fixedBuf;
-    private int fixedPos;
+    private int partPos;
     private int fixedHeaderLen;
     private int bizHeaderLen;
     private int bodyLen;
     private long timestamp;
-    private long recordQueueId;
     private byte[] header;
-    private int headerPos;
     private byte[] body;
-    private int bodyPos;
-    private int skip;
+    private int crcPos;
+    private int partialCrc;
     // total length of the records field, used to bound the record lengths declared in its content
     private int recordsFieldLen;
 
@@ -149,51 +149,43 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
         if (emptyBody) {
             // error responses carry no body; the net layer checks respCode
             records = Collections.emptyList();
+            crc = null;
             return this;
         }
         checkMetadata();
-        if (recordState != STATE_HEAD || fixedPos != 0) {
+        if (recordState != STATE_HEAD || partPos != 0) {
             throw new PbException("truncated record");
         }
         if (records == null) {
             records = Collections.emptyList();
         }
         ParseUtil.checkCountMatch(count, records.size(), "records");
+        crc = null;
         return this;
     }
 
     private void parseRecords(ByteBuffer src) {
+        if (src.hasRemaining() && crc == null) {
+            crc = DtUtil.JDK_OPS.newCrc32cChecker();
+        }
         while (src.hasRemaining()) {
             switch (recordState) {
                 case STATE_HEAD:
-                    if (!readRecordHead(src)) {
-                        return;
-                    }
-                    if (recordState != STATE_FIXED) {
-                        break;
-                    }
-                    // fall through
+                    readRecordHead(src);
+                    break;
                 case STATE_FIXED:
-                    if (!readFixedHeader(src)) {
-                        return;
-                    }
-                    // fall through
+                    readPart(src, fixedBuf, fixedHeaderLen, STATE_FIXED_CRC);
+                    break;
+                case STATE_HEADER:
+                    readPart(src, header, bizHeaderLen, STATE_HEADER_CRC);
+                    break;
+                case STATE_BODY:
+                    readPart(src, body, bodyLen, STATE_BODY_CRC);
+                    break;
                 case STATE_FIXED_CRC:
                 case STATE_HEADER_CRC:
                 case STATE_BODY_CRC:
-                    if (!skipCrc(src)) {
-                        return;
-                    }
-                    break;
-                case STATE_HEADER:
-                    if (!readHeader(src)) {
-                        return;
-                    }
-                    break;
-                case STATE_BODY:
-                    if (!readBody(src)) {
-                        return;
-                    }
+                    readCrc(src);
                     break;
                 default:
                     throw new PbException("invalid record state: " + recordState);
@@ -201,48 +193,43 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
         }
     }
 
-    private boolean readRecordHead(ByteBuffer src) {
+    private void readRecordHead(ByteBuffer src) {
         int start = src.position();
-        if (fixedPos == 0 && src.remaining() >= REC_HEAD_LEN) {
-            // fast path: the whole fixed header is in this chunk, parse it in place
+        if (partPos == 0 && src.remaining() >= REC_HEAD_LEN) {
+            // fast path: the 12-byte record head is in this chunk, parse it in place
             beginRecord(src.getInt(start), src.getInt(start + 4), src.getInt(start + 8));
             int need = fixedHeaderLen + CRC_LEN;
             if (src.remaining() >= need) {
-                timestamp = src.getLong(start + OFFSET_TIMESTAMP) & 0xFFFF_FFFF_FFFFL;
-                recordQueueId = src.getLong(start + OFFSET_BIZ_KEY);
-                initPayload();
-                src.position(start + fixedHeaderLen + CRC_LEN);
-                nextPayloadState();
-                return true;
+                crc.reset();
+                crc.update(src, fixedHeaderLen);
+                if (!crc.check(src.getInt(start + fixedHeaderLen))) {
+                    throw crcMismatch();
+                }
+                initPayload(src.getLong(start + OFFSET_TIMESTAMP), src.getLong(start + OFFSET_BIZ_KEY));
+                src.position(start + need);
+                return;
             }
-            // the fixed header crosses the chunk boundary, buffer it
+            // Leave the cursor at the start so readPart copies the whole header.
+            if (fixedBuf == null || fixedBuf.length < fixedHeaderLen) {
+                fixedBuf = new byte[fixedHeaderLen];
+            }
+        } else {
             if (fixedBuf == null) {
                 fixedBuf = new byte[MIN_FIXED_HEADER_LEN];
             }
+            int n = Math.min(REC_HEAD_LEN - partPos, src.remaining());
+            src.get(fixedBuf, partPos, n);
+            partPos += n;
+            if (partPos < REC_HEAD_LEN) {
+                return;
+            }
+            beginRecord(DtUtil.JDK_OPS.getInt(fixedBuf, 0), DtUtil.JDK_OPS.getInt(fixedBuf, 4),
+                    DtUtil.JDK_OPS.getInt(fixedBuf, 8));
             if (fixedBuf.length < fixedHeaderLen) {
                 fixedBuf = Arrays.copyOf(fixedBuf, fixedHeaderLen);
             }
-            src.get(fixedBuf, 0, REC_HEAD_LEN);
-            fixedPos = REC_HEAD_LEN;
-            recordState = STATE_FIXED;
-            return true;
-        }
-        if (fixedBuf == null) {
-            fixedBuf = new byte[MIN_FIXED_HEADER_LEN];
-        }
-        int n = Math.min(REC_HEAD_LEN - fixedPos, src.remaining());
-        src.get(fixedBuf, fixedPos, n);
-        fixedPos += n;
-        if (fixedPos < REC_HEAD_LEN) {
-            return false;
-        }
-        beginRecord(DtUtil.JDK_OPS.getInt(fixedBuf, 0), DtUtil.JDK_OPS.getInt(fixedBuf, 4),
-                DtUtil.JDK_OPS.getInt(fixedBuf, 8));
-        if (fixedBuf.length < fixedHeaderLen) {
-            fixedBuf = Arrays.copyOf(fixedBuf, fixedHeaderLen);
         }
         recordState = STATE_FIXED;
-        return true;
     }
 
     private void beginRecord(int totalLen, int bizHeaderLen, int bodyLen) {
@@ -264,91 +251,81 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
         fixedHeaderLen = (int) fixedLen;
     }
 
-    private boolean readFixedHeader(ByteBuffer src) {
-        int n = Math.min(fixedHeaderLen - fixedPos, src.remaining());
-        src.get(fixedBuf, fixedPos, n);
-        fixedPos += n;
-        if (fixedPos < fixedHeaderLen) {
-            return false;
+    private void readPart(ByteBuffer src, byte[] dest, int len, int crcState) {
+        int crcStart = partPos;
+        int n = Math.min(len - partPos, src.remaining());
+        src.get(dest, partPos, n);
+        partPos += n;
+        if (recordState == STATE_FIXED) {
+            // Check the whole log header once, including any bytes read by readRecordHead.
+            if (partPos < len) {
+                return;
+            }
+            crcStart = 0;
         }
-        timestamp = DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_TIMESTAMP) & 0xFFFF_FFFF_FFFFL;
-        recordQueueId = DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_BIZ_KEY);
-        initPayload();
-        recordState = STATE_FIXED_CRC;
-        skip = CRC_LEN;
-        return true;
+        if (crcStart == 0) {
+            crc.reset();
+        }
+        crc.update(dest, crcStart, partPos - crcStart);
+        if (partPos == len) {
+            partPos = 0;
+            recordState = crcState;
+        }
     }
 
-    private void initPayload() {
+    private void initPayload(long packedTimestamp, long recordQueueId) {
         if (recordQueueId != queueId) {
             throw new PbException("record queueId mismatch: " + recordQueueId + ", " + queueId);
         }
+        timestamp = packedTimestamp & 0xFFFF_FFFF_FFFFL;
         header = bizHeaderLen == 0 ? EMPTY_BYTES : new byte[bizHeaderLen];
-        headerPos = 0;
         body = new byte[bodyLen];
-        bodyPos = 0;
+        recordState = bizHeaderLen > 0 ? STATE_HEADER : STATE_BODY;
     }
 
-    private void nextPayloadState() {
-        if (bizHeaderLen > 0) {
-            recordState = STATE_HEADER;
+    private PbException crcMismatch() {
+        String part = recordState == STATE_BODY_CRC ? "body"
+                : recordState == STATE_HEADER_CRC ? "business header" : "log header";
+        return new PbException(part + " CRC32C mismatch: queueId=" + queueId + ", seq=" + (fromSeq + records.size()));
+    }
+
+    private void readCrc(ByteBuffer src) {
+        int expected;
+        if (crcPos == 0 && src.remaining() >= CRC_LEN) {
+            expected = src.getInt();
         } else {
-            recordState = STATE_BODY;
+            while (crcPos < CRC_LEN && src.hasRemaining()) {
+                partialCrc = (partialCrc << 8) | (src.get() & 0xFF);
+                crcPos++;
+            }
+            if (crcPos < CRC_LEN) {
+                return;
+            }
+            expected = partialCrc;
+            crcPos = 0;
+            partialCrc = 0;
         }
-    }
-
-    private boolean skipCrc(ByteBuffer src) {
-        int n = Math.min(skip, src.remaining());
-        src.position(src.position() + n);
-        skip -= n;
-        if (skip > 0) {
-            return false;
+        if (!crc.check(expected)) {
+            throw crcMismatch();
         }
         if (recordState == STATE_FIXED_CRC) {
-            nextPayloadState();
+            initPayload(DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_TIMESTAMP),
+                    DtUtil.JDK_OPS.getLong(fixedBuf, OFFSET_BIZ_KEY));
         } else if (recordState == STATE_HEADER_CRC) {
             recordState = STATE_BODY;
         } else {
             finishRecord();
         }
-        return true;
-    }
-
-    private boolean readHeader(ByteBuffer src) {
-        int n = Math.min(bizHeaderLen - headerPos, src.remaining());
-        src.get(header, headerPos, n);
-        headerPos += n;
-        if (headerPos < bizHeaderLen) {
-            return false;
-        }
-        recordState = STATE_HEADER_CRC;
-        skip = CRC_LEN;
-        return true;
-    }
-
-    private boolean readBody(ByteBuffer src) {
-        int n = Math.min(bodyLen - bodyPos, src.remaining());
-        src.get(body, bodyPos, n);
-        bodyPos += n;
-        if (bodyPos < bodyLen) {
-            return false;
-        }
-        recordState = STATE_BODY_CRC;
-        skip = CRC_LEN;
-        return true;
     }
 
     private void finishRecord() {
         records.add(new DtMsg(queueId, header, body, timestamp, fromSeq + records.size()));
 
         recordState = STATE_HEAD;
-        fixedPos = 0;
         fixedHeaderLen = 0;
         bizHeaderLen = 0;
         bodyLen = 0;
         header = null;
         body = null;
-        headerPos = 0;
-        bodyPos = 0;
     }
 }

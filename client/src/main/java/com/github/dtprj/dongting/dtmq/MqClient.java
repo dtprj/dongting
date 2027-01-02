@@ -137,6 +137,7 @@ public class MqClient extends AbstractLifeCircle {
 
     /**
      * Read consecutive messages from a queue. Returned messages own their byte arrays and need no release.
+     * On Java 11 and later, a CRC32C mismatch fails the whole pull. Java 8 skips CRC32C checks.
      *
      * @param groupId positive raft group ID
      * @param queueId positive queue ID

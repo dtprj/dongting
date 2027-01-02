@@ -55,9 +55,20 @@ class MqPullRespTest {
         assertDecoded(decode(data, 1));
         assertDecoded(decode(data, 3));
         assertDecoded(decode(data, 7));
-        // every possible two-chunk split, including totalLen, the 12-byte head and both crc fields
+        // Every two-chunk split, including splits inside CRC fields.
         for (int i = 1; i < data.length; i++) {
             assertDecoded(decodeSplit(data, i));
+        }
+    }
+
+    @Test
+    void testRejectCorruptRecord() {
+        byte[] record = record(11, 123, HEADER, new byte[]{1, 2, 3});
+        int bodyStart = LogHeader.ITEM_HEADER_SIZE + HEADER.length + Integer.BYTES;
+        for (int offset : new int[]{LogHeader.OFFSET_INDEX, LogHeader.ITEM_HEADER_SIZE, bodyStart}) {
+            byte[] corrupt = record.clone();
+            corrupt[offset] ^= 1;
+            assertInvalid(response(11, 100, 2, false, record, corrupt));
         }
     }
 
