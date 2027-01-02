@@ -44,7 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
@@ -222,15 +222,23 @@ public class SyncConfigProcessor extends ReqProcessor<Void> {
         String baseName = serversFile.getName();
 
         // find existing backup files
-        File[] backups = parent.listFiles((dir, name) -> name.startsWith(baseName + ".bak."));
+        List<File> backups;
+        try {
+            backups = FileUtil.listFiles(parent);
+            backups.removeIf(f -> !f.getName().startsWith(baseName + ".bak."));
+        } catch (IOException e) {
+            // backup cleanup is best-effort
+            log.warn("list backup files fail: " + parent, e);
+            backups = new ArrayList<>();
+        }
 
-        if (backups != null && backups.length > 0) {
+        if (!backups.isEmpty()) {
             // sort by last modified time (newest first)
-            Arrays.sort(backups, Comparator.comparingLong(File::lastModified).reversed());
+            backups.sort(Comparator.comparingLong(File::lastModified).reversed());
             // delete backups exceeding limit (keep 9, the new one will make it 10)
-            for (int i = 9; i < backups.length; i++) {
+            for (int i = 9; i < backups.size(); i++) {
                 //noinspection ResultOfMethodCallIgnored
-                backups[i].delete();
+                backups.get(i).delete();
             }
         }
 

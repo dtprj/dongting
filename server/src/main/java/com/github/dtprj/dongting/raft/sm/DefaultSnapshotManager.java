@@ -49,10 +49,10 @@ import java.nio.file.OpenOption;
 import java.nio.file.StandardOpenOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -154,23 +154,21 @@ public class DefaultSnapshotManager implements SnapshotManager {
             if (raftStatus.installSnapshot) {
                 // the logs are deleted and will be reinstalled, so all saved snapshots are useless
                 log.info("in install snapshot state, delete all saved snapshots, groupId={}", groupConfig.groupId);
-                File[] all = snapshotDir.listFiles();
-                if (all != null) {
-                    for (File f : all) {
-                        deleteInIoExecutor(f);
-                    }
+                for (File f : FileUtil.listFiles(snapshotDir)) {
+                    deleteInIoExecutor(f);
                 }
                 setResult(null);
                 return Fiber.frameReturn();
             }
-            File[] files = snapshotDir.listFiles(f -> f.isFile() && f.getName().endsWith(IDX_SUFFIX));
-            if (files == null || files.length == 0) {
+            List<File> files = FileUtil.listFiles(snapshotDir);
+            files.removeIf(f -> !(f.isFile() && f.getName().endsWith(IDX_SUFFIX)));
+            if (files.isEmpty()) {
                 setResult(null);
                 return Fiber.frameReturn();
             }
-            Arrays.sort(files);
-            for (int i = files.length - 1; i >= 0; i--) {
-                File f = files[i];
+            files.sort(null);
+            for (int i = files.size() - 1; i >= 0; i--) {
+                File f = files.get(i);
                 String baseName = FileUtil.baseName(f);
                 File dataFile = new File(snapshotDir, baseName + DATA_SUFFIX);
                 if (f.length() == 0) {

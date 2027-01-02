@@ -37,7 +37,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
-import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -97,12 +97,20 @@ public abstract class FileQueue<F extends QueueFile> {
 
     protected abstract F createFile(File file, long startPos, long lastAccessTime);
 
+    private List<File> listDir() {
+        try {
+            return FileUtil.listFiles(dir);
+        } catch (IOException e) {
+            throw new RaftException("list dir fail: " + dir.getPath(), e);
+        }
+    }
+
     protected void initQueue() {
-        File[] files = dir.listFiles();
-        if (files == null || files.length == 0) {
+        List<File> files = listDir();
+        if (files.isEmpty()) {
             return;
         }
-        Arrays.sort(files);
+        files.sort(null);
         int count = 0;
         for (File f : files) {
             if (!f.isFile()) {
@@ -183,22 +191,22 @@ public abstract class FileQueue<F extends QueueFile> {
 
     // to delete all files that not be managed (unexpected)
     protected FiberFrame<Void> forceDeleteAll() {
-        File[] files = dir.listFiles();
-        if (files == null || files.length == 0) {
+        List<File> files = listDir();
+        if (files.isEmpty()) {
             return FiberFrame.voidCompletedFrame();
         }
         // sorted: an interrupted delete leaves a contiguous residue, which initQueue accepts
-        Arrays.sort(files);
+        files.sort(null);
         return new FiberFrame<>() {
             int i = -1;
 
             @Override
             public FrameCallResult execute(Void input) {
                 i++;
-                if (i >= files.length) {
+                if (i >= files.size()) {
                     return Fiber.frameReturn();
                 }
-                File f = files[i];
+                File f = files.get(i);
                 if (PATTERN.matcher(f.getName()).matches()) {
                     log.warn("delete unexpected file: {}", f.getPath());
                     return Fiber.call(new DeleteFrame(f, ioExecutor), this);
@@ -370,10 +378,10 @@ public abstract class FileQueue<F extends QueueFile> {
 
         private void deleteRecursively(File f, boolean root) throws IOException {
             if (f.isDirectory()) {
-                File[] children = f.listFiles();
-                if (children != null) {
+                List<File> children = FileUtil.listFiles(f);
+                if (!children.isEmpty()) {
                     // sorted: an interrupted delete leaves a contiguous residue, which initQueue accepts
-                    Arrays.sort(children);
+                    children.sort(null);
                     for (File child : children) {
                         deleteRecursively(child, false);
                     }

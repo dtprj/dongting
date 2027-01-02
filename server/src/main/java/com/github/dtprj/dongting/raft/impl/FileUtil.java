@@ -23,7 +23,14 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -71,6 +78,27 @@ public class FileUtil {
         }
         log.info("make dir: {}", dir.getPath());
         return dir;
+    }
+
+    // Returns an empty list if dir does not exist; other errors throw.
+    public static List<File> listFiles(File dir) throws IOException {
+        DirectoryStream<Path> ds;
+        try {
+            ds = Files.newDirectoryStream(dir.toPath());
+        } catch (NoSuchFileException e) {
+            return new ArrayList<>();
+        }
+        try (ds) {
+            ArrayList<File> list = new ArrayList<>();
+            try {
+                for (Path p : ds) {
+                    list.add(p.toFile());
+                }
+            } catch (DirectoryIteratorException e) {
+                throw e.getCause();
+            }
+            return list;
+        }
     }
 
     public static void preAllocate(File file, long size) throws IOException {

@@ -271,7 +271,12 @@ public class DtMQ implements StateMachine {
             throw new DtBugException("mq installSnapshot before startInstall");
         }
         if (data != null) {
-            MqSnapshot.parseChunk(data, manager);
+            try {
+                MqSnapshot.parseChunk(data, manager);
+            } catch (Exception e) {
+                // return via future so the snapshot buffer callback still releases the buffer
+                return FiberFuture.failedFuture(groupConfig.fiberGroup, e);
+            }
         }
         if (done) {
             manager.start();
