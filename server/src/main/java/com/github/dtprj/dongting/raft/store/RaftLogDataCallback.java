@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.CodecException;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.DecoderCallback;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
@@ -189,7 +190,7 @@ public class RaftLogDataCallback implements DecoderCallback<Void> {
 
         int oldLimit = src.limit();
         while (toRead > 0) {
-            int chunkSize = Math.min(toRead, RaftServerConfig.ENCODE_CHUNK_SIZE);
+            int chunkSize = Math.min(toRead, DtUtil.CRC_CHUNK_SIZE);
             int oldDestPos = fullBuffer.position();
 
             src.limit(src.position() + chunkSize);

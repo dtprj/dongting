@@ -16,10 +16,10 @@
 package com.github.dtprj.dongting.raft.store;
 
 import com.github.dtprj.dongting.codec.Decoder;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.impl.RaftTaskTest;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
-import com.github.dtprj.dongting.raft.server.RaftServerConfig;
 import com.github.dtprj.dongting.util.CodecTestUtil;
 import org.junit.jupiter.api.Test;
 
@@ -76,7 +76,7 @@ class RaftLogDataCallbackTest {
         decodeAndVerifySmallBuffer(100, 200);
     }
 
-    private static final int CHUNK = RaftServerConfig.ENCODE_CHUNK_SIZE;
+    private static final int CHUNK = DtUtil.CRC_CHUNK_SIZE;
 
     @Test
     void testLargeBodyWithFullBuffer() {

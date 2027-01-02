@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.Encodable;
 import com.github.dtprj.dongting.codec.EncodeContext;
 import com.github.dtprj.dongting.common.DtBugException;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.log.BugLog;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.store.LogHeader;
@@ -180,7 +181,7 @@ public class RaftReqData {
             CRC32C crc = new CRC32C();
             int chunkStart = bodyStart;
             while (true) {
-                int chunkEnd = chunkStart + RaftServerConfig.ENCODE_CHUNK_SIZE;
+                int chunkEnd = chunkStart + DtUtil.CRC_CHUNK_SIZE;
                 buf.limit(Math.min(chunkEnd, bodyEnd));
                 boolean finished = bizBody.encode(c, buf);
                 int pos = buf.position();

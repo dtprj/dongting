@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.buf.Buffers;
 import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.Decoder;
 import com.github.dtprj.dongting.codec.DecoderCallback;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.fiber.DispatcherThread;
 import com.github.dtprj.dongting.fiber.Fiber;
 import com.github.dtprj.dongting.fiber.FiberFrame;
@@ -29,7 +30,6 @@ import com.github.dtprj.dongting.raft.impl.DecodeContextEx;
 import com.github.dtprj.dongting.raft.impl.RaftCancelException;
 import com.github.dtprj.dongting.raft.impl.RaftStatusImpl;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
-import com.github.dtprj.dongting.raft.impl.RaftUtil;
 import com.github.dtprj.dongting.raft.impl.TailCache;
 import com.github.dtprj.dongting.raft.server.ChecksumException;
 import com.github.dtprj.dongting.raft.server.RaftGroupConfigEx;
@@ -364,25 +364,28 @@ class FileLogLoader implements RaftLog.LogIterator {
         }
 
         private boolean readData(ByteBuffer buf, int dataLen, boolean isHeader) {
-            if (dataLen - currentReadBytes > 0 && buf.remaining() > 0) {
+            int toRead = Math.min(buf.remaining(), dataLen - currentReadBytes);
+            if (toRead > 0) {
                 if (decode && currentReadBytes == 0) {
                     prepareSegmentDecode(isHeader, dataLen);
                 }
-                int oldPos = buf.position();
-                int toRead = Math.min(buf.remaining(), dataLen - currentReadBytes);
+                boolean crcOnly = decode && segmentCallback == null && segmentBytes == null;
                 int oldLimit = buf.limit();
-                buf.limit(oldPos + toRead);
-                if (decode) {
-                    consumeSegment(buf, dataLen, isHeader);
-                } else {
-                    fullBuffer.put(buf);
-                }
+                do {
+                    int start = buf.position();
+                    int chunk = crcOnly ? toRead : Math.min(toRead, DtUtil.CRC_CHUNK_SIZE);
+                    buf.limit(start + chunk);
+                    if (!decode) {
+                        fullBuffer.put(buf);
+                    } else if (!crcOnly) {
+                        consumeSegment(buf, dataLen, isHeader);
+                    }
+                    buf.position(start);
+                    crc32c.update(buf);
+                    currentReadBytes += chunk;
+                    toRead -= chunk;
+                } while (toRead > 0);
                 buf.limit(oldLimit);
-                int read = buf.position() - oldPos;
-                if (read > 0) {
-                    RaftUtil.updateCrc(crc32c, buf, oldPos, read);
-                }
-                currentReadBytes += read;
             }
             if (dataLen - currentReadBytes <= 0 && buf.remaining() >= 4) {
                 currentReadBytes = 0;
@@ -432,12 +435,8 @@ class FileLogLoader implements RaftLog.LogIterator {
                         decodedBizBody = r;
                     }
                 }
-            } else if (segmentBytes != null) {
-                int n = buf.remaining();
-                buf.get(segmentBytes, currentReadBytes, n);
             } else {
-                // TYPE_NORMAL but no callback: skip the bytes
-                buf.position(buf.limit());
+                buf.get(segmentBytes, currentReadBytes, buf.remaining());
             }
         }
 

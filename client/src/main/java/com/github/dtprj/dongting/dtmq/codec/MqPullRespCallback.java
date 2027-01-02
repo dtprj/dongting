@@ -253,7 +253,7 @@ public class MqPullRespCallback extends MqPullResp implements PbCallback<MqPullR
 
     private void readPart(ByteBuffer src, byte[] dest, int len, int crcState) {
         int crcStart = partPos;
-        int n = Math.min(len - partPos, src.remaining());
+        int n = Math.min(Math.min(len - partPos, src.remaining()), DtUtil.CRC_CHUNK_SIZE);
         src.get(dest, partPos, n);
         partPos += n;
         if (recordState == STATE_FIXED) {

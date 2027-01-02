@@ -18,6 +18,7 @@ package com.github.dtprj.dongting.raft.rpc;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.EncodeContext;
 import com.github.dtprj.dongting.codec.PbParser;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.raft.impl.RaftTask;
 import com.github.dtprj.dongting.raft.impl.RaftTaskTest;
 import com.github.dtprj.dongting.raft.server.RaftReqData;
@@ -46,9 +47,8 @@ public class AppendReqWritePacketTest {
 
     @Test
     public void testEncode_LargeBizHeader() {
-        // bizHeader > ENCODE_CHUNK_SIZE, and totalLen < GATHERING_WRITE_THRESHOLD so inline encoding is used
-        int chunk = RaftServerConfig.ENCODE_CHUNK_SIZE;
-        testEncode0(chunk + 1, 10);
+        // Cross a CRC chunk boundary but keep the item small enough for inline encoding.
+        testEncode0(DtUtil.CRC_CHUNK_SIZE + 1, 10);
     }
 
     private void testEncode0(boolean addHeader, boolean addBody) {
@@ -156,9 +156,7 @@ public class AppendReqWritePacketTest {
 
     @Test
     public void testSmallBufferEncode_LargeBizHeader() {
-        // bizHeader > ENCODE_CHUNK_SIZE, and totalLen < GATHERING_WRITE_THRESHOLD so inline encoding is used
-        int chunk = RaftServerConfig.ENCODE_CHUNK_SIZE;
-        smallBufferEncodeAndCheck(createFrame(chunk + 1, 10));
+        smallBufferEncodeAndCheck(createFrame(DtUtil.CRC_CHUNK_SIZE + 1, 10));
     }
 
     @Test

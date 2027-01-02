@@ -38,6 +38,9 @@ public class DtUtil {
     public static final int RPC_MAJOR_VER = 1;
     public static final int RPC_MINOR_VER = 0;
 
+    // Update the CRC while the data is still in the CPU cache.
+    public static final int CRC_CHUNK_SIZE = 8 * 1024;
+
     // 0 no debug code
     // 1 base debug code
     // 2 more debug code

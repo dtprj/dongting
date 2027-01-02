@@ -19,6 +19,7 @@ import com.github.dtprj.dongting.buf.Buffers;
 import com.github.dtprj.dongting.buf.RefBuffer;
 import com.github.dtprj.dongting.codec.Encodable;
 import com.github.dtprj.dongting.codec.EncodeContext;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.raft.impl.RaftTaskTest;
 import com.github.dtprj.dongting.raft.store.LogHeader;
 import org.junit.jupiter.api.Test;
@@ -188,8 +189,7 @@ class RaftReqDataTest {
 
     @Test
     void testBuildMultiChunkEncode() {
-        // Payload larger than ENCODE_CHUNK_SIZE (8192) to exercise multi-chunk CRC loop
-        byte[] payload = new byte[9000];
+        byte[] payload = new byte[DtUtil.CRC_CHUNK_SIZE + 1];
         Arrays.fill(payload, (byte) 0xAB);
 
         // Encoder that respects buffer remaining() and returns false on first chunk

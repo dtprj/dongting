@@ -20,6 +20,7 @@ import com.github.dtprj.dongting.codec.CodecException;
 import com.github.dtprj.dongting.codec.DecodeContext;
 import com.github.dtprj.dongting.codec.PbCallback;
 import com.github.dtprj.dongting.common.DtCleanable;
+import com.github.dtprj.dongting.common.DtUtil;
 import com.github.dtprj.dongting.dtmq.codec.MqSendReq;
 import com.github.dtprj.dongting.raft.impl.DecodeContextEx;
 import com.github.dtprj.dongting.raft.impl.RaftUtil;
@@ -114,7 +115,7 @@ final class MqSendReqCallback implements PbCallback<MqSendReqCallback>, DtCleana
         ByteBuffer dest = data.buffer.getBuffer();
         int len = src.remaining();
         while (src.hasRemaining()) {
-            int chunk = Math.min(src.remaining(), RaftServerConfig.ENCODE_CHUNK_SIZE);
+            int chunk = Math.min(src.remaining(), DtUtil.CRC_CHUNK_SIZE);
             int oldLimit = src.limit();
             int start = dest.position();
             src.limit(src.position() + chunk);
