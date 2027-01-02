@@ -135,7 +135,7 @@ class FileLogLoader implements RaftLog.LogIterator {
         private final int limit;
         private final int bytesLimit;
 
-        private int totalReadBytes;
+        private long totalBytes;
         private int currentReadBytes;
         private final List<RaftTask> result = new LinkedList<>();
         private int state = STATE_ITEM_HEADER;
@@ -299,11 +299,12 @@ class FileLogLoader implements RaftLog.LogIterator {
                     return RESULT_NEED_LOAD;
                 }
                 crc32c.reset();
-                if (!result.isEmpty() && header.bodyLen + totalReadBytes > bytesLimit) {
+                if (!result.isEmpty() && totalBytes + header.totalLen > bytesLimit) {
                     buf.position(buf.position() - LogHeader.ITEM_HEADER_SIZE);
                     finishRead();
                     return RESULT_FINISH;
                 }
+                totalBytes += header.totalLen;
                 if (!decode) {
                     fullBufferRef = header.totalLen >= RaftServerConfig.GATHERING_WRITE_THRESHOLD
                             ? buffers.borrowDirect(header.totalLen)
@@ -384,7 +385,6 @@ class FileLogLoader implements RaftLog.LogIterator {
                 currentReadBytes += read;
             }
             if (dataLen - currentReadBytes <= 0 && buf.remaining() >= 4) {
-                totalReadBytes += currentReadBytes;
                 currentReadBytes = 0;
                 int crc = (int) crc32c.getValue();
                 if (crc != buf.getInt()) {
