@@ -259,13 +259,17 @@ class LogAppender {
                 encodeData(len, li, file);
                 lastItem = li;
                 writeCount++;
+                // doWrite reports lastItem and writeCount, so call it after they are updated
+                if (gatherBufs != null && gatherBufs.size() >= RaftServerConfig.MAX_GATHER_BUF_COUNT) {
+                    doWrite(file);
+                }
             }
         }
 
         private void encodeData(int actualSize, RaftTask src, MainLogFile file) {
             try {
                 if (src.reqData.buffer.getBuffer().isDirect()) {
-                    appendDirectBuffer(src, file);
+                    appendDirectBuffer(src);
                     return;
                 }
                 int totalEncodeLen = 0;
@@ -287,7 +291,7 @@ class LogAppender {
             }
         }
 
-        private void appendDirectBuffer(RaftTask src, MainLogFile file) {
+        private void appendDirectBuffer(RaftTask src) {
             ByteBuffer b = src.reqData.itemBuffer();
             if (gatherBufs == null) {
                 gatherBufs = new ArrayList<>();
@@ -296,9 +300,6 @@ class LogAppender {
             // no need to retain the reqData buffer, tail cache does not evict
             // items that are not written (applied) yet
             gatherBufs.add(b.slice());
-            if (gatherBufs.size() >= RaftServerConfig.MAX_GATHER_BUF_COUNT) {
-                doWrite(file);
-            }
         }
 
         private void flushCopiedSegment() {

@@ -378,6 +378,18 @@ public class LogFileQueueTest extends BaseFiberTest {
     }
 
     @Test
+    public void testAppendDirectGatherExactLimit() throws Exception {
+        setup(1024 * 1024, 1024);
+        // exactly at the limit, the last item triggers the only submit of the round
+        int n = RaftServerConfig.MAX_GATHER_BUF_COUNT;
+        int[] sizes = new int[n];
+        boolean[] flags = new boolean[n];
+        Arrays.fill(sizes, 200);
+        Arrays.fill(flags, true);
+        append(true, 0L, sizes, flags);
+    }
+
+    @Test
     public void testAppendDirectMixedLargeHeap() throws Exception {
         setup(1024, 256);
         // a leading direct item leaves gatherBufs non-empty, then a heap item
