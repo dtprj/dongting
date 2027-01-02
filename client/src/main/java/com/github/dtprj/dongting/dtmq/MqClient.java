@@ -145,7 +145,9 @@ public class MqClient extends AbstractLifeCircle {
      * @param bytesLimit positive soft limit on raw log bytes; the last record can exceed it
      * @param waitMillis how long the server may wait for data; zero polls immediately
      * @return a possibly empty batch; continue at {@code fromSeq + count} from the returned batch.
-     *         If {@code truncated} is set, the requested position has expired; resume at the returned {@code fromSeq}.
+     *         If {@code truncated} is true, the requested position expired: no records are returned
+     *         and the call returns immediately; the returned {@code fromSeq} is the earliest seq still
+     *         available. Retry from it.
      */
     public MqPullResp pull(Integer groupId, long queueId, long fromSeq, int limit, int bytesLimit, long waitMillis) {
         MqPullReq req = pullReq(groupId, queueId, fromSeq, limit, bytesLimit, waitMillis);

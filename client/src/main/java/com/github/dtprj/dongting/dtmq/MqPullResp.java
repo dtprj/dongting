@@ -33,11 +33,11 @@ public class MqPullResp implements ReadServerResp {
 
     // 1-based; 0 is reserved
     public long queueId;
-    // 0-based
+    // 0-based; for a truncated response this is the earliest seq still available
     public long fromSeq;
     // next pull cursor = fromSeq + count
     public int count;
-    // no records; retry from fromSeq
+    // requested position expired: no records, retry from fromSeq
     public boolean truncated;
     // highest sequence known to the responding replica; -1 for an empty queue
     public long maxSeq;
